@@ -1,4 +1,4 @@
-// v26 contract (v1.2, 2026-11-29 08:5x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.3, 2026-11-29 09:0x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -250,6 +250,13 @@ export type ChatClientLike = Readonly<{
 export type PartnerClaimInput = Readonly<{
   turn: Turn; speaker: "human" | "ai"; quote: string; act: string; aspect: string;
   targets: readonly FigureId[]; name: string | null; answersTurn: Turn | null;
+  /** v1.3: false when the existing local verification rejected the claim (it is then given only so qa-link can rebuild a public
+   * answer from the public quote and the classification; P must not record it as a partner claim). Absent = verified. */
+  verified?: boolean;
+  /** v1.3: the existing classifier's answersChecked for this claim, when it has one. */
+  answersChecked?: "yes" | "no" | "unknown" | null;
+  /** v1.3: the local issue the classifier linked the claim to, when it has one (may be dropped by the old verification). */
+  issueId?: string | null;
 }>;
 
 // memory.ts (S2)
