@@ -1,4 +1,4 @@
-// v26 contract (v1.1, 2026-11-29 08:4x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.2, 2026-11-29 08:5x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -159,6 +159,8 @@ export type V26Plan = Readonly<{
 }>;
 export type PlanEvidence = Readonly<{
   status: "ok" | "failed";
+  /** v1.2: deterministic resolutions of contradictory answers (e.g. "carry_destination_defaulted:<source>", "destination_dropped"); empty when none. */
+  resolutions: readonly string[];
   /** Raw per-question scores as returned (uncalibrated; never thresholded). */
   scores: Readonly<Record<string, Readonly<Record<string, number>>>> | null;
   model: string | null;
@@ -260,6 +262,11 @@ export type ApplyTurnOutcome = (memory: V26Memory, outcome: Readonly<{
   aiTurn: Turn; executed: readonly ExecutedHandling[]; naming: readonly NamingMove[];
   /** v1.1: public turns through aiTurn, to check evidenceTurn and AI public statements against the real public record. */
   publicTurns: readonly PublicTurn[];
+  /** v1.2: this turn's trouble candidates; ExecutedHandling.source is a candidate id. A candidate with issueId continues that issue;
+   * a candidate without issueId that was executed opens a new issue whose id is the candidate id. */
+  troubles: readonly TroubleCandidate[];
+  /** v1.2: issue ids Jev judged settled this turn (a candidate with issueId whose plan handling was "none"). */
+  resolvedIssueIds: readonly string[];
   publishedText: string; proposal: GenerationOutput["proposedName"]; proposalRecorded: boolean;
   statedConstrualIds: readonly string[]; currentFigure: FigureId | null;
 }>) => V26Memory;
