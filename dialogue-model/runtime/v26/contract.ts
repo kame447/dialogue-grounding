@@ -1,10 +1,14 @@
-// v26 contract (v1.6, 2026-11-29 09:3x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.7, 2026-11-29 09:4x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
 export const V26_PARTICIPANT_PROFILE = "participant_dialogue_v26_recognition_split";
 export const V26_RUNTIME_VERSION = "dialogue_v26_recognition_split_v1";
 export const V26_GENERATION_VERSION = "terra_generation_v26";
+/** v1.7: names recorded in options / state (never the old bypass_acceptance_* ids). */
+export const V26_STATE_VERSION = "dialogue_v26_state_v1";
+export const V26_MEMORY_VERSION = "v26_memory_v1";
+export const V26_STRATEGY_POLICY = "v26_hold_carry_intervention_v1";
 
 /** Opaque own-figure id (the existing slot id). Never shown to the partner. */
 export type FigureId = string;
@@ -199,7 +203,7 @@ export type ExecutedHandling = Readonly<{
 export type TerraFigureView = Readonly<{
   figureId: FigureId;
   shape: readonly string[];
-  construals: readonly Readonly<{ noun: string | null; description: string; status: ConstrualStatus; fits: readonly string[];
+  construals: readonly Readonly<{ id: string; noun: string | null; description: string; status: ConstrualStatus; fits: readonly string[];
     misfits: readonly string[]; source: ConstrualSource; publiclyStated: boolean; updatedThisTurn: boolean }>[];
   partnerClaims: readonly Readonly<{ turn: Turn; quote: string; kind: PartnerClaimKind }>[];
   name: Readonly<{ name: string; status: NameEntry["status"]; turn: Turn | null; mode: AgreementMode | null }> | null;
@@ -228,13 +232,27 @@ export type GenerationOutput = Readonly<{
   proposedName: null | Readonly<{ figure: FigureId; name: string }>;
   /** True only when proposedName was given and its name appears in text. */
   proposalRecorded: boolean;
+  /** v1.7: memo construal ids Terra declares it voiced in this utterance (record only: unknown ids are dropped, it never gates or
+   * rewrites anything). Feeds OwnConstrual.publiclyStated. Optional in Terra's JSON; [] when absent. */
+  statedConstrualIds: readonly string[];
 }>;
 
 // ---------------------------------------------------------------- per-turn record
 
 export type V26TurnRecord = Readonly<{
   version: typeof V26_RUNTIME_VERSION;
+  /** v1.7 common envelope (same names/meaning as JevTurnTrace so settleJevTurnTraces & co. can be reused structurally). */
   turnIndex: Turn;
+  /** The AI publication seq this attempt would publish at (turnIndex + 1). S2/S3 "aiTurn" is this value. */
+  aiTurn: Turn;
+  lastEventId: string | null;
+  attemptNumber: number;
+  status: "staged" | "committed" | "superseded" | "error" | "aborted";
+  publicSpeech: string | null;
+  generationGuard: Readonly<{ violations: readonly string[]; regenerated: boolean; fallback: boolean }>;
+  local: unknown | null;
+  aiPublic?: unknown;
+  errorCode?: string;
   strategy: Strategy;
   uptake: UptakeResult;
   reobservationNeed: ReobservationNeed;
@@ -331,6 +349,9 @@ export type RequestPlan = (transport: PlanTransport, input: Readonly<{
   /** v1.6: earlier unresolved issues (open / held / carried) that are not among this turn's troubles: the only allowed old_issue
    * destinations and revisit choices. */
   openIssues: readonly OpenIssueRef[];
+  /** v1.7: from BuildTroubleCandidates: the one unnamed own figure left once agreed figures are excluded (material for an
+   * "elimination" agreement or a name proposal; never an agreement by itself). */
+  eliminationIdentified: FigureId | null;
   namingCandidates: readonly Readonly<{ figureId: FigureId; name: string; proposalTurn: Turn; proposedBy: "ai" | "human" }>[];
   slots: readonly FigureId[]; agreedNames: Readonly<Record<FigureId, string>>;
 }>, options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>) => Promise<Readonly<{ plan: V26Plan | null; evidence: PlanEvidence }>>;
