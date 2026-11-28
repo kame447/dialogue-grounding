@@ -1,0 +1,321 @@
+// v26 contract (draft 1, 2026-11-29, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
+// Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
+
+export const V26_PARTICIPANT_PROFILE = "participant_dialogue_v26_recognition_split";
+export const V26_RUNTIME_VERSION = "dialogue_v26_recognition_split_v1";
+export const V26_GENERATION_VERSION = "terra_generation_v26";
+
+/** Opaque own-figure id (the existing slot id). Never shown to the partner. */
+export type FigureId = string;
+/** Public event sequence number. */
+export type Turn = number;
+export type Strategy = "repair-first" | "bypass-enabled";
+
+export type PublicTurn = Readonly<{ turn: Turn; speaker: "human" | "ai"; text: string }>;
+export type Quote = Readonly<{ turn: Turn; speaker: "human" | "ai"; quote: string }>;
+
+// ---------------------------------------------------------------- memory layers
+
+/** H: one hypothesis about how an own figure looks. */
+export type ConstrualStatus = "current" | "previous" | "partner_lens" | "rejected";
+export type ConstrualSource = "initial_memo" | "partner_reinterpretation" | "reobservation";
+export type OwnConstrual = Readonly<{
+  id: string;
+  figureId: FigureId;
+  /** Short noun phrase or null when only the whole shape is described. */
+  noun: string | null;
+  description: string;
+  fits: readonly string[];
+  misfits: readonly string[];
+  status: ConstrualStatus;
+  source: ConstrualSource;
+  /** Partner turn that triggered a reinterpretation or a reobservation; null for the initial memo. */
+  triggerTurn: Turn | null;
+  /** AI turn where this construal was said publicly; null when never said. */
+  publiclyStated: Turn | null;
+  /** Turn index of the AI turn that last changed this entry (for the "updated this turn" mark). */
+  updatedTurn: Turn;
+}>;
+
+/** P: what the partner said, kept as the partner's public claim (never an own-figure fact). */
+export type PartnerClaimKind = "construal" | "feature" | "question" | "name_proposal" | "acceptance" | "rejection" |
+  "difficulty" | "progress" | "other";
+export type PartnerClaim = Readonly<{
+  id: string;
+  turn: Turn;
+  quote: string;
+  kind: PartnerClaimKind;
+  /** Own figures the claim may refer to (AI interpretation). Empty = unspecified (NOT "all figures"). */
+  candidateFigures: readonly FigureId[];
+  linkState: "linked" | "ambiguous" | "unlinked";
+}>;
+
+/** Q: a public question and its answer. */
+export type AnswerPolarity = "yes" | "no" | "partial" | "unknown" | "content";
+export type QuestionAnswer = Readonly<{
+  id: string;
+  askedBy: "ai" | "human";
+  questionTurn: Turn;
+  questionQuote: string;
+  figures: readonly FigureId[];
+  issueId: string | null;
+  answer: null | Readonly<{ turn: Turn; quote: string; polarity: AnswerPolarity }>;
+  status: "open" | "answered" | "superseded";
+}>;
+
+/** C: common ground. Changed only by a Jev judgment plus public evidence (program-enforced). */
+export type IssueState = "open" | "held" | "carried" | "resolved" | "practically_adopted";
+export type LocalIssue = Readonly<{
+  id: string;
+  figures: readonly FigureId[];
+  point: string;
+  sourceTurn: Turn;
+  evidence: readonly Quote[];
+  state: IssueState;
+  tried: readonly Readonly<{ turn: Turn; what: string; answered: boolean }>[];
+}>;
+export type AgreementMode = "full" | "practical" | "elimination";
+export type NameEntry = Readonly<{
+  figureId: FigureId;
+  name: string;
+  status: "agreed" | "proposed_by_ai" | "proposed_by_human" | "withdrawn";
+  proposalTurn: Turn | null;
+  agreementTurn: Turn | null;
+  mode: AgreementMode | null;
+  residualMismatch: string | null;
+}>;
+export type CommonGround = Readonly<{
+  issues: readonly LocalIssue[];
+  names: readonly NameEntry[];
+  currentFigure: FigureId | null;
+}>;
+
+export type V26Memory = Readonly<{
+  version: "v26_memory_v1";
+  own: readonly OwnConstrual[];
+  partner: readonly PartnerClaim[];
+  qa: readonly QuestionAnswer[];
+  common: CommonGround;
+}>;
+
+// ---------------------------------------------------------------- stage 1 (recognition update)
+
+export type UptakeUpdate = Readonly<{
+  figureId: FigureId;
+  noun: string | null;
+  description: string;
+  fits: readonly string[];
+  misfits: readonly string[];
+  /** also_fits: keep the own construal and add a partner lens; replaces: own view changes; does_not_fit: record misfits only. */
+  relation: "also_fits" | "replaces" | "does_not_fit";
+  triggerTurn: Turn;
+}>;
+export type UptakeResult = Readonly<{
+  status: "ok" | "no_update" | "failed";
+  updates: readonly UptakeUpdate[];
+  /** Points that the geometry and memo cannot decide (material for the reobservation-need question). */
+  undecidable: readonly Readonly<{ figureId: FigureId; point: string }>[];
+  latencyMs: number | null;
+}>;
+export type ReobservationNeed = Readonly<{
+  status: "ok" | "failed";
+  needed: boolean;
+  figureId: FigureId | null;
+  point: string | null;
+}>;
+
+// ---------------------------------------------------------------- troubles, plan, intervention
+
+export type TroubleKind = "explicit_mismatch" | "understanding_difficulty" | "unidentified_referent" |
+  "denial_or_retraction" | "insufficient_answer" | "naming_conflict";
+export type TroubleCandidate = Readonly<{
+  id: string;
+  kind: TroubleKind;
+  /** Never widened to all own figures. Empty = figure-unspecific. */
+  figures: readonly FigureId[];
+  point: string;
+  evidence: readonly Quote[];
+  issueId: string | null;
+  judgmentRelevant: boolean;
+}>;
+
+export type Handling = "none" | "repair_now" | "revisit" | "hold" | "carry" | "practical" | "consult";
+export type RefusalReplacement = "repair_now" | "consult";
+export type PlanTrouble = Readonly<{ source: string; handling: Handling; ifRefused: RefusalReplacement }>;
+export type Destination = Readonly<{ kind: "partner_choice" | "other_figure" | "old_issue"; figureId: FigureId | null; issueId: string | null }>;
+export type NamingMove = Readonly<{
+  figureId: FigureId;
+  move: "none" | "may_propose" | "agree" | "retract";
+  name: string | null;
+  evidenceTurn: Turn | null;
+  mode: AgreementMode | null;
+}>;
+export type V26Plan = Readonly<{
+  troubles: readonly PlanTrouble[];
+  destination: Destination | null;
+  naming: readonly NamingMove[];
+  close: boolean;
+}>;
+export type PlanEvidence = Readonly<{
+  status: "ok" | "failed";
+  /** Raw per-question scores as returned (uncalibrated; never thresholded). */
+  scores: Readonly<Record<string, Readonly<Record<string, number>>>> | null;
+  model: string | null;
+  latencyMs: number | null;
+}>;
+
+export type InterventionRecord = Readonly<{
+  strategy: Strategy;
+  replaced: readonly Readonly<{ source: string; from: "hold" | "carry"; to: RefusalReplacement }>[];
+  destinationDropped: boolean;
+}>;
+/** What Terra receives per trouble after the intervention. No strategy name, no "replaced" flag. */
+export type ExecutedHandling = Readonly<{
+  source: string;
+  handling: Exclude<Handling, "none">;
+  figures: readonly FigureId[];
+  point: string;
+  evidence: readonly Quote[];
+  destination: Destination | null;
+  name: string | null;
+}>;
+
+// ---------------------------------------------------------------- generation
+
+/** Compressed memo for Terra, built by the program from V26Memory (no LLM summary). */
+export type TerraFigureView = Readonly<{
+  figureId: FigureId;
+  shape: readonly string[];
+  construals: readonly Readonly<{ noun: string | null; description: string; status: ConstrualStatus; fits: readonly string[];
+    misfits: readonly string[]; source: ConstrualSource; publiclyStated: boolean; updatedThisTurn: boolean }>[];
+  partnerClaims: readonly Readonly<{ turn: Turn; quote: string; kind: PartnerClaimKind }>[];
+  name: Readonly<{ name: string; status: NameEntry["status"]; turn: Turn | null; mode: AgreementMode | null }> | null;
+  canPropose: boolean;
+}>;
+export type TerraMemoView = Readonly<{
+  figures: readonly TerraFigureView[];
+  currentFigure: FigureId | null;
+  unansweredPartnerQuestions: readonly Readonly<{ turn: Turn; quote: string }>[];
+  awaitingAiQuestions: readonly Readonly<{ turn: Turn; quote: string }>[];
+}>;
+export type GenerationInput = Readonly<{
+  figureCount: number;
+  window: readonly PublicTurn[];
+  outsideQuotes: readonly Quote[];
+  memo: TerraMemoView;
+  handlings: readonly ExecutedHandling[];
+  agreements: readonly Readonly<{ figureId: FigureId; name: string; mode: AgreementMode }>[];
+  retractions: readonly Readonly<{ figureId: FigureId; name: string }>[];
+}>;
+export type GenerationOutput = Readonly<{
+  text: string;
+  proposedName: null | Readonly<{ figure: FigureId; name: string }>;
+  /** True only when proposedName was given and its name appears in text. */
+  proposalRecorded: boolean;
+}>;
+
+// ---------------------------------------------------------------- per-turn record
+
+export type V26TurnRecord = Readonly<{
+  version: typeof V26_RUNTIME_VERSION;
+  turnIndex: Turn;
+  strategy: Strategy;
+  uptake: UptakeResult;
+  reobservationNeed: ReobservationNeed;
+  reobservation: Readonly<{ status: "not_needed" | "ok" | "failed" }>;
+  troubles: readonly TroubleCandidate[];
+  plan: V26Plan | null;
+  planEvidence: PlanEvidence;
+  intervention: InterventionRecord;
+  executed: readonly ExecutedHandling[];
+  generation: Readonly<{ proposedName: GenerationOutput["proposedName"]; proposalRecorded: boolean; violations: readonly string[];
+    regenerated: boolean; requestSha256: string | null }>;
+  timings: Readonly<Record<string, number>>;
+  requestCounts: Readonly<{ terra: number; jev: number }>;
+}>;
+
+// ---------------------------------------------------------------- module APIs (contract v1, 2026-11-29 08:2x)
+// Each module exports exactly these names (extra private helpers are fine). Signatures may gain optional fields
+// only after telling the parent. All functions are pure unless marked async; none may throw for a model failure:
+// model failures become status "failed" values (the only exception is the plan, see requestPlan).
+
+export type Message = Readonly<{ role: "system" | "user" | "assistant"; content: string }>;
+export type ChatClientLike = Readonly<{
+  complete(messages: Message[], options: { phase: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ text: string }>;
+}>;
+/** Minimal view of an existing verified local claim (see local-grounding/contract.ts LocalClaimView); S2/S5 map it. */
+export type PartnerClaimInput = Readonly<{
+  turn: Turn; speaker: "human" | "ai"; quote: string; act: string; aspect: string;
+  targets: readonly FigureId[]; name: string | null; answersTurn: Turn | null;
+}>;
+
+// memory.ts (S2)
+export type CreateV26Memory = (input: Readonly<{ slots: readonly FigureId[]; observationMemo: unknown }>) => V26Memory;
+export type ApplyPartnerClaims = (memory: V26Memory, claims: readonly PartnerClaimInput[]) => V26Memory;
+export type ApplyUptake = (memory: V26Memory, uptake: UptakeResult, aiTurn: Turn) => V26Memory;
+export type ApplyReobservation = (memory: V26Memory, result: unknown, figureId: FigureId, aiTurn: Turn) => V26Memory;
+export type ApplyQuestionAnswers = (memory: V26Memory, qa: readonly QuestionAnswer[]) => V26Memory;
+export type ApplyTurnOutcome = (memory: V26Memory, outcome: Readonly<{
+  aiTurn: Turn; executed: readonly ExecutedHandling[]; naming: readonly NamingMove[];
+  publishedText: string; proposal: GenerationOutput["proposedName"]; proposalRecorded: boolean;
+  statedConstrualIds: readonly string[]; currentFigure: FigureId | null;
+}>) => V26Memory;
+export type ValidateV26Memory = (value: unknown, slots: readonly FigureId[]) => V26Memory;
+
+// memo-view.ts (S2)
+export type BuildGenerationContext = (input: Readonly<{
+  events: readonly PublicTurn[]; memory: V26Memory; agreedNames: Readonly<Record<FigureId, string>>;
+  canPropose: readonly FigureId[]; aiTurn: Turn;
+}>) => Readonly<{ window: readonly PublicTurn[]; outsideQuotes: readonly Quote[]; memo: TerraMemoView }>;
+
+// qa-link.ts / troubles.ts (S5)
+export type LinkQuestionsAndAnswers = (input: Readonly<{
+  publicTurns: readonly PublicTurn[]; claims: readonly PartnerClaimInput[]; previous: readonly QuestionAnswer[]; latestTurn: Turn;
+}>) => readonly QuestionAnswer[];
+export type BuildTroubleCandidates = (input: Readonly<{
+  memory: V26Memory; claims: readonly PartnerClaimInput[]; qa: readonly QuestionAnswer[];
+  agreedNames: Readonly<Record<FigureId, string>>; slots: readonly FigureId[]; latestTurn: Turn;
+}>) => Readonly<{ candidates: readonly TroubleCandidate[]; eliminationIdentified: FigureId | null }>;
+
+// uptake.ts / reobservation-need.ts (S6)
+export type RunUptake = (client: ChatClientLike, input: Readonly<{
+  latestHuman: readonly PublicTurn[]; recent: readonly PublicTurn[]; rotationMemory: unknown; memory: V26Memory;
+  slots: readonly FigureId[]; aiTurn: Turn;
+}>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<UptakeResult>;
+export type BuildReobservationNeedQuestion = (undecidable: UptakeResult["undecidable"], slots: readonly FigureId[]) =>
+  Readonly<{ key: string; prompt: string; choices: readonly string[] }> | null;
+export type ReadReobservationNeed = (answer: unknown, undecidable: UptakeResult["undecidable"]) => ReobservationNeed;
+
+// plan.ts / intervention.ts (S4)
+export type PlanTransport = Readonly<{
+  /** One Decisions API request with several closed-set questions; resolves raw per-question scores or rejects. */
+  choose(input: Readonly<{ state: string; questions: Readonly<Record<string, Readonly<{ prompt: string; choices: readonly string[] }>>> }>,
+    options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>): Promise<Readonly<{ scores: Readonly<Record<string, Readonly<Record<string, number>>>>; model: string | null }>>;
+}>;
+export type RequestPlan = (transport: PlanTransport, input: Readonly<{
+  troubles: readonly TroubleCandidate[]; memoState: string; publicTurns: readonly PublicTurn[];
+  namingCandidates: readonly Readonly<{ figureId: FigureId; name: string; proposalTurn: Turn; proposedBy: "ai" | "human" }>[];
+  slots: readonly FigureId[]; agreedNames: Readonly<Record<FigureId, string>>;
+}>, options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>) => Promise<Readonly<{ plan: V26Plan | null; evidence: PlanEvidence }>>;
+export type ApplyStrategy = (plan: V26Plan, troubles: readonly TroubleCandidate[], strategy: Strategy) =>
+  Readonly<{ executed: readonly ExecutedHandling[]; record: InterventionRecord; naming: readonly NamingMove[]; close: boolean }>;
+
+// generation.ts (S3)
+export type BuildGenerationMessages = (input: GenerationInput) => Message[];
+export type ReadGenerationOutput = (text: string, memo: TerraMemoView) =>
+  Readonly<{ ok: true; output: GenerationOutput } | { ok: false; reason: "not_json" | "bad_shape" | "empty" }>;
+export type GenerationViolations = (text: string, messages: readonly Message[]) => readonly string[];
+
+// turn.ts (S1): same outer shape as createJevTurnRuntime.
+export type V26Runtime = Readonly<{
+  slots: readonly FigureId[];
+  initialPrivateState(): unknown;
+  initializePrivateState(options?: { signal?: AbortSignal }): Promise<unknown>;
+  runAiTurn(input: { events: readonly { id: string; seq: number; speaker: "human" | "ai"; text: string }[]; signal?: AbortSignal;
+    privateState: unknown; lastEventId?: string | null; requestSeq?: number | null }): Promise<{ text: string; privateState: unknown }>;
+  finalRequest(input: { events: readonly unknown[]; privateState: unknown }, retry?: boolean): Promise<{ text: string }>;
+  completeDeferredAiExtraction?(privateState: unknown, events: readonly unknown[], research: unknown, signal?: AbortSignal): Promise<unknown>;
+  getAttempts(): unknown[];
+  snapshotGraph(state: unknown, events?: readonly unknown[]): unknown;
+}>;
