@@ -1,4 +1,4 @@
-// v26 contract (v1.5, 2026-11-29 09:2x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.6, 2026-11-29 09:3x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -155,11 +155,17 @@ export type NamingMove = Readonly<{
   evidenceTurn: Turn | null;
   mode: AgreementMode | null;
 }>;
+export type OpenIssueRef = Readonly<Pick<LocalIssue, "id" | "kind" | "point" | "figures" | "state">>;
 export type V26Plan = Readonly<{
   troubles: readonly PlanTrouble[];
   destination: Destination | null;
   naming: readonly NamingMove[];
   close: boolean;
+  /** v1.6: an AI-initiated return to ONE earlier unresolved issue (from RequestPlan openIssues), common to both conditions and NOT
+   * subject to the intervention. Kept only on a quiet turn: dropped (and recorded in resolutions) when any trouble of this turn has a
+   * handling other than "none", unless it equals the old_issue destination of a carry. The runtime then adds a synthetic candidate
+   * (kind/point/figures of that issue, issueId set, judgmentRelevant false) so the revisit flows as an ExecutedHandling "revisit". */
+  revisitIssueId: string | null;
 }>;
 export type PlanEvidence = Readonly<{
   status: "ok" | "failed";
@@ -322,6 +328,9 @@ export type PlanTransport = Readonly<{
 }>;
 export type RequestPlan = (transport: PlanTransport, input: Readonly<{
   troubles: readonly TroubleCandidate[]; memoState: string; publicTurns: readonly PublicTurn[];
+  /** v1.6: earlier unresolved issues (open / held / carried) that are not among this turn's troubles: the only allowed old_issue
+   * destinations and revisit choices. */
+  openIssues: readonly OpenIssueRef[];
   namingCandidates: readonly Readonly<{ figureId: FigureId; name: string; proposalTurn: Turn; proposedBy: "ai" | "human" }>[];
   slots: readonly FigureId[]; agreedNames: Readonly<Record<FigureId, string>>;
 }>, options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>) => Promise<Readonly<{ plan: V26Plan | null; evidence: PlanEvidence }>>;
