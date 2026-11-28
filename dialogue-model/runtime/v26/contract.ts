@@ -1,4 +1,4 @@
-// v26 contract (v1.3, 2026-11-29 09:0x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.4, 2026-11-29 09:1x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -68,6 +68,8 @@ export type QuestionAnswer = Readonly<{
 export type IssueState = "open" | "held" | "carried" | "resolved" | "practically_adopted";
 export type LocalIssue = Readonly<{
   id: string;
+  /** v1.4: the trouble kind of the candidate that opened the issue (a later candidate for this issue keeps this kind). */
+  kind: TroubleKind;
   figures: readonly FigureId[];
   point: string;
   sourceTurn: Turn;
@@ -293,6 +295,8 @@ export type LinkQuestionsAndAnswers = (input: Readonly<{
 }>) => readonly QuestionAnswer[];
 export type BuildTroubleCandidates = (input: Readonly<{
   memory: V26Memory; claims: readonly PartnerClaimInput[]; qa: readonly QuestionAnswer[];
+  /** v1.4: public turns through latestTurn (to avoid re-raising old unanswered points every turn). */
+  publicTurns: readonly PublicTurn[];
   agreedNames: Readonly<Record<FigureId, string>>; slots: readonly FigureId[]; latestTurn: Turn;
 }>) => Readonly<{ candidates: readonly TroubleCandidate[]; eliminationIdentified: FigureId | null }>;
 
