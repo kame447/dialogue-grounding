@@ -1,4 +1,4 @@
-// v26 contract (draft 1, 2026-11-29, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.1, 2026-11-29 08:4x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -258,6 +258,8 @@ export type ApplyReobservation = (memory: V26Memory, result: unknown, figureId: 
 export type ApplyQuestionAnswers = (memory: V26Memory, qa: readonly QuestionAnswer[]) => V26Memory;
 export type ApplyTurnOutcome = (memory: V26Memory, outcome: Readonly<{
   aiTurn: Turn; executed: readonly ExecutedHandling[]; naming: readonly NamingMove[];
+  /** v1.1: public turns through aiTurn, to check evidenceTurn and AI public statements against the real public record. */
+  publicTurns: readonly PublicTurn[];
   publishedText: string; proposal: GenerationOutput["proposedName"]; proposalRecorded: boolean;
   statedConstrualIds: readonly string[]; currentFigure: FigureId | null;
 }>) => V26Memory;
@@ -266,6 +268,8 @@ export type ValidateV26Memory = (value: unknown, slots: readonly FigureId[]) => 
 // memo-view.ts (S2)
 export type BuildGenerationContext = (input: Readonly<{
   events: readonly PublicTurn[]; memory: V26Memory; agreedNames: Readonly<Record<FigureId, string>>;
+  /** v1.1: the pinned observation memo (with its rotation memory); G is read from it, never copied into V26Memory. */
+  observationMemo: unknown;
   canPropose: readonly FigureId[]; aiTurn: Turn;
 }>) => Readonly<{ window: readonly PublicTurn[]; outsideQuotes: readonly Quote[]; memo: TerraMemoView }>;
 
@@ -306,6 +310,15 @@ export type BuildGenerationMessages = (input: GenerationInput) => Message[];
 export type ReadGenerationOutput = (text: string, memo: TerraMemoView) =>
   Readonly<{ ok: true; output: GenerationOutput } | { ok: false; reason: "not_json" | "bad_shape" | "empty" }>;
 export type GenerationViolations = (text: string, messages: readonly Message[]) => readonly string[];
+/** v1.1: one generation with at most ONE shared rewrite for a structure mismatch or a mechanical violation (as the existing OFF path).
+ * No in-turn stall retry (the existing Jev path has none; the queue recovery retries the turn). Client errors (timeout, network)
+ * propagate unchanged for the runtime to map with the existing normalizeGenerationErrorCode. An unknown/unlisted proposedName never
+ * triggers a rewrite; it is only not recorded. */
+export type GenerationResult =
+  | Readonly<{ ok: true; output: GenerationOutput; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[] }>
+  | Readonly<{ ok: false; code: "unsafe_generation" | "empty_response"; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[] }>;
+export type RequestGeneration = (client: ChatClientLike, input: GenerationInput,
+  options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<GenerationResult>;
 
 // turn.ts (S1): same outer shape as createJevTurnRuntime.
 export type V26Runtime = Readonly<{
