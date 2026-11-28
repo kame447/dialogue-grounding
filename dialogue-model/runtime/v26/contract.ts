@@ -1,4 +1,4 @@
-// v26 contract (v1.7, 2026-11-29 09:4x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.8, 2026-11-29 09:5x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -337,6 +337,25 @@ export type RunUptake = (client: ChatClientLike, input: Readonly<{
 export type BuildReobservationNeedQuestion = (undecidable: UptakeResult["undecidable"], slots: readonly FigureId[]) =>
   Readonly<{ key: string; prompt: string; choices: readonly string[] }> | null;
 export type ReadReobservationNeed = (answer: unknown, undecidable: UptakeResult["undecidable"]) => ReobservationNeed;
+
+// prestage.ts (S6, v1.8)
+export type HumanBatchTurn = Readonly<{ id: string; turn: Turn; text: string }>;
+/** Every human utterance since the last AI publication, each through the EXISTING local grounding (extraction + classification +
+ * verification), reused unchanged. Verified claims and the rejected-but-classified ones (verified: false) both come back. */
+export type ExtractHumanBatch = (deps: Readonly<{ localGrounding: unknown }>, input: Readonly<{
+  batch: readonly HumanBatchTurn[]; publicTurns: readonly PublicTurn[]; graph: unknown; observationMemo: unknown;
+  slots: readonly FigureId[]; signal?: AbortSignal;
+}>) => Promise<Readonly<{ status: "ok" | "partial" | "failed"; claims: readonly PartnerClaimInput[]; graphUpdate: unknown;
+  research: readonly unknown[]; latencyMs: number | null }>>;
+export type ReferentScores = Readonly<{ status: "ok" | "failed"; turn: Turn; scores: Readonly<Record<string, number>> | null }>;
+/** ONE Jev request after extraction and uptake: the latest human utterance's referent distribution (own figures + none + multiple;
+ * uncalibrated, recorded, never thresholded) and the reobservation need (only when uptake returned undecidable points). The two
+ * questions do not depend on each other. Failure never throws: referent "failed", reobservationNeed not needed. */
+export type RunPrestageJev = (transport: PlanTransport, input: Readonly<{
+  latestHuman: HumanBatchTurn; publicTurns: readonly PublicTurn[]; memoState: string; slots: readonly FigureId[];
+  undecidable: UptakeResult["undecidable"];
+}>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<Readonly<{
+  referent: ReferentScores; reobservationNeed: ReobservationNeed; model: string | null; latencyMs: number | null }>>;
 
 // plan.ts / intervention.ts (S4)
 export type PlanTransport = Readonly<{
