@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { PartnerClaimInput, PublicTurn, QuestionAnswer } from "../dialogue-model/runtime/v26/contract.ts";
+import { linkQuestionsAndAnswers } from "../dialogue-model/runtime/v26/qa-link.ts";
+
+const aiQuestion: PublicTurn = { turn: 1, speaker: "ai", text: "縁に切れ込みはありますか？" };
+const claim = (turn: PublicTurn, changes: Partial<PartnerClaimInput> = {}): PartnerClaimInput => ({
+  turn: turn.turn, speaker: turn.speaker, quote: turn.text, act: "ask", aspect: "part",
+  targets: ["f1"], name: null, answersTurn: null, ...changes,
+});
+const aiClaim = claim(aiQuestion, { issueId: "edge" });
+
+function link(publicTurns: PublicTurn[], claims: PartnerClaimInput[] = [], previous: readonly QuestionAnswer[] = [],
+  latestTurn = publicTurns.at(-1)!.turn) {
+  return linkQuestionsAndAnswers({ publicTurns, claims, previous, latestTurn });
+}
+
+test("short yes and no inherit the immediate polar question's target and issue", () => {
+  for (const [quote, polarity] of [["はい。", "yes"], ["ええ、あります。", "yes"], ["いいえ。", "no"]] as const) {
+    const human = { turn: 2, speaker: "human", text: quote } as const;
+    const qa = link([aiQuestion, human], [aiClaim]);
+    assert.deepEqual(qa, [{ id: "q:1:1", askedBy: "ai", questionTurn: 1, questionQuote: aiQuestion.text,
+      figures: ["f1"], issueId: "edge", answer: { turn: 2, quote, polarity }, status: "answered" }]);
+  }
+});
+
+test("a rejected classification can recover an adjacent answer without copying its extra targets", () => {
+  const human = { turn: 2, speaker: "human", text: "はい、あります。" } as const;
+  const answer = claim(human, { act: "agree", targets: ["f1", "f2"], answersTurn: 1, answersChecked: "yes", verified: false,
+    issueId: "wrong-legacy-issue" });
+  const qa = link([aiQuestion, human], [aiClaim, answer]);
+  assert.equal(qa[0].status, "answered");
+  assert.deepEqual(qa[0].figures, ["f1"]);
+  assert.equal(qa[0].issueId, "edge");
+  assert.equal(link([aiQuestion, human], [aiClaim, { ...answer, targets: ["f2"] }])[0].status, "open");
+  assert.equal(link([aiQuestion, human], [aiClaim, { ...answer, quote: "ありません", answersChecked: "yes" }])[0].answer?.quote, human.text);
+});
+
+test("a typed content answer addresses an ordinary human question; an unlinked reply leaves it open", () => {
+  const human = { turn: 1, speaker: "human", text: "全体はどう見えますか？" } as const;
+  const ai = { turn: 2, speaker: "ai", text: "折りたたんだ定規に見えます。" } as const;
+  const open = link([human, ai], [claim(human, { aspect: "construal" })]);
+  assert.equal(open[0].askedBy, "human");
+  assert.equal(open[0].status, "open");
+  const answered = link([human, ai], [claim(ai, { act: "construe", aspect: "construal", answersTurn: 1 })], open);
+  assert.deepEqual(answered[0].answer, { turn: 2, quote: ai.text, polarity: "content" });
+  assert.deepEqual(link([human, ai], [], answered), answered);
+});
+
+test("short agreement alone cannot resolve multiple questions, a wh-question or a delayed question", () => {
+  const yes = { turn: 3, speaker: "human", text: "はい。" } as const;
+  const combined = { ...aiQuestion, text: `${aiQuestion.text} 中央に角がありますか？` };
+  assert.deepEqual(link([combined, yes], [aiClaim]).map(q => q.status), ["open", "open"]);
+  const wh = { ...aiQuestion, text: "どの縁に切れ込みがありますか？" };
+  assert.equal(link([wh, yes])[0].status, "open");
+  const earlierHuman = { turn: 2, speaker: "human", text: "少し待ってください。" } as const;
+  assert.equal(link([aiQuestion, earlierHuman, yes], [aiClaim])[0].status, "open");
+  assert.equal(link([aiQuestion, earlierHuman, yes], [aiClaim, claim(yes, {
+    act: "agree", answersTurn: 1, answersChecked: "yes", verified: false,
+  })])[0].status, "open");
+});
+
+test("an explicit non-answer stays open and ambiguous judgment can retain the answer quote", () => {
+  const ack = { turn: 2, speaker: "human", text: "はい。" } as const;
+  assert.equal(link([aiQuestion, ack], [aiClaim, claim(ack, { act: "acknowledge", answersChecked: "no" })])[0].answer, null);
+  const unsure = { ...ack, text: "よく分かりません。" };
+  const [result] = link([aiQuestion, unsure], [aiClaim]);
+  assert.equal(result.status, "open");
+  assert.deepEqual(result.answer, { turn: 2, quote: unsure.text, polarity: "unknown" });
+});
+
+test("retained public quotes and questions never include future or mismatched-speaker claims", () => {
+  const human = { turn: 2, speaker: "human", text: "どの辺が長いですか？" } as const;
+  const prior = link([aiQuestion, human], [aiClaim, claim(human)]);
+  const qa = link([aiQuestion, human], [aiClaim, claim(human), claim(aiQuestion, { speaker: "human", quote: "存在しない問い" })], prior, 1);
+  assert.equal(qa.length, 1);
+  assert.equal(qa[0].questionQuote, aiQuestion.text);
+});
