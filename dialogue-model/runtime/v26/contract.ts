@@ -1,4 +1,4 @@
-// v26 contract (v1.4, 2026-11-29 09:1x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.5, 2026-11-29 09:2x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -145,7 +145,9 @@ export type TroubleCandidate = Readonly<{
 export type Handling = "none" | "repair_now" | "revisit" | "hold" | "carry" | "practical" | "consult";
 export type RefusalReplacement = "repair_now" | "consult";
 export type PlanTrouble = Readonly<{ source: string; handling: Handling; ifRefused: RefusalReplacement }>;
-export type Destination = Readonly<{ kind: "partner_choice" | "other_figure" | "old_issue"; figureId: FigureId | null; issueId: string | null }>;
+export type Destination = Readonly<{ kind: "partner_choice" | "other_figure" | "old_issue"; figureId: FigureId | null; issueId: string | null;
+  /** v1.5: for old_issue, the point of that issue (copied from C by the program) so Terra can say what is taken up again; else null. */
+  issuePoint: string | null }>;
 export type NamingMove = Readonly<{
   figureId: FigureId;
   move: "none" | "may_propose" | "agree" | "retract";
@@ -211,6 +213,9 @@ export type GenerationInput = Readonly<{
   handlings: readonly ExecutedHandling[];
   agreements: readonly Readonly<{ figureId: FigureId; name: string; mode: AgreementMode }>[];
   retractions: readonly Readonly<{ figureId: FigureId; name: string }>[];
+  /** v1.5: an ending consultation. initiator "ai" when the plan chose close; "human" when the partner asked to end (both conditions accept it).
+   * unresolvedFigures: own figures without an agreed name (the utterance must not claim everything is settled). */
+  close: Readonly<{ initiator: "ai" | "human"; unresolvedFigures: readonly FigureId[] }> | null;
 }>;
 export type GenerationOutput = Readonly<{
   text: string;
