@@ -180,6 +180,16 @@ test("a partner-led carry retains the destination while an AI-led hold and carry
   assert.deepEqual(bypass.record, { strategy: "bypass-enabled", humanLedKept: ["width"], destinationDropped: false, replaced: [] });
 });
 
+test("a pause request keeps the same issue's carry without forcing repair", () => {
+  const plan = issuePlan([[width, "carry", hold]], { destination, humanLead: "hold" });
+  for (const strategy of strategies) {
+    const result = applyStrategy(plan, [width], strategy, policy);
+    assert.deepEqual(result.executed, [handlingOf(width, "carry", true, destination)]);
+    assert.deepEqual(result.record.humanLedKept, [width.id]);
+    assert.deepEqual(result.record.replaced, []);
+  }
+});
+
 test("the destination is dropped only when the last carry is replaced", () => {
   const plan = issuePlan([[width, "hold", hold], [direction, "carry", null]], { destination });
   const repair = applyStrategy(plan, troubles, "repair-first", policy);
@@ -189,6 +199,16 @@ test("the destination is dropped only when the last carry is replaced", () => {
   const bypass = applyStrategy(plan, troubles, "bypass-enabled", policy);
   assert.equal(bypass.record.destinationDropped, false);
   assert.deepEqual(bypass.executed[1].destination, destination);
+});
+
+test("a v2 issue with no figure keeps its empty scope when another issue is scoped", () => {
+  const unscoped = { ...width, figures: [] };
+  const plan = issuePlan([[unscoped, "hold", null], [direction, "repair_now", null]]);
+  for (const strategy of strategies) {
+    const result = applyStrategy(plan, [unscoped, direction], strategy, policy);
+    const handling = strategy === "repair-first" ? "repair_now" : "hold";
+    assert.deepEqual(result.executed, [handlingOf(unscoped, handling, false), handlingOf(direction, "repair_now", false)]);
+  }
 });
 
 test("a broad request exempts all and only the issues Jev linked to that same request", () => {

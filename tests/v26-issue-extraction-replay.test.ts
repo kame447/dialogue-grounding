@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { LocalIssue, PartnerClaimInput, TroubleCandidate } from "../dialogue-model/runtime/v26/contract.ts";
-import { slots } from "./support/v26-scenarios/fixtures.ts";
+import { claim, generation, slots } from "./support/v26-scenarios/fixtures.ts";
 import { adapter } from "./support/v26-scenarios/integrated.ts";
 import { descriptionDenial, twoRepairQuestions } from "./support/v26-scenarios/issue-extraction-cases.ts";
 import { replayScenario, STRATEGIES } from "./support/v26-scenarios/replay.ts";
@@ -126,6 +126,39 @@ test("v26 v2 extraction F3 closes only the issue whose question was answered", a
     });
   }
   assert.deepEqual(actual, expected, "each question links to its own issue, and only the answered repair reaches Jev and closes");
+});
+
+test("F3 leaves two questions for the same repair issue unlinked", async () => {
+  const { scenario, question, problem } = descriptionDenial;
+  const secondQuestion = "枝の先のへこみは深いですか？";
+  const probe = { ...scenario, id: "f3-two-questions-for-one-issue", turns: [{
+    ...scenario.turns[0],
+    generated: generation(question + secondQuestion),
+    aiClaims: [claim(question, "part", [a], "ask"), claim(secondQuestion, "part", [a], "ask")],
+  }, twoRepairQuestions.scenario.turns[1]] };
+  const [first, reply] = await replayScenario(probe, adapter, { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY });
+  for (const strategy of STRATEGIES) {
+    const before = published(first[strategy]), after = published(reply[strategy]);
+    assert.equal(questionAt(after, before, question).issueId, null);
+    assert.equal(questionAt(after, before, secondQuestion).issueId, null);
+    assert.equal(issueAbout(after, problem).state, "open");
+  }
+});
+
+test("F3 retains the v1 single-question link when the question has no figure", async () => {
+  const { scenario, question, problem } = descriptionDenial;
+  const probe = { ...scenario, id: "f3-single-unscoped-question", turns: [{
+    ...scenario.turns[0],
+    generated: generation(question),
+    aiClaims: [claim(question, "part", [], "ask")],
+  }, twoRepairQuestions.scenario.turns[1]] };
+  for (const strategyPolicy of [V26_STRATEGY_POLICY, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY] as const) {
+    const [first, reply] = await replayScenario(probe, adapter, { strategyPolicy });
+    for (const strategy of STRATEGIES) {
+      const before = published(first[strategy]), after = published(reply[strategy]);
+      assert.equal(questionAt(after, before, question).issueId, issueAbout(before, problem).id);
+    }
+  }
 });
 
 const legacyFixtures = [

@@ -69,6 +69,16 @@ for (const [profile, policy] of specs) {
       // An aborted attempt that already holds a plan is not checked for plan fields either (it is never restored).
       const aborted = { ...structuredClone(failed), status: "aborted" as const };
       assert.deepEqual(validateV26Record(archive(afterFailure, strategy, profile, [aborted]), strategy, replayProfileSha256, profile), state);
+      if (policy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY) {
+        // Diagnostic attempts can retain only part of a plan. Restore uses the committed state.
+        const { plan } = failed;
+        assert.ok(plan);
+        const partial = { ...plan, troubles: plan.troubles.map(({ source, handling, ifRefused }) => ({ source, handling, ifRefused })) };
+        for (const status of ["error", "aborted"] as const) {
+          assert.deepEqual(validateV26Record(archive(afterFailure, strategy, profile, [{ ...failed, status, plan: partial }]),
+            strategy, replayProfileSha256, profile), state);
+        }
+      }
       const binding: Parameters<typeof validateV26PrivateState>[1] = { slots: state.graph.slots, strategy,
         profileSha256: replayProfileSha256, strategyPolicy: policy };
       assert.deepEqual(validateV26PrivateState(state, binding, afterFailure.events), state);

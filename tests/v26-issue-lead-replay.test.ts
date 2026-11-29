@@ -144,6 +144,9 @@ function assertIssueLead(fixture: IssueLeadCase, pair: PairedTurn) {
   for (const turn of [bypass, repair]) {
     for (const request of turn.requests) {
       assert.doesNotMatch(request.body, /repair-first|bypass-enabled|v26_hold_carry_intervention_v[12]/u);
+      if (request.phase === "generation") {
+        assert.doesNotMatch(request.body, /\b(?:humanRequest|humanLead|strategyPolicy|ifRefused|destinationDropped|replaced)\b/u);
+      }
     }
   }
 }
@@ -179,6 +182,14 @@ test("v26 issue lead sends one scoped question per trouble and persists the answ
     assert.equal(state.judgments.at(-1)?.jevTurn.version, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
   }
 });
+
+for (const id of ["human-led-close-reaches-generation", "ai-led-close-reaches-generation"]) {
+  test("v2 " + id, async () => {
+    const scenario = scenarios.find(item => item.id === id);
+    assert.ok(scenario);
+    await replayScenario(scenario, adapter, { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY });
+  });
+}
 
 const legacy = scenarios.find(item => item.id === "human-led-transition-with-an-open-issue")!;
 
