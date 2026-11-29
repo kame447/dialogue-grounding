@@ -37,13 +37,12 @@ export function hasV26RecordOptions(options: Record<string, unknown>) {
     !legacyOnlyOptions.some(key => Object.hasOwn(options, key));
 }
 
-/** The final submission request of v26. Same wording as the v2 request (dialogue-v2.mjs keeps its own copy, which the old S4 manifest
- * hashes as a whole file, so v26 does not import or change it). */
+/** The v26 final submission formats the committed name ledger (the request carries the ledger, not the image or the dialogue). */
 export function v26FinalInstructions(figureCount: number): string {
   if (!Number.isSafeInteger(figureCount) || figureCount < 1) throw new Error('Invalid figure count');
   return [
     '【実験環境からの非公開最終提出要求。対話相手の発話ではありません】',
-    `対話は終了しました。自分自身の画像と公開対話履歴だけから、自分の${figureCount}図形それぞれの最終名称を提出してください。`,
+    `対話は終了しました。作業メモの合意台帳に従って、自分の${figureCount}図形それぞれの最終名称を提出してください。`,
     `JSONオブジェクトだけを返してください。キーは作業メモにある自分の${figureCount}つの内部参照IDで、値は名称の文字列です。合意できていない図形は空文字列にしてください。`,
     '説明、Markdown、追加キーは含めないでください。',
   ].join('\n');

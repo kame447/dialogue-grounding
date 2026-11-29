@@ -78,7 +78,8 @@ async function setup() {
         output = { text: speech, proposedName: null };
       } else if (messages[1]?.content.includes('ownLedger')) {
         calls.push('final');
-        output = Object.fromEntries(slots.map((slot, index) => [slot, index === 0 ? agreedName : '試験名' + index]));
+        const firstSubmission = calls.filter(call => call === 'final').length === 1;
+        output = Object.fromEntries(slots.map((slot, index) => [slot, index === 0 ? agreedName : firstSubmission ? '試験名' : '']));
       } else {
         calls.push('local');
         output = [{ segmentId: 's1', quote: proposal, targets: [slots[0]], aspect: 'name', proposition: agreedName,
@@ -181,6 +182,8 @@ test('v26 approval, zero start RPC, committed reply, deferred restore and final 
     const finished = fixture.read();
     assert.equal(finished.status, 'completed');
     assert.equal(finished.aiSubmission[fixture.slots[0]], fixture.agreedName);
+    assert.equal(finished.aiSubmission[fixture.slots[1]], null);
+    assert.equal(fixture.calls.filter(call => call === 'final').length, 2);
     assert.equal(fixture.calls.includes('vision'), false);
   } finally { clearTimeout(deadline); }
 });

@@ -904,7 +904,9 @@ export async function createNamingTaskV2({
       }
       checkAdminInterruption();
       const names = parseAiNamesV2(response.text, dialogue.slots);
-      if (names && agreed.every(([slot, name]) => normalizeAgreedName(names[slot]) === normalizeAgreedName(name))) {
+      // v26 submits only the committed ledger: an unagreed figure must come back empty, or the existing retry asks again.
+      if (names && agreed.every(([slot, name]) => normalizeAgreedName(names[slot]) === normalizeAgreedName(name)) &&
+          (!v26 || dialogue.slots.every(slot => snapshot.privateState.ledger[slot].status === "agreed" || names[slot] === null))) {
         aiSubmission = names;
       }
     }

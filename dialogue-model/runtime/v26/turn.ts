@@ -444,9 +444,8 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
     const state = validateV26PrivateState(privateState, binding, history);
     if (!state.observationMemo || state.deferredAiExtraction) throw new JevTurnError('invalid_state');
     return client.complete([
-      { role: 'system', content: '二者で図形の呼び名を決める課題の参加者です。公開のやり取りと自分側の合意済みの名前を使って提出してください。' },
+      { role: 'system', content: '二者で図形の呼び名を決める課題の参加者です。自分側の合意台帳を指定形式に整えて提出してください。' },
       { role: 'system', content: JSON.stringify({ ownLedger: state.ledger }) },
-      ...history.map(e => ({ role: e.speaker === 'ai' ? 'assistant' as const : 'user' as const, content: e.text })),
       { role: 'user', content: options.finalInstructions + (retry ? '\n指定の JSON 形式で、合意済みの名前を変えずに再提出してください。' : '') },
     ], { phase: 'final_submission', timeoutMs: timeouts.generationMs });
   }
