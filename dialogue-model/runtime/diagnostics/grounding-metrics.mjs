@@ -12,19 +12,23 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { V26_GENERATION_VERSION, V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from "../v26/contract.ts";
+import { V26_GENERATION_VERSION, V26_ISSUE_LEAD_PARTICIPANT_PROFILE, V26_ISSUE_LEAD_RUNTIME_VERSION,
+  V26_ISSUE_LEAD_STRATEGY_POLICY, V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from "../v26/contract.ts";
 
 const ACTIONS = Object.freeze(["accept", "propose_name", "confirm", "repair", "defer", "revisit", "agree", "move_on", "close"]);
+const isV26Runtime = (version) => version === V26_RUNTIME_VERSION || version === V26_ISSUE_LEAD_RUNTIME_VERSION;
+const isV26Policy = (policy) => policy === V26_STRATEGY_POLICY || policy === V26_ISSUE_LEAD_STRATEGY_POLICY;
 
 /** Version markers are sufficient even for a run with no completed turns. */
 export function hasV26ActionRecord(record) {
   const options = record?.options;
   const state = record?.queueState?.privateState;
-  const hasTrace = (rows) => Array.isArray(rows) && rows.some((row) => row?.version === V26_RUNTIME_VERSION);
-  const hasJudgment = (rows) => Array.isArray(rows) && rows.some((row) => row?.jevTurn?.version === V26_RUNTIME_VERSION);
-  return options?.participantDialogueProfile === V26_PARTICIPANT_PROFILE || options?.runtimeVersion === V26_RUNTIME_VERSION ||
-    options?.generationVersion === V26_GENERATION_VERSION || options?.strategyPolicy === V26_STRATEGY_POLICY ||
-    state?.schemaVersion === V26_STATE_VERSION || state?.strategyPolicy === V26_STRATEGY_POLICY ||
+  const hasTrace = (rows) => Array.isArray(rows) && rows.some((row) => isV26Runtime(row?.version));
+  const hasJudgment = (rows) => Array.isArray(rows) && rows.some((row) => isV26Runtime(row?.jevTurn?.version));
+  return options?.participantDialogueProfile === V26_PARTICIPANT_PROFILE ||
+    options?.participantDialogueProfile === V26_ISSUE_LEAD_PARTICIPANT_PROFILE || isV26Runtime(options?.runtimeVersion) ||
+    options?.generationVersion === V26_GENERATION_VERSION || isV26Policy(options?.strategyPolicy) ||
+    state?.schemaVersion === V26_STATE_VERSION || isV26Policy(state?.strategyPolicy) ||
     hasTrace(record?.jevTraces) || hasTrace(record?.attempts) || hasJudgment(record?.judgments) || hasJudgment(state?.judgments);
 }
 

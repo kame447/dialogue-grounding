@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { LocalAct, LocalAspect, LocalSegmentProposal } from "../../../dialogue-model/runtime/local-grounding/contract.ts";
 import type { ObservationMemo } from "../../../dialogue-model/runtime/observation/contract.ts";
-import type { AgreementMode, Handling, HumanSignalKind, RefusalReplacement, Strategy, TroubleKind, UptakeResult, V26Plan } from "../../../dialogue-model/runtime/v26/contract.ts";
+import type { AgreementMode, Handling, HumanRequest, HumanSignalKind, RefusalReplacement, Strategy, TroubleKind, UptakeResult, V26Plan } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { ReplayedTurn } from "./replay.ts";
 
 export const slots = ["s-0001", "s-0002", "s-0003"] as const;
@@ -22,6 +22,7 @@ export type ScriptedClaim = Readonly<{
   classification: Readonly<{ act: LocalAct; answersPreviousAi?: true; answersChecked?: "yes" | "no" | "unknown" }>;
 }>;
 type TroubleMove = Readonly<{ kind: TroubleKind; figures: readonly string[]; handling: Handling; ifRefused: RefusalReplacement; destinationFigure?: string }>;
+export type ScriptedIssueLead = Readonly<Omit<TroubleMove, "destinationFigure"> & { quote: string; humanRequest: HumanRequest | null }>;
 type ScriptedName = Readonly<{ figureId: string; move: "may_propose" | "agree"; mode?: AgreementMode; name?: string }>;
 export type ScriptedTurn = Readonly<{
   human: readonly string[];
@@ -29,7 +30,8 @@ export type ScriptedTurn = Readonly<{
   humanSignals?: readonly HumanSignalKind[];
   uptake?: (humanTurn: number) => Omit<UptakeResult, "latencyMs"> | string;
   reobservation?: "fail";
-  plan?: Readonly<{ trouble?: TroubleMove; naming?: ScriptedName; humanLead?: V26Plan["humanLead"]; close?: boolean; failed?: true }>;
+  plan?: Readonly<{ trouble?: TroubleMove; issueLeads?: readonly ScriptedIssueLead[]; destinationFigure?: string;
+    naming?: ScriptedName; humanLead?: V26Plan["humanLead"]; close?: boolean; failed?: true }>;
   generated?: Readonly<{ text: string | Readonly<Record<Strategy, string>>; proposedName: { figure: string; name: string } | null }>;
   aiClaims?: readonly ScriptedClaim[];
   aiAnswersQuestion?: string;
@@ -37,13 +39,13 @@ export type ScriptedTurn = Readonly<{
 }>;
 export type Scenario = Readonly<{ id: string; turns: readonly ScriptedTurn[]; integratedOnly?: true }>;
 
-function claim(quote: string, aspect: LocalAspect, targets: string[], act: LocalAct,
+export function claim(quote: string, aspect: LocalAspect, targets: string[], act: LocalAct,
   options: Omit<ScriptedClaim["classification"], "act"> & { name?: string } = {}): ScriptedClaim {
   const { name = null, ...classification } = options;
   return { extraction: { quote, proposition: quote, aspect, targets, name }, classification: { act, ...classification } };
 }
 
-const generation = (text: NonNullable<ScriptedTurn["generated"]>["text"], proposedName: NonNullable<ScriptedTurn["generated"]>["proposedName"] = null) => ({ text, proposedName });
+export const generation = (text: NonNullable<ScriptedTurn["generated"]>["text"], proposedName: NonNullable<ScriptedTurn["generated"]>["proposedName"] = null) => ({ text, proposedName });
 function published(turn: ReplayedTurn) {
   assert.equal(turn.status, "published");
   return turn;

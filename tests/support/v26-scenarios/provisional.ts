@@ -153,12 +153,29 @@ export function scriptedPlan(transport: ReplayTransport): PlanTransport {
       const selected = plan?.trouble;
       const target = selected ? state.troubles.findIndex(t => t.kind === selected.kind && JSON.stringify(t.figures) === JSON.stringify(selected.figures)) : -1;
       if (selected) assert.ok(target >= 0, "the expected scoped trouble is a candidate");
+      const issueLeads = new Map(plan?.issueLeads?.map(issue => {
+        const matches = state.troubles.flatMap((trouble, index) => trouble.kind === issue.kind &&
+          trouble.figures.length === issue.figures.length && trouble.figures.every(figure => issue.figures.includes(figure)) &&
+          trouble.evidence.some(evidence => evidence.quote === issue.quote) ? [index] : []);
+        assert.equal(matches.length, 1, `one plan candidate matches ${issue.quote}`);
+        return [matches[0], issue] as const;
+      }));
+      assert.equal(issueLeads.size, plan?.issueLeads?.length ?? 0, "scripted issues select distinct candidates");
+      const destination = plan?.destinationFigure ?? selected?.destinationFigure;
       const name = plan?.naming;
       const namingIndex = name ? state.slots.indexOf(name.figureId) : -1;
       function choose(key: string) {
+        const issueQuestion = /^(handling|alternative|human_request)_(\d+)$/u.exec(key);
+        const issue = issueQuestion ? issueLeads.get(Number(issueQuestion[2])) : undefined;
+        if (issue && issueQuestion?.[1] === "handling") return issue.handling;
+        if (issue && issueQuestion?.[1] === "alternative") return issue.ifRefused;
+        if (issueQuestion?.[1] === "human_request") {
+          const request = issue?.humanRequest;
+          return request ? `${request.kind}_${request.turn}` : "none";
+        }
         if (key === `handling_${target}`) return selected!.handling;
         if (key.startsWith("alternative_")) return key === `alternative_${target}` ? selected!.ifRefused : "repair_now";
-        if (key === "destination" && selected?.destinationFigure) return `figure_${state.slots.indexOf(selected.destinationFigure)}`;
+        if (key === "destination" && destination) return `figure_${state.slots.indexOf(destination)}`;
         if (key === `naming_${namingIndex}` && name) {
           if (name.move !== "agree") return name.move;
           const index = state.namingCandidates.findIndex(candidate => candidate.figureId === name.figureId && candidate.name === name.name);

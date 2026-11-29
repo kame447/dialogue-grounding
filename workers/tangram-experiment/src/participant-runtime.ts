@@ -21,8 +21,8 @@ import { DEFERRED_AI_EXTRACTION_GENERATION, GENERATION_RETRY_V22, GENERATION_RET
   ISSUE_HANDLING_GENERATION, isPostGenerationCheck, type PostGenerationCheck } from '../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
 
 import type { BaseRecord } from '../../../dialogue-model/runtime/v2/base-assignment.ts';
-import { V26_PARTICIPANT_PROFILE, V26_STATE_VERSION, V26_STRATEGY_POLICY } from '../../../dialogue-model/runtime/v26/contract.ts';
-import { hasV26RecordOptions, v26ParticipantProfile } from '../../../dialogue-model/runtime/v26/profile.ts';
+import { V26_ISSUE_LEAD_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, V26_STATE_VERSION } from '../../../dialogue-model/runtime/v26/contract.ts';
+import { hasV26RecordOptions, isV26ParticipantProfile, v26ParticipantProfile, v26RecordOptions } from '../../../dialogue-model/runtime/v26/profile.ts';
 import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
 import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
 import { hasPostGenerationCheckProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion, PILOT012_PARTICIPANT_PROFILE,
@@ -139,18 +139,19 @@ const workerDialogue = {
     pinnedVersions: { ...dialogueV22IssueFixes.pinnedVersions, generationRetryVersion: GENERATION_RETRY_V25 },
   },
   [V26_PARTICIPANT_PROFILE]: { profile },
+  [V26_ISSUE_LEAD_PARTICIPANT_PROFILE]: { profile },
 } as const;
 
 export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord) {
   const { options, queueState } = record;
-  if (key === V26_PARTICIPANT_PROFILE) {
+  if (isV26ParticipantProfile(key)) {
     const state = queueState.privateState as { schemaVersion?: unknown; strategyPolicy?: unknown; graph?: { memoryPruneVersion?: unknown } } | undefined;
     const memoryPruneVersion = participantMemoryPruneVersion(key);
     return options.participantDialogueProfile === key && hasV26RecordOptions(options) &&
-      options.profileSha256 === researchHash(v26ParticipantProfile(workerDialogue[key].profile)) &&
+      options.profileSha256 === researchHash(v26ParticipantProfile(workerDialogue[key].profile, key)) &&
       options.initialObservationGeneration === INITIAL_OBSERVATION_STRUCTURED_V2 &&
       options.memoryPruneVersion === memoryPruneVersion && state?.graph?.memoryPruneVersion === memoryPruneVersion &&
-      state.schemaVersion === V26_STATE_VERSION && state.strategyPolicy === V26_STRATEGY_POLICY;
+      state.schemaVersion === V26_STATE_VERSION && state.strategyPolicy === v26RecordOptions(key).strategyPolicy;
   }
   if (hasV26RecordMarker(record)) return false;
   if (key === undefined) return !Object.hasOwn(options, 'participantDialogueProfile') && !Object.hasOwn(options, 'postGenerationCheck');
@@ -272,7 +273,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
     throw new NamingTaskError('invalid_options');
   }
   const runtimeProfile = dialogue?.profile ?? profile;
-  const v26 = participantDialogueProfile === V26_PARTICIPANT_PROFILE;
+  const v26 = isV26ParticipantProfile(participantDialogueProfile);
   const usageOnly = Boolean(usage) || historicalLimits !== undefined;
   const ledger = usage ?? (historicalLimits === undefined ? new RunBudget(limits!) : new LegacyParticipantUsageLedger(historicalLimits));
   const chat = participantChat(proxy, usageOnly);
@@ -327,7 +328,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
   } : transport;
   const jevResearch: JevResearchOptions<JevResearchLedger> = {
     ...(dialogue ?? {}), profile: runtimeProfile, ledger,
-    ...(v26 ? { v26: { planTransport: createV26PlanTransport(transport) } } : {}),
+    ...(v26 ? { v26: { planTransport: createV26PlanTransport(transport), participantDialogueProfile } } : {}),
     ...(postGenerationCheck === undefined ? {} : { postGenerationCheck }),
     observer: createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation }),
     jevDecision: createJevDecisionClient({ ...transport, enabled: true, questionLayout: runtimeProfile.questionLayout,

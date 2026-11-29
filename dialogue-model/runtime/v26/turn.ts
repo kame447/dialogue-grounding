@@ -15,7 +15,7 @@ import { extractionDigest } from '../v2/deferred-ai-extraction.ts';
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { agreedNamesFromLedger, JevTurnError, normalizeGenerationErrorCode } from '../v2/jev-turn.ts';
-import { V26_RUNTIME_VERSION } from './contract.ts';
+import { V26_ISSUE_LEAD_RUNTIME_VERSION, V26_ISSUE_LEAD_STRATEGY_POLICY, V26_RUNTIME_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
 import type {
   ChatClientLike, ExecutedHandling, GenerationInput, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
   Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26StrategyPolicy, V26TurnRecord,
@@ -137,7 +137,7 @@ function publicInputWindow(turns: readonly PublicTurn[], lastAi: number, outside
   return turns.filter(turn => turn.turn >= recentStart || turn.turn > lastAi || keep.has(turn.turn));
 }
 
-function addRevisit(plan: V26Plan, troubles: readonly TroubleCandidate[], memory: V26Memory) {
+function addRevisit(plan: V26Plan, troubles: readonly TroubleCandidate[], memory: V26Memory, issueScoped: boolean) {
   if (plan.revisitIssueId === null) return { plan, troubles };
   const issue = memory.common.issues.find(item => item.id === plan.revisitIssueId);
   if (!issue) throw new JevTurnError('decision_failed');
@@ -145,26 +145,30 @@ function addRevisit(plan: V26Plan, troubles: readonly TroubleCandidate[], memory
     id: `revisit:${issue.id}`, kind: issue.kind, figures: issue.figures, point: issue.point,
     evidence: issue.evidence, issueId: issue.id, judgmentRelevant: false,
   };
-  return { troubles: [...troubles, candidate], plan: { ...plan,
-    troubles: [...plan.troubles, { source: candidate.id, handling: 'revisit' as const, ifRefused: 'repair_now' as const }] } };
+  const handling: V26Plan['troubles'][number] = { source: candidate.id, handling: 'revisit', ifRefused: 'repair_now',
+    ...(issueScoped ? { humanRequest: null } : {}) };
+  return { troubles: [...troubles, candidate], plan: { ...plan, troubles: [...plan.troubles, handling] } };
 }
 
 export function createV26TurnRuntime(options: V26TurnOptions) {
   const { client, strategy, profileSha256, observer, timeouts } = options;
+  const strategyPolicy = options.strategyPolicy ?? V26_STRATEGY_POLICY;
+  const issueScoped = strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY;
+  const runtimeVersion = issueScoped ? V26_ISSUE_LEAD_RUNTIME_VERSION : V26_RUNTIME_VERSION;
   const own = structuredClone(options.own);
   const slots = Object.freeze(own.ownAnchors.map(anchor => anchor.id));
-  const binding = { slots, strategy, profileSha256, own };
+  const binding = { slots, strategy, profileSha256, own, strategyPolicy };
   const attempts: V26TurnRecord[] = [];
   const completeExtraction = createV26DeferredExtraction(client, options.aiPublicTransport, own, timeouts.localMs);
   let initialized: Promise<V26PrivateState> | null = null;
 
-  function initialPrivateState() { return createV26PrivateState(slots, strategy, null); }
+  function initialPrivateState() { return createV26PrivateState(slots, strategy, null, strategyPolicy); }
   async function initializePrivateState({ signal }: { signal?: AbortSignal } = {}) {
     abortIf(signal);
     initialized ??= (async () => {
       try {
         const memo = validateObservationMemo(await observer.observeAll(own, { signal }), own);
-        return createV26PrivateState(slots, strategy, memo);
+        return createV26PrivateState(slots, strategy, memo, strategyPolicy);
       } catch (error) {
         initialized = null;
         abortIf(signal);
@@ -199,7 +203,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
     if (!Number.isSafeInteger(attemptNumber) || attemptNumber <= precedingAttempt) throw new JevTurnError('invalid_state');
     const timings: Record<string, number> = {}, counts = { terra: 0, jev: 0 };
     const trace: Trace = {
-      version: V26_RUNTIME_VERSION, turnIndex, aiTurn, lastEventId: latest.id, attemptNumber, status: 'error', publicSpeech: null,
+      version: runtimeVersion, turnIndex, aiTurn, lastEventId: latest.id, attemptNumber, status: 'error', publicSpeech: null,
       generationGuard: { violations: [], regenerated: false, fallback: false }, local: null, strategy,
       uptake: { status: 'failed', updates: [], undecidable: [], latencyMs: null },
       reobservationNeed: { status: 'failed', needed: false, figureId: null, point: null },
@@ -356,18 +360,18 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         .slice(-REFERENCE_LIMITS.publicTurns);
       const planResponse = await requestPlan(countedTransport, {
         troubles: candidates, memoState: JSON.stringify({ ...context.memo, answeredQa }), publicTurns: planHistory, openIssues,
-        eliminationIdentified, namingCandidates: priorNames, slots, agreedNames,
+        eliminationIdentified, namingCandidates: priorNames, slots, agreedNames, strategyPolicy,
       }, sharedCall);
       timings.plan = planResponse.evidence.latencyMs ?? 0;
       trace.planEvidence = planResponse.evidence;
       abortIf(signal);
       if (!planResponse.plan || planResponse.evidence.status !== 'ok') throw new JevTurnError('decision_failed');
       trace.plan = planResponse.plan;
-      const withRevisit = addRevisit(planResponse.plan, candidates, memory);
+      const withRevisit = addRevisit(planResponse.plan, candidates, memory, issueScoped);
       trace.troubles = withRevisit.troubles;
       const namingEvidence = { humanClaims, signals: prestage.signals };
       const naming = gateNamingMoves(memory, withRevisit.plan.naming, turns, aiTurn, namingEvidence);
-      const { executed, record, close } = applyStrategy({ ...withRevisit.plan, naming }, withRevisit.troubles, strategy);
+      const { executed, record, close } = applyStrategy({ ...withRevisit.plan, naming }, withRevisit.troubles, strategy, strategyPolicy);
       trace.intervention = record;
       trace.executed = executed;
       const restrictions = buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, aiTurn,
@@ -414,7 +418,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const textSha256 = extractionDigest(text);
       const committed: V26CommittedTurn = {
         turnIndex, lastEventId: latest.id, status: 'committed', generationGuard: trace.generationGuard,
-        jevTurn: { version: V26_RUNTIME_VERSION, attemptNumber, plan: trace.plan, intervention: record, executed },
+        jevTurn: { version: runtimeVersion, attemptNumber, plan: trace.plan, intervention: record, executed },
         aiPublic: { aiSeq: aiTurn, textSha256 },
       };
       const job: DeferredAiExtractionJob = {

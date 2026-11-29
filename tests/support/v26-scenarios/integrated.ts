@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createJevLocalTestClassifier } from "../../../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { createLunaObserver } from "../../../dialogue-model/runtime/observation/observe.ts";
-import { V26_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26Runtime, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26AiPublicResearch } from "../../../dialogue-model/runtime/v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../../../dialogue-model/runtime/v26/state.ts";
@@ -13,12 +12,13 @@ import type { ReplayAdapter } from "./replay.ts";
 
 type IntegratedRuntime = ReturnType<typeof createV26TurnRuntime>;
 const timeoutMs = 10_000;
+export const replayProfileSha256 = "a".repeat(64);
 
 function publicationTrace(runtime: V26Runtime, state: V26PrivateState): V26TurnRecord {
   const record = (runtime as IntegratedRuntime).getAttempts().at(-1);
   const committed = state.judgments.at(-1);
   assert.ok(record && committed);
-  assert.equal(record.version, V26_RUNTIME_VERSION);
+  assert.equal(record.version, committed.jevTurn.version);
   assert.equal(record.status, "staged");
   assert.equal(record.turnIndex, committed.turnIndex);
   assert.equal(record.lastEventId, committed.lastEventId);
@@ -27,7 +27,7 @@ function publicationTrace(runtime: V26Runtime, state: V26PrivateState): V26TurnR
 }
 
 export const adapter: ReplayAdapter = {
-  createRuntime({ strategy, transport }) {
+  createRuntime({ strategy, transport, strategyPolicy }) {
     const client = scriptedChat(transport);
     const observer = createLunaObserver(client, { timeoutMs, now: () => new Date(observationMemo.observedAt) });
     const classifier = createJevLocalTestClassifier({ enabled: true,
@@ -48,7 +48,8 @@ export const adapter: ReplayAdapter = {
     const prestage = scriptedPrestage(transport);
 
     const runtime = createV26TurnRuntime({
-      own: { ownImage, ownAnchors: anchors }, strategy, profileSha256: "a".repeat(64), client, classifier,
+      own: { ownImage, ownAnchors: anchors }, strategy, profileSha256: replayProfileSha256, client, classifier,
+      ...(strategyPolicy === undefined ? {} : { strategyPolicy }),
       observer: { ...observer, async observeAll() { return structuredClone(observationMemo); } },
       planTransport: { choose(input, options) {
         const destination = Object.hasOwn(input.questions, "human_referent") ? prestage : plan;

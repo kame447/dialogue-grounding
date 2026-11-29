@@ -8,10 +8,12 @@ import { validateObservationMemo } from '../observation/observe.ts';
 import { extractionDigest, validDeferredAiPublicJob } from '../v2/deferred-ai-extraction.ts';
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
-import { V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
-import type { PublicTurn, QuestionAnswer, Strategy, V26Memory, V26TurnRecord } from './contract.ts';
+import { V26_ISSUE_LEAD_RUNTIME_VERSION, V26_ISSUE_LEAD_STRATEGY_POLICY,
+  V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
+import type { PublicTurn, QuestionAnswer, Strategy, V26Memory, V26ParticipantProfileId, V26RuntimeVersion,
+  V26StrategyPolicy, V26TurnRecord } from './contract.ts';
 import { applyQuestionAnswers, createV26Memory, validateV26Memory } from './memory.ts';
-import { hasV26RecordOptions, v26RecordOptions } from './profile.ts';
+import { hasV26RecordOptions, isV26ParticipantProfile, v26RecordOptions, v26RuntimeVersion } from './profile.ts';
 
 export type V26Event = { id: string; seq: number; speaker: 'human' | 'ai'; text: string; nonReferential?: boolean };
 export type V26PublicTurn = PublicTurn & { nonReferential?: true };
@@ -27,7 +29,7 @@ export type V26CommittedTurn = {
 };
 export type V26PrivateState = {
   schemaVersion: typeof V26_STATE_VERSION;
-  strategyPolicy: typeof V26_STRATEGY_POLICY;
+  strategyPolicy: V26StrategyPolicy;
   strategy: Strategy;
   ledger: ReturnType<typeof createOwnLedger>;
   graph: V26Graph;
@@ -43,6 +45,7 @@ type StateBinding = {
   strategy: Strategy;
   profileSha256: string;
   own?: Pick<ObservationInput, 'ownAnchors' | 'ownParts'>;
+  strategyPolicy?: V26StrategyPolicy;
 };
 
 const invalid = (): never => { throw new JevTurnError('invalid_state'); };
@@ -75,9 +78,10 @@ export function v26Events(value: readonly unknown[]): readonly V26Event[] {
   return value as readonly V26Event[];
 }
 
-export function createV26PrivateState(slots: readonly string[], strategy: Strategy, observationMemo: ObservationMemo | null): V26PrivateState {
+export function createV26PrivateState(slots: readonly string[], strategy: Strategy, observationMemo: ObservationMemo | null,
+  strategyPolicy: V26StrategyPolicy = V26_STRATEGY_POLICY): V26PrivateState {
   return {
-    schemaVersion: V26_STATE_VERSION, strategyPolicy: V26_STRATEGY_POLICY, strategy,
+    schemaVersion: V26_STATE_VERSION, strategyPolicy, strategy,
     ledger: createOwnLedger([...slots]), graph: createReferenceGraph({ slots: [...slots], memoryPruneVersion: CLAIM_PRUNE_V3 }),
     judgments: [], observationMemo, aiPublic: initialAiPublicState(), memory: createV26Memory({ slots, observationMemo }),
   };
@@ -151,8 +155,8 @@ export function validateV26PrivateState(value: unknown, binding: StateBinding, e
     if (!object(value) || !exact(value, [...stateKeys,
       ...['deferredAiExtraction', 'pendingQaAnswer'].filter(field => Object.hasOwn(value, field))])) invalid();
     const state = value as V26PrivateState;
-    const { slots, strategy, profileSha256, own } = binding;
-    if (state.schemaVersion !== V26_STATE_VERSION || state.strategyPolicy !== V26_STRATEGY_POLICY || state.strategy !== strategy) invalid();
+    const { slots, strategy, profileSha256, own, strategyPolicy = V26_STRATEGY_POLICY } = binding;
+    if (state.schemaVersion !== V26_STATE_VERSION || state.strategyPolicy !== strategyPolicy || state.strategy !== strategy) invalid();
     const memory = validateV26Memory(state.memory, slots);
     if (!isDeepStrictEqual(validateOwnLedger(state.ledger), state.ledger) || !isDeepStrictEqual(v26Ledger(slots, memory), state.ledger)) invalid();
     const graph = snapshotReferenceGraph(state.graph);
@@ -168,9 +172,9 @@ export function validateV26PrivateState(value: unknown, binding: StateBinding, e
           turn.status !== 'committed' || !positive(turn.turnIndex) || turn.turnIndex <= lastTurn ||
           turn.lastEventId !== `event-${turn.turnIndex}` ||
           !exact(turn.jevTurn, ['version', 'attemptNumber', 'plan', 'intervention', 'executed']) ||
-          turn.jevTurn.version !== V26_RUNTIME_VERSION || !positive(turn.jevTurn.attemptNumber) ||
+          turn.jevTurn.version !== v26RuntimeVersion(strategyPolicy) || !positive(turn.jevTurn.attemptNumber) ||
           turn.jevTurn.attemptNumber <= lastAttempt || !validGuard(turn.generationGuard) ||
-          !validPlanFields(turn.jevTurn, strategy) ||
+          !validPlanFields(turn.jevTurn, strategy, strategyPolicy, turn.turnIndex + 1, events) ||
           !exact(turn.aiPublic, ['aiSeq', 'textSha256']) ||
           turn.aiPublic.aiSeq !== turn.turnIndex + 1 || !digest(turn.aiPublic.textSha256)) invalid();
       if (events) {
@@ -214,8 +218,18 @@ function validGuard(value: V26TurnRecord['generationGuard']) {
     value.fallback === false && Array.isArray(value.violations) && value.violations.every(code => typeof code === 'string');
 }
 
-function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'executed'>, strategy: Strategy) {
+function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'executed'>, strategy: Strategy,
+  strategyPolicy: V26StrategyPolicy, aiTurn: number, events?: readonly V26Event[]) {
+  const scoped = strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY;
+  const troubleKeys = scoped ? ['source', 'handling', 'ifRefused', 'humanRequest'] : ['source', 'handling', 'ifRefused'];
   return object(value.plan) && !Object.hasOwn(value, 'decisions') && Array.isArray(value.plan.troubles) &&
+    value.plan.troubles.every(trouble => {
+      if (!exact(trouble, troubleKeys)) return false;
+      const request = trouble.humanRequest;
+      return !scoped || request === null || exact(request, ['kind', 'turn']) && request !== undefined &&
+        (request.kind === 'hold' || request.kind === 'move_on') && positive(request.turn) && request.turn < aiTurn &&
+        (events === undefined || events[request.turn - 1]?.speaker === 'human');
+    }) &&
     Array.isArray(value.plan.naming) && typeof value.plan.close === 'boolean' &&
     ['none', 'move_on', 'hold', 'close'].includes(value.plan.humanLead) &&
     (value.plan.revisitIssueId === null || typeof value.plan.revisitIssueId === 'string') &&
@@ -224,8 +238,10 @@ function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'e
     typeof value.intervention.destinationDropped === 'boolean' && Array.isArray(value.executed);
 }
 
-function hasV26TraceVersion(value: unknown) {
-  return object(value) && value.version === V26_RUNTIME_VERSION;
+function hasV26TraceVersion(value: unknown, expected?: V26RuntimeVersion) {
+  return object(value) && (expected === undefined
+    ? value.version === V26_RUNTIME_VERSION || value.version === V26_ISSUE_LEAD_RUNTIME_VERSION
+    : value.version === expected);
 }
 
 /** Also reject partial/mixed v26 markers at the entry to the legacy restore. */
@@ -234,17 +250,19 @@ export function hasV26RecordMarker(record: {
 }) {
   const state = object(record.queueState) ? record.queueState.privateState : undefined;
   const options = record.options;
-  return object(options) && (options.participantDialogueProfile === V26_PARTICIPANT_PROFILE ||
-    Object.keys(v26RecordOptions).some(key => Object.hasOwn(options, key))) ||
-    object(state) && (state.schemaVersion === V26_STATE_VERSION || state.strategyPolicy === V26_STRATEGY_POLICY) ||
-    [record.jevTraces, record.attempts].some(list => Array.isArray(list) && list.some(hasV26TraceVersion)) ||
+  return object(options) && (isV26ParticipantProfile(options.participantDialogueProfile) ||
+    Object.keys(v26RecordOptions()).some(key => Object.hasOwn(options, key))) ||
+    object(state) && (state.schemaVersion === V26_STATE_VERSION || state.strategyPolicy === V26_STRATEGY_POLICY ||
+      state.strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY) ||
+    [record.jevTraces, record.attempts].some(list => Array.isArray(list) && list.some(row => hasV26TraceVersion(row))) ||
     [record.judgments, object(state) ? state.judgments : null].some(list => Array.isArray(list) &&
       list.some(row => object(row) && hasV26TraceVersion(row.jevTurn)));
 }
 
-export function validateV26Record(value: unknown, strategy: Strategy, profileSha256: string) {
+export function validateV26Record(value: unknown, strategy: Strategy, profileSha256: string,
+  profile: V26ParticipantProfileId = V26_PARTICIPANT_PROFILE) {
   if (!object(value) || !object(value.options) || !hasV26RecordOptions(value.options) ||
-      value.options.participantDialogueProfile !== V26_PARTICIPANT_PROFILE || value.options.profileSha256 !== profileSha256 ||
+      value.options.participantDialogueProfile !== profile || value.options.profileSha256 !== profileSha256 ||
       value.options.jevResearch !== true || value.options.referenceMemory !== true || value.strategy !== strategy ||
       !object(value.queueState) || !Array.isArray(value.queueState.events) || !Array.isArray(value.jevTraces) ||
       !Array.isArray(value.attempts) || !object(value.initialObservation) || !digest(value.initialObservation.memoSha256) ||
@@ -253,7 +271,8 @@ export function validateV26Record(value: unknown, strategy: Strategy, profileSha
   const rawState = value.queueState.privateState;
   if (!object(rawState) || !object(rawState.graph) || !Array.isArray(rawState.graph.slots) ||
       !Number.isSafeInteger(requestSeq) || (requestSeq as number) < 0) return invalid();
-  const state = validateV26PrivateState(rawState, { slots: rawState.graph.slots, strategy, profileSha256 }, events);
+  const { runtimeVersion, strategyPolicy } = v26RecordOptions(profile);
+  const state = validateV26PrivateState(rawState, { slots: rawState.graph.slots, strategy, profileSha256, strategyPolicy }, events);
   if (!state.observationMemo || !isDeepStrictEqual(state.judgments, value.judgments) ||
       !isDeepStrictEqual(state.ledger, value.ownLedger) ||
       state.deferredAiExtraction && state.deferredAiExtraction.requestSeq !== requestSeq) return invalid();
@@ -261,11 +280,12 @@ export function validateV26Record(value: unknown, strategy: Strategy, profileSha
   const latestJob = state.deferredAiExtraction;
   const seen = new Set<number>();
   for (const trace of value.jevTraces as V26TurnRecord[]) {
-    if (!hasV26TraceVersion(trace) || !positive(trace.turnIndex) || trace.aiTurn !== trace.turnIndex + 1 ||
+    if (!hasV26TraceVersion(trace, runtimeVersion) || !positive(trace.turnIndex) || trace.aiTurn !== trace.turnIndex + 1 ||
         trace.lastEventId !== `event-${trace.turnIndex}` || !positive(trace.attemptNumber) ||
         trace.attemptNumber > (requestSeq as number) || seen.has(trace.attemptNumber) || trace.strategy !== strategy ||
         !['committed', 'superseded', 'error', 'aborted'].includes(trace.status) || !validGuard(trace.generationGuard) ||
-        trace.status !== 'error' && trace.status !== 'aborted' && !validPlanFields(trace, strategy)) return invalid();
+        (trace.status !== 'error' && trace.status !== 'aborted' || strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY && trace.plan !== null) &&
+          !validPlanFields(trace, strategy, strategyPolicy, trace.aiTurn, events)) return invalid();
     seen.add(trace.attemptNumber);
     if (trace.status === 'committed') {
       const turn = committed.get(trace.attemptNumber);
@@ -279,7 +299,7 @@ export function validateV26Record(value: unknown, strategy: Strategy, profileSha
       committed.delete(trace.attemptNumber);
     }
   }
-  if (committed.size || value.attempts.some(attempt => !hasV26TraceVersion(attempt) || !object(attempt) ||
+  if (committed.size || value.attempts.some(attempt => !hasV26TraceVersion(attempt, runtimeVersion) || !object(attempt) ||
       !positive(attempt.attemptNumber) || !seen.has(attempt.attemptNumber))) return invalid();
   return state;
 }

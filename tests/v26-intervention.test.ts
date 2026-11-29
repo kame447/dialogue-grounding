@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { V26_ISSUE_LEAD_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { Handling, TroubleCandidate, V26Plan } from "../dialogue-model/runtime/v26/contract.ts";
 import { applyStrategy } from "../dialogue-model/runtime/v26/intervention.ts";
 
@@ -68,11 +69,12 @@ test("a hold replacement alone does not record a destination drop", () => {
   assert.equal(output.executed[0].destination, null);
 });
 
-test("human-led moves and pauses preserve hold and carry equally in both strategies", () => {
+test("v1 preserves the turn-wide human-lead behavior of approved receptions", () => {
   for (const humanLead of ["move_on", "hold"] as const) {
     const ledPlan = { ...plan, humanLead };
     const bypass = applyStrategy(ledPlan, candidates, "bypass-enabled");
     const repair = applyStrategy(ledPlan, candidates, "repair-first");
+    assert.equal(JSON.stringify(repair), JSON.stringify(applyStrategy(ledPlan, candidates, "repair-first", V26_STRATEGY_POLICY)));
     assert.deepEqual(repair.executed, bypass.executed);
     assert.deepEqual(repair.naming, bypass.naming);
     for (const output of [bypass, repair]) {
@@ -84,6 +86,31 @@ test("human-led moves and pauses preserve hold and carry equally in both strateg
       assert.deepEqual(output.executed[1].destination, ledPlan.destination);
     }
   }
+});
+
+test("v2 keeps only the scoped human carry and its destination when it replaces another carry", () => {
+  const scoped: V26Plan = { ...plan, humanLead: "move_on", troubles: plan.troubles.map((trouble, index) => ({
+    ...trouble,
+    humanRequest: index === 1 ? { kind: "move_on", turn: 8 } : index === 2 ? { kind: "hold", turn: 8 } : null,
+  })) };
+  const bypass = applyStrategy(scoped, candidates, "bypass-enabled", V26_ISSUE_LEAD_STRATEGY_POLICY);
+  const repair = applyStrategy(scoped, candidates, "repair-first", V26_ISSUE_LEAD_STRATEGY_POLICY);
+  assert.deepEqual(bypass.record.humanLedKept, ["candidate-1"]);
+  assert.deepEqual(bypass.record.replaced, []);
+  assert.deepEqual(repair.record, {
+    strategy: "repair-first", humanLedKept: ["candidate-1"], replaced: [
+      { source: "candidate-0", from: "hold", to: "consult" },
+      { source: "candidate-7", from: "carry", to: "repair_now" },
+    ], destinationDropped: false,
+  });
+  assert.deepEqual(repair.executed[1], bypass.executed[1]);
+  assert.equal(repair.executed[1].destination, scoped.destination);
+  assert.equal(repair.executed.at(-1)?.destination, null);
+  assert.deepEqual(repair.executed.at(-1)?.figures, repair.executed[1].figures);
+  assert.deepEqual(repair.executed[2], bypass.executed[2]);
+  assert.equal(repair.executed[2].handling, "repair_now");
+  assert.equal(repair.executed[2].humanLed, false);
+  assert.equal(repair.executed.find(item => item.handling === "practical")?.name, "折り目");
 });
 
 test("both strategies honor human closing when Jev does not propose it on the AI's behalf", () => {
