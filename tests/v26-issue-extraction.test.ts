@@ -3,7 +3,7 @@ import test from "node:test";
 import type {
   BuildTroubleCandidates, LocalIssue, PartnerClaimInput, PublicTurn, QuestionAnswer, TroubleCandidate,
 } from "../dialogue-model/runtime/v26/contract.ts";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import { applyQuestionAnswers, createV26Memory } from "../dialogue-model/runtime/v26/memory.ts";
 import { linkQuestionsAndAnswers } from "../dialogue-model/runtime/v26/qa-link.ts";
 import { buildTroubleCandidates } from "../dialogue-model/runtime/v26/troubles.ts";
@@ -65,7 +65,7 @@ const independentDenial: Omit<TroubleCandidate, "id"> = {
 const semantics = (items: readonly TroubleCandidate[]) => items.map(({ id: _id, ...item }) => item);
 
 test("F1 v2 keeps a denial of a distinct claim in the same AI turn separate from an open repair", () => {
-  const result = candidates([{ ...denial, answersQuote: appearance }], { strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY });
+  const result = candidates([{ ...denial, answersQuote: appearance }], { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY });
   assert.deepEqual(semantics(result), [independentDenial]);
   assert.doesNotMatch(JSON.stringify(result), /answersQuote|strategyPolicy/u);
 });
@@ -73,7 +73,7 @@ test("F1 v2 keeps a denial of a distinct claim in the same AI turn separate from
 test("F1 v2 separates a partial answer and an unrelated denial in the same human utterance", () => {
   const combined = { ...denialTurn, text: partialQuote + denialQuote };
   const result = candidates([partialWidth, { ...denial, answersQuote: appearance }], {
-    strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY, publicTurns: [earlier, ai, combined],
+    strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, publicTurns: [earlier, ai, combined],
   });
   assert.deepEqual(new Map(semantics(result).map(item => [item.issueId, item])), new Map([
     [width.id, continuedIssue(partialQuote)], [null, independentDenial],
@@ -84,19 +84,19 @@ test("F1 v2 separates a partial answer and an unrelated denial in the same human
 test("F1 v2 recognizes partial answers whose antecedent quote is contained in the question", () => {
   const partialTurn = { ...denialTurn, text: partialQuote };
   assert.deepEqual(semantics(candidates([partialWidth], {
-    strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY, publicTurns: [earlier, ai, partialTurn],
+    strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, publicTurns: [earlier, ai, partialTurn],
   })), [continuedIssue(partialQuote)]);
 });
 
 test("F1 v2 falls back to the turn when the antecedent quote is unavailable", () => {
   for (const row of [denial, { ...denial, answersQuote: null }]) {
-    assert.deepEqual(semantics(candidates([row], { strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY })), [continuedIssue(denialQuote)]);
+    assert.deepEqual(semantics(candidates([row], { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY })), [continuedIssue(denialQuote)]);
   }
 });
 
 test("F1 v2 retains a verified link to the issue itself even if the antecedent quote differs", () => {
   const tied = { ...denial, issueId: width.id, answersQuote: appearance };
-  assert.deepEqual(semantics(candidates([tied], { strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY })), [continuedIssue(denialQuote)]);
+  assert.deepEqual(semantics(candidates([tied], { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY })), [continuedIssue(denialQuote)]);
 });
 
 test("F1 v1 preserves the turn-level result and its bytes when no scoped policy is set", () => {

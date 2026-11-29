@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { Handling, TroubleCandidate, V26Plan } from "../dialogue-model/runtime/v26/contract.ts";
 import { applyStrategy } from "../dialogue-model/runtime/v26/intervention.ts";
 
@@ -93,8 +93,8 @@ test("v2 keeps only the scoped human carry and its destination when it replaces 
     ...trouble,
     humanRequest: index === 1 ? { kind: "move_on", turn: 8 } : index === 2 ? { kind: "hold", turn: 8 } : null,
   })) };
-  const bypass = applyStrategy(scoped, candidates, "bypass-enabled", V26_ISSUE_LEAD_STRATEGY_POLICY);
-  const repair = applyStrategy(scoped, candidates, "repair-first", V26_ISSUE_LEAD_STRATEGY_POLICY);
+  const bypass = applyStrategy(scoped, candidates, "bypass-enabled", V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY);
+  const repair = applyStrategy(scoped, candidates, "repair-first", V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY);
   assert.deepEqual(bypass.record.humanLedKept, ["candidate-1"]);
   assert.deepEqual(bypass.record.replaced, []);
   assert.deepEqual(repair.record, {

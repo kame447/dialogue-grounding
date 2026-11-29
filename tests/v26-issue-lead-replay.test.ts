@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
-  V26_ISSUE_LEAD_RUNTIME_VERSION, V26_ISSUE_LEAD_STRATEGY_POLICY, V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STRATEGY_POLICY,
+  V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STRATEGY_POLICY,
 } from "../dialogue-model/runtime/v26/contract.ts";
 import type { ExecutedHandling, Strategy, V26Runtime, V26StrategyPolicy, V26TurnRecord } from "../dialogue-model/runtime/v26/contract.ts";
 import { v26RecordOptions } from "../dialogue-model/runtime/v26/profile.ts";
@@ -150,14 +150,14 @@ function assertIssueLead(fixture: IssueLeadCase, pair: PairedTurn) {
 
 for (const fixture of issueLeadCases) {
   test(`v26 issue lead replay: ${fixture.scenario.id}`, async () => {
-    await replayWithRestores(fixture.scenario, V26_ISSUE_LEAD_STRATEGY_POLICY, pair => assertIssueLead(fixture, pair));
+    await replayWithRestores(fixture.scenario, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, pair => assertIssueLead(fixture, pair));
   });
 }
 
 const scoped = issueLeadCases.find(item => item.scenario.id === "wide-partner-move-covers-two-of-three-points")!;
 
 test("v26 issue lead sends one scoped question per trouble and persists the answer under the v2 version", async () => {
-  const { pair, saved } = await replayWithRestores(scoped.scenario, V26_ISSUE_LEAD_STRATEGY_POLICY, assertCommonModelRequests);
+  const { pair, saved } = await replayWithRestores(scoped.scenario, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, assertCommonModelRequests);
   for (const strategy of STRATEGIES) {
     const turn = published(pair[strategy]);
     const questions = planBody(turn).questions;
@@ -174,9 +174,9 @@ test("v26 issue lead sends one scoped question per trouble and persists the answ
       assert.deepEqual(turn.record.plan?.troubles.find(item => item.source === candidate.id)?.humanRequest, issue.decision.humanRequest);
     }
     const state = saved.get(strategy)!.state;
-    assert.equal(state.strategyPolicy, V26_ISSUE_LEAD_STRATEGY_POLICY);
-    assert.equal(turn.record.version, V26_ISSUE_LEAD_RUNTIME_VERSION);
-    assert.equal(state.judgments.at(-1)?.jevTurn.version, V26_ISSUE_LEAD_RUNTIME_VERSION);
+    assert.equal(state.strategyPolicy, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY);
+    assert.equal(turn.record.version, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
+    assert.equal(state.judgments.at(-1)?.jevTurn.version, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
   }
 });
 
@@ -217,7 +217,7 @@ test("v26 saved states are rejected by the other policy in either direction", as
   // One scene for both policies (its expectations are asserted elsewhere), so only the policy differs between the saved states.
   const crossPolicy = issueLeadCases[0].scenario;
   const { saved: v1 } = await replayWithRestores(crossPolicy, V26_STRATEGY_POLICY);
-  const { saved: v2 } = await replayWithRestores(crossPolicy, V26_ISSUE_LEAD_STRATEGY_POLICY, assertCommonModelRequests);
+  const { saved: v2 } = await replayWithRestores(crossPolicy, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, assertCommonModelRequests);
   const rejected = (runtime: V26Runtime, saved: SavedTurn) => {
     try { runtime.snapshotGraph(saved.state, saved.events); } catch (error) {
       assert.ok(error instanceof Error && "code" in error && error.code === "invalid_state");
@@ -227,7 +227,7 @@ test("v26 saved states are rejected by the other policy in either direction", as
   };
   for (const strategy of STRATEGIES) {
     assert.deepEqual({
-      v2RejectsV1: rejected(runtimeFor(crossPolicy, strategy, V26_ISSUE_LEAD_STRATEGY_POLICY), v1.get(strategy)!),
+      v2RejectsV1: rejected(runtimeFor(crossPolicy, strategy, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY), v1.get(strategy)!),
       v1RejectsV2: rejected(runtimeFor(crossPolicy, strategy, V26_STRATEGY_POLICY), v2.get(strategy)!),
     }, { v2RejectsV1: true, v1RejectsV2: true });
   }

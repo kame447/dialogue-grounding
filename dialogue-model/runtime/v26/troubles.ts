@@ -1,5 +1,5 @@
 import { literalSpan } from "../judgment/public-evidence.mjs";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY } from "./contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "./contract.ts";
 import type { BuildTroubleCandidates, FigureId, HumanSignalKind, LocalIssue, PartnerClaimInput, QuestionAnswer, Quote, TroubleCandidate, TroubleKind } from "./contract.ts";
 
 const shapeAspects = new Set(["referent", "part", "contour", "orientation", "position", "construal", "name"]);
@@ -72,7 +72,7 @@ export const buildTroubleCandidates: BuildTroubleCandidates = ({ memory, claims,
     if (claim.act === "acknowledge" || claim.act === "unknown" || !compatible(claim.targets, issue.figures)) return false;
     if (claim.issueId === issue.id) return true;
     return claim.answersTurn !== null && qa.some(q => q.issueId === issue.id && q.questionTurn === claim.answersTurn &&
-      (strategyPolicy !== V26_ISSUE_LEAD_STRATEGY_POLICY || claim.answersQuote == null ||
+      (strategyPolicy !== V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY || claim.answersQuote == null ||
         literalSpan(q.questionQuote, claim.answersQuote) !== null));
   }
 

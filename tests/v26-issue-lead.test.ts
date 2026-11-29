@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type {
   Destination, Handling, HumanRequest, PlanTransport, PublicTurn, RefusalReplacement, RequestPlan, TroubleCandidate, V26Plan,
 } from "../dialogue-model/runtime/v26/contract.ts";
@@ -36,7 +36,7 @@ const selected = {
 };
 const [width, direction, tip] = troubles;
 const strategies = ["repair-first", "bypass-enabled"] as const;
-const policy = V26_ISSUE_LEAD_STRATEGY_POLICY;
+const policy = V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
 const hold = { kind: "hold", turn: 4 } as const;
 const moveOn = { kind: "move_on", turn: 5 } as const;
 const destination: Destination = { kind: "other_figure", figureId: slots[2], issueId: null, issuePoint: null };

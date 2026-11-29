@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { LocalIssue, PartnerClaimInput, TroubleCandidate } from "../dialogue-model/runtime/v26/contract.ts";
 import { slots } from "./support/v26-scenarios/fixtures.ts";
 import { adapter } from "./support/v26-scenarios/integrated.ts";
@@ -68,7 +68,7 @@ function initialRepair(turn: PublishedTurn, point: string, figure: string) {
 // on both turns, including prestage and plan, before the assertions below.
 test("v26 v2 extraction F1 keeps a denial of the description separate from the repair question", async () => {
   const { scenario, problem, question, denial } = descriptionDenial;
-  const [firstPair, replyPair] = await replayScenario(scenario, adapter, { strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY });
+  const [firstPair, replyPair] = await replayScenario(scenario, adapter, { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY });
   const actual = STRATEGIES.map(strategy => {
     const first = published(firstPair[strategy]);
     const reply = published(replyPair[strategy]);
@@ -95,7 +95,7 @@ test("v26 v2 extraction F3 closes only the issue whose question was answered", a
   const { scenario, problems: [problemA, problemB], questions: [questionA, questionB], answer } = twoRepairQuestions;
   const actual = [];
   const expected = [];
-  const [firstPair, replyPair] = await replayScenario(scenario, adapter, { strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY });
+  const [firstPair, replyPair] = await replayScenario(scenario, adapter, { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY });
   for (const strategy of STRATEGIES) {
     const first = published(firstPair[strategy]);
     const reply = published(replyPair[strategy]);

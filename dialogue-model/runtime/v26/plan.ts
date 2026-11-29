@@ -1,7 +1,7 @@
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
 import { JevLocalTestError } from "../local-grounding/jev-local-test.ts";
 import type { ChoiceQuestion, JevChoiceInput, JevChoiceTransport } from "../local-grounding/jev-local-test.ts";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY } from "./contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "./contract.ts";
 import type {
   AgreementMode, Destination, FigureId, Handling, HumanRequest, NamingMove, PlanEvidence, PlanTransport, RefusalReplacement,
   RequestPlan, TroubleCandidate, Turn, V26Plan,
@@ -114,7 +114,7 @@ function buildQuestions(input: PlanInput) {
       latestHumanTurns.push(turn.turn);
     }
   }
-  const humanRequest = input.strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY ? humanRequestMenu(latestHumanTurns) : null;
+  const humanRequest = input.strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY ? humanRequestMenu(latestHumanTurns) : null;
   input.troubles.forEach((candidate, index) => {
     const criteria = candidate.issueId === null ? handlingCriteria : {
       ...handlingCriteria,

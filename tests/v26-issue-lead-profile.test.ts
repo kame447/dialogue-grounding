@@ -5,12 +5,12 @@ import { createRotationMemoryObserver } from '../dialogue-model/runtime/observat
 import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
 import {
-  approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V26_ISSUE_LEAD_PARTICIPANT_PROFILE,
+  approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE,
   receptionProtocolSha256, validateReceptionPlan,
 } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionPlan, ReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
 import {
-  V26_ISSUE_LEAD_PARTICIPANT_PROFILE, V26_ISSUE_LEAD_RUNTIME_VERSION, V26_ISSUE_LEAD_STRATEGY_POLICY,
+  V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
   V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY,
 } from '../dialogue-model/runtime/v26/contract.ts';
 import { hasV26RecordOptions } from '../dialogue-model/runtime/v26/profile.ts';
@@ -113,7 +113,7 @@ function fixture() {
 }
 
 test('a profile switch pins new approvals without changing the worker or saved state of an approved v26 v1 trial', async t => {
-  assert.equal(PILOT012_V26_ISSUE_LEAD_PARTICIPANT_PROFILE, V26_ISSUE_LEAD_PARTICIPANT_PROFILE);
+  assert.equal(PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE);
   const { env, approve, open, requests, planKeys } = fixture();
   const v1 = await approve();
   const approvedV1 = structuredClone(v1);
@@ -129,11 +129,11 @@ test('a profile switch pins new approvals without changing the worker or saved s
   original.task.stopForAdmin();
   assert.ok(!planKeys[0].some(key => key.startsWith('human_request_')));
 
-  env.PARTICIPANT_DIALOGUE_PROFILE = V26_ISSUE_LEAD_PARTICIPANT_PROFILE;
+  env.PARTICIPANT_DIALOGUE_PROFILE = V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE;
   const v2 = await approve();
   assert.deepEqual(validateReceptionPlan(v1), approvedV1);
   assert.equal(v1.participantDialogueProfile, V26_PARTICIPANT_PROFILE);
-  assert.equal(v2.participantDialogueProfile, V26_ISSUE_LEAD_PARTICIPANT_PROFILE);
+  assert.equal(v2.participantDialogueProfile, V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE);
   assert.equal(v2.initialObservationGeneration, INITIAL_OBSERVATION_STRUCTURED_V2);
   assert.equal(v2.memoryPruneVersion, v1.memoryPruneVersion);
   assert.deepEqual(v2.rotationMemory, v1.rotationMemory);
@@ -147,23 +147,23 @@ test('a profile switch pins new approvals without changing the worker or saved s
   t.after(() => next.task.stopForAdmin());
   assert.equal(requests.length, beforeStart);
   const initialV2 = next.read();
-  assert.equal(initialV2.options.runtimeVersion, V26_ISSUE_LEAD_RUNTIME_VERSION);
-  assert.equal(initialV2.options.strategyPolicy, V26_ISSUE_LEAD_STRATEGY_POLICY);
+  assert.equal(initialV2.options.runtimeVersion, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
+  assert.equal(initialV2.options.strategyPolicy, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY);
   assert.notEqual(initialV2.options.profileSha256, baselineV1Hash);
   assert.equal(initialV2.queueState.privateState.schemaVersion, V26_STATE_VERSION);
-  assert.equal(initialV2.queueState.privateState.strategyPolicy, V26_ISSUE_LEAD_STRATEGY_POLICY);
+  assert.equal(initialV2.queueState.privateState.strategyPolicy, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY);
   next.task.message(human);
   await next.task.whenIdle({ signal: AbortSignal.timeout(15_000) });
   const savedV2 = next.read();
   assert.ok(planKeys[1].includes('human_request_0'));
-  assert.equal(savedV2.jevTraces[0].version, V26_ISSUE_LEAD_RUNTIME_VERSION);
-  assert.equal(savedV2.queueState.privateState.judgments[0].jevTurn.version, V26_ISSUE_LEAD_RUNTIME_VERSION);
+  assert.equal(savedV2.jevTraces[0].version, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
+  assert.equal(savedV2.queueState.privateState.judgments[0].jevTurn.version, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
   assert.equal(savedV2.jevTraces[0].status, 'committed');
   next.task.stopForAdmin();
 
   for (const [profile, other, record, strategyPolicy] of [
-    [V26_PARTICIPANT_PROFILE, V26_ISSUE_LEAD_PARTICIPANT_PROFILE, savedV1, V26_STRATEGY_POLICY],
-    [V26_ISSUE_LEAD_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, savedV2, V26_ISSUE_LEAD_STRATEGY_POLICY],
+    [V26_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, savedV1, V26_STRATEGY_POLICY],
+    [V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, savedV2, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY],
   ] as const) {
     const { profileSha256 } = record.options;
     const { privateState, events } = record.queueState;
@@ -173,7 +173,7 @@ test('a profile switch pins new approvals without changing the worker or saved s
     assert.deepEqual(validateV26Record(record, record.strategy, profileSha256, profile), privateState);
     assert.throws(() => validateV26Record(record, record.strategy, profileSha256, other), /invalid_state/u);
     assert.throws(() => validateV26PrivateState(privateState, { ...binding,
-      strategyPolicy: strategyPolicy === V26_STRATEGY_POLICY ? V26_ISSUE_LEAD_STRATEGY_POLICY : V26_STRATEGY_POLICY }, events), /invalid_state/u);
+      strategyPolicy: strategyPolicy === V26_STRATEGY_POLICY ? V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY : V26_STRATEGY_POLICY }, events), /invalid_state/u);
     assert.equal(hasV26RecordOptions({ ...record.options, participantDialogueProfile: other }), false);
   }
   assert.deepEqual(validateV26Record(savedV1, savedV1.strategy, baselineV1Hash), savedV1.queueState.privateState);
@@ -186,13 +186,13 @@ test('a profile switch pins new approvals without changing the worker or saved s
   assert.equal(restored.judgments[0].jevTurn.version, V26_RUNTIME_VERSION);
   const revivedV2 = await open(v2, savedV2);
   t.after(() => revivedV2.task.stopForAdmin());
-  assert.equal(revivedV2.read().judgments[0].jevTurn.version, V26_ISSUE_LEAD_RUNTIME_VERSION);
+  assert.equal(revivedV2.read().judgments[0].jevTurn.version, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION);
   await assert.rejects(open(v2, savedV1), /invalid_options/u);
   await assert.rejects(open(v1, savedV2), /invalid_options/u);
 
   const { privateState, events } = savedV2.queueState;
   const binding = { slots: privateState.graph.slots, strategy: savedV2.strategy, profileSha256: savedV2.options.profileSha256,
-    strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY } as const;
+    strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } as const;
   const turn = privateState.judgments[0].turnIndex;
   assert.deepEqual(privateState.judgments[0].jevTurn.plan.troubles[0].humanRequest, { kind: 'hold', turn });
   for (const patch of [
@@ -219,9 +219,9 @@ test('a profile switch pins new approvals without changing the worker or saved s
 });
 
 test('v2 markers identify partial records for rejection by the legacy restore path', () => {
-  assert.ok(hasV26RecordMarker({ options: { participantDialogueProfile: V26_ISSUE_LEAD_PARTICIPANT_PROFILE } }));
-  assert.ok(hasV26RecordMarker({ queueState: { privateState: { strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY } } }));
-  assert.ok(hasV26RecordMarker({ jevTraces: [{ version: V26_ISSUE_LEAD_RUNTIME_VERSION }] }));
-  assert.ok(hasV26RecordMarker({ attempts: [{ version: V26_ISSUE_LEAD_RUNTIME_VERSION }] }));
-  assert.ok(hasV26RecordMarker({ judgments: [{ jevTurn: { version: V26_ISSUE_LEAD_RUNTIME_VERSION } }] }));
+  assert.ok(hasV26RecordMarker({ options: { participantDialogueProfile: V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE } }));
+  assert.ok(hasV26RecordMarker({ queueState: { privateState: { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } } }));
+  assert.ok(hasV26RecordMarker({ jevTraces: [{ version: V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION }] }));
+  assert.ok(hasV26RecordMarker({ attempts: [{ version: V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION }] }));
+  assert.ok(hasV26RecordMarker({ judgments: [{ jevTurn: { version: V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION } }] }));
 });

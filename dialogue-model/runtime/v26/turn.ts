@@ -15,7 +15,7 @@ import { extractionDigest } from '../v2/deferred-ai-extraction.ts';
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { agreedNamesFromLedger, JevTurnError, normalizeGenerationErrorCode } from '../v2/jev-turn.ts';
-import { V26_ISSUE_LEAD_RUNTIME_VERSION, V26_ISSUE_LEAD_STRATEGY_POLICY, V26_RUNTIME_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
+import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_RUNTIME_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
 import type {
   ChatClientLike, ExecutedHandling, GenerationInput, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
   Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26StrategyPolicy, V26TurnRecord,
@@ -153,8 +153,8 @@ function addRevisit(plan: V26Plan, troubles: readonly TroubleCandidate[], memory
 export function createV26TurnRuntime(options: V26TurnOptions) {
   const { client, strategy, profileSha256, observer, timeouts } = options;
   const strategyPolicy = options.strategyPolicy ?? V26_STRATEGY_POLICY;
-  const issueScoped = strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY;
-  const runtimeVersion = issueScoped ? V26_ISSUE_LEAD_RUNTIME_VERSION : V26_RUNTIME_VERSION;
+  const issueScoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
+  const runtimeVersion = issueScoped ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
   const own = structuredClone(options.own);
   const slots = Object.freeze(own.ownAnchors.map(anchor => anchor.id));
   const binding = { slots, strategy, profileSha256, own, strategyPolicy };

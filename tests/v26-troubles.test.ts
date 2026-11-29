@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { BuildTroubleCandidates, HumanSignal, HumanSignalKind, PartnerClaimInput, PublicTurn, V26Memory } from "../dialogue-model/runtime/v26/contract.ts";
 import { linkQuestionsAndAnswers } from "../dialogue-model/runtime/v26/qa-link.ts";
 import { buildTroubleCandidates } from "../dialogue-model/runtime/v26/troubles.ts";
@@ -160,14 +160,14 @@ test("v2 preserves issue evidence with a matching or unavailable antecedent quot
   ]) {
     const response = claim(reply, { ...antecedent, targets: ["f2"], answersTurn: 2, answersChecked: "no" });
     const result = evaluate([original, ai, reply], [ask, response], {
-      memory: previous, strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY,
+      memory: previous, strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
     });
     assert.deepEqual(result.candidates.map(candidate => [candidate.issueId, candidate.evidence.at(-1)?.quote]), [[issue.id, reply.text]]);
   }
 
   const partial = claim(reply, { targets: ["f2"], answersTurn: 2, answersChecked: "unknown", answersQuote: question });
   const result = evaluate([original, ai, reply], [ask, partial], {
-    memory: previous, strategyPolicy: V26_ISSUE_LEAD_STRATEGY_POLICY,
+    memory: previous, strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
   });
   assert.deepEqual(result.candidates.map(candidate => [candidate.issueId, candidate.evidence.map(quote => quote.quote)]),
     [[issue.id, [original.text, question, reply.text]]]);

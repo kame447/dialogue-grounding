@@ -8,7 +8,7 @@ import { validateObservationMemo } from '../observation/observe.ts';
 import { extractionDigest, validDeferredAiPublicJob } from '../v2/deferred-ai-extraction.ts';
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
-import { V26_ISSUE_LEAD_RUNTIME_VERSION, V26_ISSUE_LEAD_STRATEGY_POLICY,
+import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
   V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
 import type { PublicTurn, QuestionAnswer, Strategy, V26Memory, V26ParticipantProfileId, V26RuntimeVersion,
   V26StrategyPolicy, V26TurnRecord } from './contract.ts';
@@ -220,7 +220,7 @@ function validGuard(value: V26TurnRecord['generationGuard']) {
 
 function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'executed'>, strategy: Strategy,
   strategyPolicy: V26StrategyPolicy, aiTurn: number, events?: readonly V26Event[]) {
-  const scoped = strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY;
+  const scoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
   return object(value.plan) && !Object.hasOwn(value, 'decisions') && Array.isArray(value.plan.troubles) &&
     (!scoped || value.plan.troubles.every(trouble => {
       if (!exact(trouble, ['source', 'handling', 'ifRefused', 'humanRequest'])) return false;
@@ -239,7 +239,7 @@ function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'e
 
 function hasV26TraceVersion(value: unknown, expected?: V26RuntimeVersion) {
   return object(value) && (expected === undefined
-    ? value.version === V26_RUNTIME_VERSION || value.version === V26_ISSUE_LEAD_RUNTIME_VERSION
+    ? value.version === V26_RUNTIME_VERSION || value.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION
     : value.version === expected);
 }
 
@@ -252,7 +252,7 @@ export function hasV26RecordMarker(record: {
   return object(options) && (isV26ParticipantProfile(options.participantDialogueProfile) ||
     Object.keys(v26RecordOptions()).some(key => Object.hasOwn(options, key))) ||
     object(state) && (state.schemaVersion === V26_STATE_VERSION || state.strategyPolicy === V26_STRATEGY_POLICY ||
-      state.strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY) ||
+      state.strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY) ||
     [record.jevTraces, record.attempts].some(list => Array.isArray(list) && list.some(row => hasV26TraceVersion(row))) ||
     [record.judgments, object(state) ? state.judgments : null].some(list => Array.isArray(list) &&
       list.some(row => object(row) && hasV26TraceVersion(row.jevTurn)));
@@ -283,7 +283,7 @@ export function validateV26Record(value: unknown, strategy: Strategy, profileSha
         trace.lastEventId !== `event-${trace.turnIndex}` || !positive(trace.attemptNumber) ||
         trace.attemptNumber > (requestSeq as number) || seen.has(trace.attemptNumber) || trace.strategy !== strategy ||
         !['committed', 'superseded', 'error', 'aborted'].includes(trace.status) || !validGuard(trace.generationGuard) ||
-        (trace.status !== 'error' && trace.status !== 'aborted' || strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY && trace.plan !== null) &&
+        (trace.status !== 'error' && trace.status !== 'aborted' || strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY && trace.plan !== null) &&
           !validPlanFields(trace, strategy, strategyPolicy, trace.aiTurn, events)) return invalid();
     seen.add(trace.attemptNumber);
     if (trace.status === 'committed') {

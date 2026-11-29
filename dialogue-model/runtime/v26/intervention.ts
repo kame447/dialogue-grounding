@@ -1,4 +1,4 @@
-import { V26_ISSUE_LEAD_STRATEGY_POLICY } from "./contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "./contract.ts";
 import type { ApplyStrategy, ExecutedHandling, InterventionRecord } from "./contract.ts";
 
 export const applyStrategy: ApplyStrategy = (plan, troubles, strategy, policy) => {
@@ -7,7 +7,7 @@ export const applyStrategy: ApplyStrategy = (plan, troubles, strategy, policy) =
     .filter(move => move.move === "agree" && move.mode === "practical")
     .map(move => [move.figureId, move.name]));
   const humanLeadsHandling = plan.humanLead === "move_on" || plan.humanLead === "hold";
-  const issueScoped = policy === V26_ISSUE_LEAD_STRATEGY_POLICY;
+  const issueScoped = policy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
   const humanLedKept: string[] = [];
   const replaced: InterventionRecord["replaced"][number][] = [];
   const executed: ExecutedHandling[] = [];

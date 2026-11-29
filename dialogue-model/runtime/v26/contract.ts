@@ -9,17 +9,19 @@ export const V26_GENERATION_VERSION = "terra_generation_v26";
 export const V26_STATE_VERSION = "dialogue_v26_state_v1";
 export const V26_MEMORY_VERSION = "v26_memory_v1";
 export const V26_STRATEGY_POLICY = "v26_hold_carry_intervention_v1";
-/** v2.0 (2026-11-29, issue-scoped human lead): Jev judges per trouble whether the human asked to set THAT trouble aside or to move
- * away from it; only that per-trouble request keeps a hold / carry in the repair-first condition. A separate profile, so receptions
+/** v2.0 (2026-11-29, issue independence, Issue #294): Jev judges per trouble whether the human asked to set THAT trouble aside or to
+ * move away from it; only that per-trouble request keeps a hold / carry in the repair-first condition. A human reply is bound to an
+ * existing issue through the quote of the claim it answered (F1), and several repair questions of one AI utterance are bound one to
+ * one (F3). A separate profile, so receptions
  * approved under V26_PARTICIPANT_PROFILE (v1: plan.humanLead applies to every hold / carry of the turn) keep their behavior byte for
  * byte, and the data of the two specs never share a runtime version or a strategy policy. Generation, state, and memory versions are
  * shared (their shapes do not change; the plan's per-trouble field is told apart by strategyPolicy). */
-export const V26_ISSUE_LEAD_PARTICIPANT_PROFILE = "participant_dialogue_v26_issue_scoped_lead";
-export const V26_ISSUE_LEAD_RUNTIME_VERSION = "dialogue_v26_recognition_split_v2";
-export const V26_ISSUE_LEAD_STRATEGY_POLICY = "v26_hold_carry_intervention_v2";
-export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_LEAD_PARTICIPANT_PROFILE;
-export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_LEAD_RUNTIME_VERSION;
-export type V26StrategyPolicy = typeof V26_STRATEGY_POLICY | typeof V26_ISSUE_LEAD_STRATEGY_POLICY;
+export const V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE = "participant_dialogue_v26_issue_independence";
+export const V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION = "dialogue_v26_recognition_split_v2";
+export const V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY = "v26_hold_carry_intervention_v2";
+export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE;
+export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
+export type V26StrategyPolicy = typeof V26_STRATEGY_POLICY | typeof V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
 
 /** Opaque own-figure id (the existing slot id). Never shown to the partner. */
 export type FigureId = string;
@@ -272,7 +274,7 @@ export type GenerationOutput = Readonly<{
 // ---------------------------------------------------------------- per-turn record
 
 export type V26TurnRecord = Readonly<{
-  /** v2.0: V26_RUNTIME_VERSION (v1 profile) or V26_ISSUE_LEAD_RUNTIME_VERSION (issue-scoped lead profile). */
+  /** v2.0: V26_RUNTIME_VERSION (v1 profile) or V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION (issue-scoped lead profile). */
   version: V26RuntimeVersion;
   /** v1.7 common envelope (same names/meaning as JevTurnTrace so settleJevTurnTraces & co. can be reused structurally). */
   turnIndex: Turn;
@@ -429,11 +431,11 @@ export type RequestPlan = (transport: PlanTransport, input: Readonly<{
   eliminationIdentified: FigureId | null;
   namingCandidates: readonly Readonly<{ figureId: FigureId; name: string; proposalTurn: Turn; proposedBy: "ai" | "human" }>[];
   slots: readonly FigureId[]; agreedNames: Readonly<Record<FigureId, string>>;
-  /** v2.0: absent or V26_STRATEGY_POLICY gives the v1 question set and plan shape unchanged; V26_ISSUE_LEAD_STRATEGY_POLICY adds the
+  /** v2.0: absent or V26_STRATEGY_POLICY gives the v1 question set and plan shape unchanged; V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY adds the
    * per-trouble human_request_<i> question and PlanTrouble.humanRequest. The same in both conditions; never sent to Jev. */
   strategyPolicy?: V26StrategyPolicy;
 }>, options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>) => Promise<Readonly<{ plan: V26Plan | null; evidence: PlanEvidence }>>;
-/** v2.0: policy absent or V26_STRATEGY_POLICY = v1 (turn-wide plan.humanLead); V26_ISSUE_LEAD_STRATEGY_POLICY = per-trouble humanRequest. */
+/** v2.0: policy absent or V26_STRATEGY_POLICY = v1 (turn-wide plan.humanLead); V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY = per-trouble humanRequest. */
 export type ApplyStrategy = (plan: V26Plan, troubles: readonly TroubleCandidate[], strategy: Strategy, policy?: V26StrategyPolicy) =>
   Readonly<{ executed: readonly ExecutedHandling[]; record: InterventionRecord; naming: readonly NamingMove[]; close: boolean }>;
 

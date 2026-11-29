@@ -4,7 +4,7 @@ import {
   createJevChoiceTransport, JEV_LOCAL_TEST_MODEL,
 } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import type { JevLocalTestPayload } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
-import { V26_ISSUE_LEAD_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { PlanTransport, RequestPlan, Strategy } from "../dialogue-model/runtime/v26/contract.ts";
 import { applyStrategy } from "../dialogue-model/runtime/v26/intervention.ts";
 import { requestPlan } from "../dialogue-model/runtime/v26/plan.ts";
@@ -156,7 +156,7 @@ test("v2 adds one sourced human request per trouble and keeps the v1 request and
   assert.equal(JSON.stringify(await capture(V26_STRATEGY_POLICY)), JSON.stringify(v1));
   assert.ok(v1.plan.troubles.every(item => !Object.hasOwn(item, "humanRequest")));
 
-  const v2 = await capture(V26_ISSUE_LEAD_STRATEGY_POLICY, { human_request_0: "hold_7", human_request_1: "move_on_8" });
+  const v2 = await capture(V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, { human_request_0: "hold_7", human_request_1: "move_on_8" });
   assert.equal(v2.request.state, v1.request.state);
   const { human_request_0: width, human_request_1: length, ...legacyQuestions } = v2.request.questions;
   assert.equal(JSON.stringify(legacyQuestions), JSON.stringify(v1.request.questions));
@@ -166,7 +166,7 @@ test("v2 adds one sourced human request per trouble and keeps the v1 request and
   for (const question of [width, length]) assert.deepEqual(question.choices, ["none", "hold_7", "move_on_7", "hold_8", "move_on_8"]);
   assert.deepEqual(v2.plan.troubles.map(item => item.humanRequest), [{ kind: "hold", turn: 7 }, { kind: "move_on", turn: 8 }]);
 
-  const noRecentHuman = await capture(V26_ISSUE_LEAD_STRATEGY_POLICY, {}, publicTurns.slice(0, 2));
+  const noRecentHuman = await capture(V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, {}, publicTurns.slice(0, 2));
   assert.deepEqual(noRecentHuman.request.questions.human_request_0.choices, ["none"]);
   assert.deepEqual(noRecentHuman.plan.troubles.map(item => item.humanRequest), [null, null]);
 });
