@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createJevLocalTestClassifier } from "../../../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { createLunaObserver } from "../../../dialogue-model/runtime/observation/observe.ts";
+import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26Runtime, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26AiPublicResearch } from "../../../dialogue-model/runtime/v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../../../dialogue-model/runtime/v26/state.ts";
@@ -19,6 +20,8 @@ function publicationTrace(runtime: V26Runtime, state: V26PrivateState): V26TurnR
   const committed = state.judgments.at(-1);
   assert.ok(record && committed);
   assert.equal(record.version, committed.jevTurn.version);
+  assert.equal(record.version, state.strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY
+    ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION);
   assert.equal(record.status, "staged");
   assert.equal(record.turnIndex, committed.turnIndex);
   assert.equal(record.lastEventId, committed.lastEventId);
