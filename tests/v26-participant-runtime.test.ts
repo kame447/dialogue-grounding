@@ -6,7 +6,7 @@ import { CLAIM_PRUNE_V3 } from '../dialogue-model/runtime/memory/reference-graph
 import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { rotationMemoryPin } from '../dialogue-model/runtime/stimuli/rotation-memory.ts';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
-import { approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V25_PARTICIPANT_PROFILE,
+import { approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V25_PARTICIPANT_PROFILE, PILOT012_V26_PARTICIPANT_PROFILE,
   receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
 import { SCRIPTED_OPENING_MODE } from '../dialogue-model/runtime/v2/opening-mode.ts';
@@ -198,4 +198,8 @@ test('v26 planning failure recovers without publishing a draft', async t => {
   assert.equal(record.jevTraces[0].errorCode, 'decision_failed');
   assert.equal(record.jevTraces[0].publicSpeech, null);
   assert.equal(fixture.calls.filter(call => call === 'generation').length, 1);
+});
+
+test('the reception module and the v26 contract name the same profile', () => {
+  assert.equal(PILOT012_V26_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE);
 });
