@@ -110,8 +110,11 @@ function nextFocus(memory: V26Memory, claims: readonly PartnerClaimInput[], exec
 
 function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[], eliminationIdentified: string | null) {
   type Candidate = Parameters<typeof requestPlan>[1]['namingCandidates'][number];
-  const offered: Candidate[] = memory.common.names.flatMap(entry => entry.status === 'proposed_by_ai' && entry.proposalTurn !== null
-    ? [{ figureId: entry.figureId, name: entry.name, proposalTurn: entry.proposalTurn, proposedBy: 'ai' as const }] : []);
+  const offered: Candidate[] = [];
+  for (const { status, figureId, name, proposalTurn } of memory.common.names) {
+    if (proposalTurn === null || (status !== 'proposed_by_ai' && status !== 'proposed_by_human')) continue;
+    offered.push({ figureId, name, proposalTurn, proposedBy: status === 'proposed_by_ai' ? 'ai' : 'human' });
+  }
   const agreed = new Set(memory.common.names.filter(entry => entry.status === 'agreed').map(entry => entry.figureId));
   for (const claim of claims) {
     if (claim.verified === false || claim.act !== 'name_propose' || !claim.name) continue;

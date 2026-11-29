@@ -132,6 +132,17 @@ const withQuotes = (previous: readonly Quote[], next: readonly Quote[]): Quote[]
 function nameUpdates(memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutcome, hasQuote: (quote: Quote) => boolean) {
   const names = new Map(memory.common.names.map(entry => [entry.figureId, entry]));
   const { aiTurn, naming, proposal, proposalRecorded, publishedText, publicTurns } = outcome;
+  for (const claim of outcome.namingEvidence?.humanClaims ?? []) {
+    if (claim.speaker !== "human" || claim.verified === false || claim.act !== "name_propose" ||
+        claim.targets.length !== 1 || !nonempty(claim.name) || !claim.quote.includes(claim.name) ||
+        claim.turn >= aiTurn || !hasQuote(claim)) continue;
+    const [figureId] = claim.targets;
+    const previous = names.get(figureId);
+    if (previous?.status === "agreed" ||
+        claim.turn < (previous?.proposalTurn ?? 0) || claim.turn <= (previous?.agreementTurn ?? 0)) continue;
+    names.set(figureId, { figureId, name: claim.name, status: "proposed_by_human", proposalTurn: claim.turn,
+      agreementTurn: null, mode: null, residualMismatch: null });
+  }
   for (const move of gateNamingMoves(memory, naming, publicTurns, aiTurn, outcome.namingEvidence)) {
     const { figureId, evidenceTurn, name, mode } = move;
     const previous = names.get(figureId);

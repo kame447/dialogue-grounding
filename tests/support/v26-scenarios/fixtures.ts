@@ -183,6 +183,35 @@ export const scenarios: readonly Scenario[] = [
       assert.ok(published(turn).record.executed.every(item => !item.figures.includes(a)));
     },
   }] },
+  { id: "human-name-proposal-survives-deferred-agreement", turns: [{
+    ...humanProposal(a, "曲がり端", "帯の先がとがった形"),
+    plan: { naming: { figureId: a, move: "may_propose" } },
+    generated: generation("どの図形を指していますか？"),
+    check(turn) {
+      const { memory, publication } = published(turn);
+      assert.deepEqual(memory.common.names, [{
+        figureId: a, name: "曲がり端", status: "proposed_by_human", proposalTurn: publication.turn - 1,
+        agreementTurn: null, mode: null, residualMismatch: null,
+      }]);
+    },
+  }, {
+    human: ["細い角がある方の図形です。"],
+    claims: [claim("細い角がある方の図形です。", "referent", [a], "assert")],
+    plan: { naming: { figureId: a, move: "agree", mode: "full", name: "曲がり端" } },
+    generated: generation("では『曲がり端』にしましょう。"),
+    check(turn) {
+      assert.equal(published(turn).record.plan?.naming.find(move => move.figureId === a)?.evidenceTurn, 1);
+      assert.equal(assertName(turn, a, "曲がり端", "full").proposalTurn, 1);
+    },
+  }, {
+    ...humanProposal(a, "細旗", "帯の先がとがった形"),
+    plan: {},
+    generated: generation("二つの呼び方がありますね。"),
+    check(turn) {
+      assert.ok(published(turn).record.troubles.some(trouble => trouble.kind === "naming_conflict" && trouble.figures.includes(a)));
+      assert.equal(assertName(turn, a, "曲がり端", "full").agreementTurn, 4);
+    },
+  }] },
   { id: "last-unnamed-figure-is-elimination", turns: [humanProposal(a, "細旗", "帯の先がとがった形"), humanProposal(b, "対の角", "角が向き合う形"), {
     human: ["残った図形を『三角の台』と呼びましょう。"],
     claims: [claim("残った図形を『三角の台』と呼びましょう。", "name", [b, c], "name_propose", { name: "三角の台" })],
