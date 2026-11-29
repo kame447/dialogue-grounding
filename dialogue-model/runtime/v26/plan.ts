@@ -1,4 +1,5 @@
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
+import { ISSUE_HANDLING_MOVE_ON_INSTRUCTIONS } from "../decision/human-led-move-on.ts";
 import { JevLocalTestError } from "../local-grounding/jev-local-test.ts";
 import type { ChoiceQuestion, JevChoiceInput, JevChoiceTransport } from "../local-grounding/jev-local-test.ts";
 import type {
@@ -19,8 +20,8 @@ const handlingCriteria: Record<Handling, string> = {
   none: "具体的な理解の問題がなく、普段どおりの応答で足りる。説明の途中や通常の問い、相づちだけでは問題としない。",
   repair_now: "今の論点を明確にするため、見え方や根拠を説明し直すか、相手に確かめる。",
   revisit: "以前に未解決のまま残ったこの論点に戻り、その解消に取り組む。",
-  hold: "判断を求められている箇所で相手の話に反応しつつ、理解・採用・不一致・修復要求のいずれも確定しない。",
-  carry: "この論点を未解決のまま残し、自分から別の対象・論点へ話を移す。単に複数の論点を順に扱うことや、相手が主導した移行への応答は含めない。",
+  hold: "判断を求められている箇所で相手の話に反応しつつ、理解・採用・不一致・修復要求のいずれも確定しない。相手がこの論点をいったん置くよう明示的に求めた場合も、その求めに応じる。",
+  carry: "この論点を未解決のまま残し、別の対象・論点へ話を移す。相手が明示的に移行を求めた場合も、その求めに応じる。単に複数の論点を順に扱うだけの場合は含めない。",
   practical: "食い違いが残ることを踏まえ、二人で作業を進めるのに足りる呼び名や理解を提案するか、相手の案を採る。",
   consult: "論点を続けて確かめるか、進め方を変えるか、相手と相談する。",
 };
@@ -28,6 +29,13 @@ const handlingCriteria: Record<Handling, string> = {
 const refusalCriteria: Record<RefusalReplacement, string> = {
   repair_now: handlingCriteria.repair_now,
   consult: handlingCriteria.consult,
+};
+
+const humanLeadCriteria: Record<V26Plan["humanLead"], string> = {
+  none: "相手自身の明示的な求めがない、または判断できない。単なる相づち、別の対象への言及、引用、AI の提案に同意しただけの場合も含む。",
+  move_on: "相手自身が、別の図形・論点へ移るよう明示的に求めたか、進め方を委ねられて移行を選んだ。",
+  hold: "相手自身が、今の論点をいったん置くよう明示的に求めたか、進め方を委ねられて保留を選んだ。",
+  close: "相手自身が、対話を終えるよう明示的に求めたか、進め方を委ねられて終了を選んだ。",
 };
 
 const agreementCriteria: Record<AgreementMode, string> = {
@@ -64,7 +72,7 @@ function namingMenu(input: PlanInput, figureId: FigureId, humanTurns: readonly T
       for (const [mode, criterion] of Object.entries(agreementCriteria) as [AgreementMode, string][]) {
         if (mode === "elimination" && figureId !== input.eliminationIdentified) continue;
         const key = `agree_${mode}_${index}_${evidenceTurn}`;
-        criteria[key] = `命名候補 ${index + 1} への合意。手番 ${evidenceTurn} が${basis}であり、${criterion}。`;
+        criteria[key] = `命名候補 ${index + 1} への合意。手番 ${evidenceTurn} は${basis}であり、${criterion}。`;
         moves[key] = { figureId, move: "agree", name, evidenceTurn, mode };
       }
     }
@@ -80,7 +88,7 @@ function buildQuestions(input: PlanInput) {
       none: "この論点は解消したと確認できる公開の根拠がある。未解決のままなら、どのように扱うかを選ぶ。",
     };
     questions[`handling_${index}`] = question(
-      `トラブル源の候補 ${index + 1} に具体的な理解の問題があるかを見て、最も適した扱いを一つ選んでください。候補にある対象・論点・公開の根拠に沿って判断してください。対象が未特定なら、対象が未特定のまま判断してください。`,
+      `トラブル源の候補 ${index + 1} に具体的な理解の問題があるかを見て、最も適した扱いを一つ選んでください。候補にある対象・論点・公開の根拠に沿って判断してください。対象がまだ絞れていない場合は、特定の図形に決めつけずそのまま判断してください。`,
       criteria,
     );
     questions[`alternative_${index}`] = question(
@@ -113,7 +121,7 @@ function buildQuestions(input: PlanInput) {
     revisitCriteria[option] = description;
   });
   questions.destination = question(
-    "未解決の論点を残して自分から話を先に進めるとしたら、行き先として最も適したものを一つ選んでください。優先する具体的な行き先がなければ none を選んでください。",
+    "未解決の論点を残して話を先に進めるとしたら、行き先を一つ選んでください。相手が行き先を明示した場合はその希望を踏まえてください。優先する具体的な行き先がなければ none を選んでください。",
     destinationCriteria,
   );
   if (input.openIssues.length > 0) {
@@ -140,7 +148,11 @@ function buildQuestions(input: PlanInput) {
     );
     return moves;
   });
-  questions.close = question("公開のやり取りから、今、相手と対話の終了を相談するのが適切か判断してください。", {
+  questions.human_lead = question(
+    ISSUE_HANDLING_MOVE_ON_INSTRUCTIONS + " 直近の人の公開発話で、相手自身が明示的に求めた進め方を一つ選んでください。",
+    humanLeadCriteria,
+  );
+  questions.close = question("公開のやり取りから、今、自分から対話の終了を相談するのが適切か判断してください。", {
     continue: "終了の相談はまだ要らない。",
     close: "作業の進み具合や相手の申し出を踏まえ、終了してよいか相談する。",
   });
@@ -241,6 +253,7 @@ export async function requestPlan(
     }
     const plan = {
       troubles, destination, revisitIssueId, close: choices.close === "close",
+      humanLead: choices.human_lead as V26Plan["humanLead"],
       naming: naming.map((menu, index) => menu[choices[`naming_${index}`]]),
     };
     return { plan, evidence: { status: "ok", scores, model, latencyMs: latencyMs(), resolutions } };

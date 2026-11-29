@@ -23,15 +23,16 @@ const plan: V26Plan = {
   naming: [{ figureId: "own-c", move: "agree", name: "折り目", evidenceTurn: 5, mode: "practical" }],
   close: true,
   revisitIssueId: null,
+  humanLead: "none",
 };
 
 test("only hold and carry change, preserving their sources, scopes, points, and evidence", () => {
   const before = structuredClone({ plan, candidates });
   const bypass = applyStrategy(plan, candidates, "bypass-enabled");
   const repair = applyStrategy(plan, candidates, "repair-first");
-  assert.deepEqual(bypass.record, { strategy: "bypass-enabled", replaced: [], destinationDropped: false });
+  assert.deepEqual(bypass.record, { strategy: "bypass-enabled", humanLedKept: [], replaced: [], destinationDropped: false });
   assert.deepEqual(repair.record, {
-    strategy: "repair-first", destinationDropped: true, replaced: [
+    strategy: "repair-first", humanLedKept: [], destinationDropped: true, replaced: [
       { source: "candidate-0", from: "hold", to: "consult" },
       { source: "candidate-1", from: "carry", to: "repair_now" },
       { source: "candidate-7", from: "carry", to: "repair_now" },
@@ -46,7 +47,8 @@ test("only hold and carry change, preserving their sources, scopes, points, and 
       assert.deepEqual(item.figures, candidate.figures);
       assert.equal(item.point, candidate.point);
       assert.deepEqual(item.evidence, candidate.evidence);
-      assert.deepEqual(Object.keys(item), ["source", "handling", "figures", "point", "evidence", "destination", "name"]);
+      assert.deepEqual(Object.keys(item), ["source", "handling", "figures", "point", "evidence", "destination", "name", "humanLed"]);
+      assert.equal(item.humanLed, false);
       assert.deepEqual(item.destination, item.handling === "carry" ? plan.destination : null);
     }
     assert.deepEqual(output.executed[0].figures, []);
@@ -64,4 +66,30 @@ test("a hold replacement alone does not record a destination drop", () => {
   const output = applyStrategy({ ...plan, destination: null, troubles: plan.troubles.slice(0, 1) }, candidates, "repair-first");
   assert.equal(output.record.destinationDropped, false);
   assert.equal(output.executed[0].destination, null);
+});
+
+test("human-led moves and pauses preserve hold and carry equally in both strategies", () => {
+  for (const humanLead of ["move_on", "hold"] as const) {
+    const ledPlan = { ...plan, humanLead };
+    const bypass = applyStrategy(ledPlan, candidates, "bypass-enabled");
+    const repair = applyStrategy(ledPlan, candidates, "repair-first");
+    assert.deepEqual(repair.executed, bypass.executed);
+    assert.deepEqual(repair.naming, bypass.naming);
+    for (const output of [bypass, repair]) {
+      assert.deepEqual(output.record.humanLedKept, ["candidate-0", "candidate-1", "candidate-7"]);
+      assert.deepEqual(output.record.replaced, []);
+      assert.equal(output.record.destinationDropped, false);
+      assert.deepEqual(output.executed.map(item => item.humanLed), [true, true, false, false, false, false, true]);
+      assert.deepEqual(output.executed[0].figures, []);
+      assert.deepEqual(output.executed[1].destination, ledPlan.destination);
+    }
+  }
+});
+
+test("both strategies honor human closing when Jev does not propose it on the AI's behalf", () => {
+  for (const strategy of ["repair-first", "bypass-enabled"] as const) {
+    const output = applyStrategy({ ...plan, close: false, humanLead: "close" }, candidates, strategy);
+    assert.equal(output.close, true);
+    assert.deepEqual(output.record.humanLedKept, []);
+  }
 });

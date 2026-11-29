@@ -231,11 +231,13 @@ export const applyTurnOutcome: ApplyTurnOutcome = (memory, outcome) => {
       return name?.status === "agreed" && name.mode === "practical" && name.agreementTurn === aiTurn;
     });
     const state = item.handling === "practical" && agreed ? "practically_adopted" : stateAfterHandling[item.handling];
+    const what = item.humanLed && (item.handling === "hold" || item.handling === "carry")
+      ? `human_led_${item.handling}` : item.handling;
     const tried = (previous?.tried ?? []).map(trial => answeredTrial(id, trial.turn, answers) ? { ...trial, answered: true } : trial);
     issues.set(id, { id, kind: previous?.kind ?? candidate.kind, figures: [...candidate.figures], point: candidate.point,
       sourceTurn: previous?.sourceTurn ?? Math.min(...evidence.map(quote => quote.turn)),
       evidence: withQuotes(previous?.evidence ?? [], [...evidence, ...answers]), state,
-      tried: [...tried, { turn: aiTurn, what: item.handling, answered: false }] });
+      tried: [...tried, { turn: aiTurn, what, answered: false }] });
     candidate.figures.forEach(figure => focusEvidence.add(figure));
   }
 

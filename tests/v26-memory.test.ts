@@ -110,7 +110,8 @@ for (const [quote, polarity] of [["はい", "yes"], ["いいえ", "no"]] as cons
     const trouble: TroubleCandidate = { id: "issue-a", kind: "understanding_difficulty", figures: slots,
       point: "接し方", evidence, issueId: null, judgmentRelevant: true };
     const open = applyTurnOutcome(initial(), outcome([initialTurn, question], { troubles: [trouble],
-      executed: [{ source: trouble.id, handling: "repair_now", figures: slots, point: trouble.point, evidence, destination: null, name: null }] }));
+      executed: [{ source: trouble.id, handling: "repair_now", figures: slots, point: trouble.point, evidence,
+        destination: null, name: null, humanLed: false }] }));
     const pair: QuestionAnswer = { id: "question-a", askedBy: "ai", questionTurn: 2, questionQuote: question.text, figures: slots,
       issueId: "issue-a", answer: { turn: 3, quote, polarity }, status: "answered" };
     const answered = applyQuestionAnswers(open, [pair]);
@@ -151,7 +152,8 @@ test("a planned revisit can reopen a held issue using its original public ground
   const evidence = [{ turn: 1, speaker: "human", quote: humanTurn.text }] as const;
   const held: TroubleCandidate = { id: "issue-a", kind: "understanding_difficulty", figures: slots,
     point: "どちらの端か", evidence, issueId: null, judgmentRelevant: true };
-  const handling = { source: held.id, handling: "hold", figures: slots, point: held.point, evidence, destination: null, name: null } as const;
+  const handling = { source: held.id, handling: "hold", figures: slots, point: held.point, evidence,
+    destination: null, name: null, humanLed: false } as const;
   const before = applyTurnOutcome(initial(), outcome([humanTurn, aiTurn], { troubles: [held], executed: [handling] }));
   const revisit = { ...held, id: "revisit-a", issueId: held.id, evidence: [], judgmentRelevant: false };
   const history = [humanTurn, aiTurn, human(3, "続けましょう。"), ai(4, "先ほどの端の話に戻りますね。")];
@@ -162,6 +164,26 @@ test("a planned revisit can reopen a held issue using its original public ground
   assert.equal(after.common.issues[0].kind, "understanding_difficulty");
   assert.deepEqual(after.common.issues[0].evidence, evidence);
   assert.deepEqual(after.common.issues[0].tried.map(({ turn, what }) => [turn, what]), [[2, "hold"], [4, "revisit"]]);
+});
+
+test("issue history distinguishes human-led holds and carries at the same issue states", () => {
+  for (const [handling, state, request, reply] of [
+    ["hold", "held", "端の話は少し置いておきませんか？", "では、端の話は少し置きましょう。"],
+    ["carry", "carried", "端の話は途中ですが、次の形に進みませんか？", "では、次の形の話に移りましょう。"],
+  ] as const) {
+    const publicTurns = [human(1, request), ai(2, reply)];
+    const evidence = [{ turn: 1, speaker: "human", quote: request }] as const;
+    const trouble: TroubleCandidate = { id: "unresolved-end", kind: "unidentified_referent", figures: slots,
+      point: "端の位置", evidence, issueId: null, judgmentRelevant: true };
+    const destination = handling === "carry" ? { kind: "partner_choice", figureId: null, issueId: null, issuePoint: null } as const : null;
+    for (const humanLed of [true, false]) {
+      const result = applyTurnOutcome(initial(), outcome(publicTurns, { troubles: [trouble],
+        executed: [{ source: trouble.id, handling, figures: slots, point: trouble.point, evidence, destination, name: null, humanLed }] }));
+      assert.equal(result.common.issues[0].state, state);
+      assert.equal(result.common.issues[0].tried[0].what, humanLed ? `human_led_${handling}` : handling);
+      assert.deepEqual(validateV26Memory(JSON.parse(JSON.stringify(result)), slots), result);
+    }
+  }
 });
 
 test("invalid private memory is rejected instead of normalized", () => {

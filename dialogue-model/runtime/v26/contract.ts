@@ -1,4 +1,4 @@
-// v26 contract (v1.8, 2026-11-29 09:5x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.10, 2026-11-29 10:1x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -170,6 +170,11 @@ export type V26Plan = Readonly<{
    * handling other than "none", unless it equals the old_issue destination of a carry. The runtime then adds a synthetic candidate
    * (kind/point/figures of that issue, issueId set, judgmentRelevant false) so the revisit flows as an ExecutedHandling "revisit". */
   revisitIssueId: string | null;
+  /** v1.9: did the latest human utterance(s) explicitly ask to move on, to pause the current point, or to end? A Jev closed-set
+   * judgment (as the existing human_move_on_source), common to both conditions; the program never infers it from the text.
+   * move_on / hold: this turn's hold and carry handlings are human-led and are NOT replaced in either condition.
+   * close: GenerationInput.close with initiator "human". */
+  humanLead: "none" | "move_on" | "hold" | "close";
 }>;
 export type PlanEvidence = Readonly<{
   status: "ok" | "failed";
@@ -183,6 +188,8 @@ export type PlanEvidence = Readonly<{
 
 export type InterventionRecord = Readonly<{
   strategy: Strategy;
+  /** v1.9: hold / carry handlings kept because the human led the move (plan.humanLead move_on / hold); never replaced. */
+  humanLedKept: readonly string[];
   replaced: readonly Readonly<{ source: string; from: "hold" | "carry"; to: RefusalReplacement }>[];
   destinationDropped: boolean;
 }>;
@@ -195,6 +202,8 @@ export type ExecutedHandling = Readonly<{
   evidence: readonly Quote[];
   destination: Destination | null;
   name: string | null;
+  /** v1.9: true for a hold / carry that follows the partner's explicit lead (accept the partner's move; do not propose it). */
+  humanLed: boolean;
 }>;
 
 // ---------------------------------------------------------------- generation
@@ -326,6 +335,10 @@ export type BuildTroubleCandidates = (input: Readonly<{
   memory: V26Memory; claims: readonly PartnerClaimInput[]; qa: readonly QuestionAnswer[];
   /** v1.4: public turns through latestTurn (to avoid re-raising old unanswered points every turn). */
   publicTurns: readonly PublicTurn[];
+  /** v1.10: Jev's per-utterance signals (difficulty -> understanding_difficulty, mismatch -> explicit_mismatch,
+   * retraction -> denial_or_retraction, unidentified -> unidentified_referent). Semantic categories come ONLY from these signals,
+   * the existing classification (act/aspect/targets) and Q; no regular expression over the utterance text decides a category. */
+  signals: readonly HumanSignal[];
   agreedNames: Readonly<Record<FigureId, string>>; slots: readonly FigureId[]; latestTurn: Turn;
 }>) => Readonly<{ candidates: readonly TroubleCandidate[]; eliminationIdentified: FigureId | null }>;
 
@@ -351,11 +364,19 @@ export type ReferentScores = Readonly<{ status: "ok" | "failed"; turn: Turn; sco
 /** ONE Jev request after extraction and uptake: the latest human utterance's referent distribution (own figures + none + multiple;
  * uncalibrated, recorded, never thresholded) and the reobservation need (only when uptake returned undecidable points). The two
  * questions do not depend on each other. Failure never throws: referent "failed", reobservationNeed not needed. */
+/** v1.10: what each human utterance of the batch expresses, judged by Jev (closed set). The program never infers these from the text. */
+export type HumanSignalKind = "none" | "difficulty" | "mismatch" | "retraction" | "unidentified";
+export type HumanSignal = Readonly<{ turn: Turn; status: "ok" | "failed"; signal: HumanSignalKind | null;
+  scores: Readonly<Record<string, number>> | null }>;
 export type RunPrestageJev = (transport: PlanTransport, input: Readonly<{
   latestHuman: HumanBatchTurn; publicTurns: readonly PublicTurn[]; memoState: string; slots: readonly FigureId[];
   undecidable: UptakeResult["undecidable"];
+  /** v1.10: every human utterance since the last AI publication (one signal question each; usually one). */
+  batch: readonly HumanBatchTurn[];
 }>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<Readonly<{
-  referent: ReferentScores; reobservationNeed: ReobservationNeed; model: string | null; latencyMs: number | null }>>;
+  referent: ReferentScores; reobservationNeed: ReobservationNeed; model: string | null; latencyMs: number | null;
+  /** v1.10: one per batch utterance; on failure status "failed", signal null (the turn continues without signal candidates). */
+  signals: readonly HumanSignal[] }>>;
 
 // plan.ts / intervention.ts (S4)
 export type PlanTransport = Readonly<{

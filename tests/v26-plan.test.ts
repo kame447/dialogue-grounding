@@ -85,10 +85,13 @@ test("both strategies send byte-identical Decisions requests and keep the origin
   const payload: JevLocalTestPayload = JSON.parse(wires[0]);
   assert.deepEqual(Object.keys(payload.questions), [
     "handling_0", "alternative_0", "handling_1", "alternative_1", "destination", "revisit",
-    "naming_0", "naming_1", "naming_2", "naming_3", "close",
+    "naming_0", "naming_1", "naming_2", "naming_3", "human_lead", "close",
   ]);
   assert.deepEqual(Object.keys(payload.questions.handling_0.criteria), ["none", "repair_now", "revisit", "hold", "carry", "practical", "consult"]);
   assert.deepEqual(Object.keys(payload.questions.alternative_1.criteria), ["repair_now", "consult"]);
+  assert.deepEqual(Object.keys(payload.questions.human_lead.criteria), ["none", "move_on", "hold", "close"]);
+  assert.match(payload.questions.human_lead.instructions, /直近の人の公開発話/);
+  assert.match(payload.questions.human_lead.criteria.none, /AI の提案に同意しただけ/);
   assert.match(payload.questions.handling_0.criteria.none, /問題がなく/);
   assert.match(payload.questions.handling_1.criteria.none, /解消したと確認できる公開の根拠/);
   assert.deepEqual(JSON.parse(payload.state).troubles, input.troubles);
@@ -102,6 +105,7 @@ test("both strategies send byte-identical Decisions requests and keep the origin
   assert.deepEqual(evidence.resolutions, []);
   assert.equal(evidence.scores?.handling_0.none, 0.8);
   assert.equal(plan.troubles[0].handling, "carry");
+  assert.equal(plan.humanLead, "none");
   assert.deepEqual(plan.naming, [
     { figureId: "own-a", move: "agree", name: "クランク", evidenceTurn: 4, mode: "practical" },
     { figureId: "own-b", move: "agree", name: "段差", evidenceTurn: 7, mode: "full" },
@@ -111,6 +115,21 @@ test("both strategies send byte-identical Decisions requests and keep the origin
   assert.deepEqual(bypass.output.naming, repair.output.naming);
   assert.equal(bypass.output.close, true);
   assert.equal(repair.output.close, true);
+});
+
+test("the Jev human-lead answer is distinct from the AI closing question", async () => {
+  for (const [lead, text] of [
+    ["move_on", "先に次の図形を合わせたいです。"],
+    ["hold", "幅の違いはいったん置いておきたいです。"],
+    ["close", "ここで終わりにしてください。"],
+  ] as const) {
+    const { plan, evidence } = await requestPlan(mockPlan({ human_lead: lead, close: "continue" }), {
+      ...input, publicTurns: [...input.publicTurns, { turn: 8, speaker: "human", text }],
+    }, options);
+    assert.equal(evidence.status, "ok");
+    assert.equal(plan?.humanLead, lead);
+    assert.equal(plan?.close, false);
+  }
 });
 
 test("carry keeps its handling when a destination is missing or points to the same subject", async () => {

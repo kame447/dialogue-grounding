@@ -19,6 +19,7 @@ const holding: ExecutedHandling = {
   evidence: [{ turn: 8, speaker: "human", quote: "二つ角が見えます。" }],
   destination: null,
   name: null,
+  humanLed: false,
 };
 
 const input: GenerationInput = {
@@ -58,6 +59,14 @@ test("v26 instructions are shorter than v25 and keep the shared task rules", () 
   assert.doesNotMatch(common, /例えば|発話例|台詞例|「確かに」|「分かります」/u);
 });
 
+test("v26 allows fillers without examples and forbids feigned hesitation or agreement", () => {
+  const common = buildGenerationMessages(input)[0].content;
+  assert.match(common, /相づちやフィラーは、話の流れに合うときに自然に使ってかまいませんが、毎回入れる必要はありません。/u);
+  assert.match(common, /迷いや同意を装うためには使わないでください。/u);
+  // No concrete filler words: the instruction allows fillers but never primes particular ones.
+  assert.doesNotMatch(common, /えっと|えーと|あのー|うーん|まあ|なんか/u);
+});
+
 test("v26 sends byte-identical messages for the same executed handling in either condition", () => {
   const forStrategy = (strategy: Strategy) => ({
     ...input,
@@ -69,7 +78,7 @@ test("v26 sends byte-identical messages for the same executed handling in either
   const bypass = JSON.stringify(buildGenerationMessages(forStrategy("bypass-enabled")));
   assert.deepEqual(Buffer.from(repair), Buffer.from(bypass));
   assert.doesNotMatch(repair, privateLabels);
-  for (const portion of ["直近の公開発話", "窓の外の引用", "非公開メモ", "今回の合意", "今回の撤回", "名前を提案できる"]) {
+  for (const portion of ["直近の公開発話", "直近の履歴より前の引用", "非公開メモ", "今回の合意", "今回の撤回", "名前を提案できる"]) {
     assert.ok(repair.includes(portion), portion);
   }
 });
@@ -79,9 +88,23 @@ test("v26 changes only the instruction for the handling that changed", () => {
   const first = buildGenerationMessages({ ...input, handlings: [holding, revisit] });
   const second = buildGenerationMessages({ ...input, handlings: [{ ...holding, handling: "repair_now" }, revisit] });
   assert.deepEqual(first.map((message, index) => message.content === second[index].content), [true, true, false, true, true]);
-  assert.match(first[2].content, /質問や保留の宣言はせず/u);
+  assert.match(first[2].content, /質問をしたり保留を宣言したりせず/u);
   assert.match(second[2].content, /自分の説明を言い直す/u);
-  assert.match(second[3].content, /前に途中になった論点に戻る/u);
+  assert.match(second[3].content, /前に途中になっていた話に戻る/u);
+});
+
+test("v26 acknowledges the partner's request to pause or move on in both conditions", () => {
+  for (const [handling, request] of [["hold", "今の点をいったん置く"], ["carry", "次へ進む"]] as const) {
+    const handlings = [{ ...holding, handling, humanLed: true }];
+    const forStrategy = (strategy: Strategy) => ({ ...input, strategy, handlings });
+    const repair = buildGenerationMessages(forStrategy("repair-first"));
+    const bypass = buildGenerationMessages(forStrategy("bypass-enabled"));
+    assert.equal(JSON.stringify(repair), JSON.stringify(bypass));
+    assert.ok(repair[2].content.includes(`相手が${request}ことを求めたので、それに応じてください。`));
+    assert.match(repair[2].content, /自分から移ることを持ちかける言い方にはしない/u);
+    assert.doesNotMatch(repair[2].content, /質問をしたり保留を宣言したりせず|示された次の話題へ移って/u);
+    assert.doesNotMatch(JSON.stringify(repair), /humanLed|repair-first|bypass-enabled/u);
+  }
 });
 
 test("v26 supplies the carry destination and handles closing as requested", () => {
@@ -90,7 +113,7 @@ test("v26 supplies the carry destination and handles closing as requested", () =
   } };
   const human = buildGenerationMessages({ ...input, handlings: [carry], close: { initiator: "human", unresolvedFigures: [figureId] } });
   const ai = buildGenerationMessages({ ...input, handlings: [carry], close: { initiator: "ai", unresolvedFigures: [] } });
-  assert.match(human[2].content, /示された行き先へ進んで/u);
+  assert.match(human[2].content, /示された次の話題へ移って/u);
   assert.match(human[3].content, /相手の希望を短く受け止めて/u);
   assert.match(human[3].content, /名前が決まっていない図形が残っている/u);
   assert.match(ai[3].content, /相手に尋ねて/u);
@@ -106,7 +129,7 @@ test("v26 distinguishes a practical proposal, an agreement, and a consultation",
   assert.match(buildGenerationMessages({ ...input, handlings: [practical] })[2].content, /受け入れる前に決まったとは言わない/u);
   assert.match(buildGenerationMessages({ ...input, handlings: [practical],
     agreements: [{ figureId, name: exampleName, mode: "practical" }],
-  })[2].content, /今回の合意にある呼び名/u);
+  })[2].content, /「今回の合意」にある呼び名/u);
   assert.match(buildGenerationMessages({ ...input, handlings: [{ ...practical, figures: [otherFigureId] }] })[2].content,
     /互いに分かる呼び方で進められるか相談/u);
   assert.match(buildGenerationMessages({ ...input, handlings: [{ ...holding, handling: "consult" }] })[2].content, /相手に委ねて/u);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { BuildTroubleCandidates, PartnerClaimInput, PublicTurn, V26Memory } from "../dialogue-model/runtime/v26/contract.ts";
+import type { BuildTroubleCandidates, HumanSignal, HumanSignalKind, PartnerClaimInput, PublicTurn, V26Memory } from "../dialogue-model/runtime/v26/contract.ts";
 import { linkQuestionsAndAnswers } from "../dialogue-model/runtime/v26/qa-link.ts";
 import { buildTroubleCandidates } from "../dialogue-model/runtime/v26/troubles.ts";
 
@@ -11,11 +11,13 @@ const claim = (turn: PublicTurn, changes: Partial<PartnerClaimInput> = {}): Part
   turn: turn.turn, speaker: turn.speaker, quote: turn.text, act: "assert", aspect: "part", targets: [], name: null, answersTurn: null,
   ...changes,
 });
+const signal = (turn: PublicTurn, kind: HumanSignalKind): HumanSignal =>
+  ({ turn: turn.turn, status: "ok", signal: kind, scores: null });
 
 function evaluate(publicTurns: PublicTurn[], claims: PartnerClaimInput[] = [], extra: Partial<Input> = {}) {
   const latestTurn = publicTurns.at(-1)!.turn;
   const qa = linkQuestionsAndAnswers({ publicTurns, claims, previous: [], latestTurn });
-  return buildTroubleCandidates({ memory, claims, qa, publicTurns, agreedNames: {}, slots, latestTurn, ...extra });
+  return buildTroubleCandidates({ memory, claims, qa, publicTurns, signals: [], agreedNames: {}, slots, latestTurn, ...extra });
 }
 
 test("ordinary questions, their direct answers, descriptions and backchannels add no candidate", () => {
@@ -25,21 +27,34 @@ test("ordinary questions, their direct answers, descriptions and backchannels ad
   const explanation = { turn: 4, speaker: "human", text: "端の辺が少し長くて。" } as const;
   assert.deepEqual(evaluate([human], [claim(human, { act: "ask" })]).candidates, []);
   assert.deepEqual(evaluate([human, ai, answer, explanation], [
-    claim(human, { act: "ask" }), claim(answer, { act: "deny", answersTurn: 2, answersChecked: "yes" }), claim(explanation),
-  ]).candidates, []);
+    claim(human, { act: "ask" }), claim(ai, { act: "ask", quote: "浅いくぼみもありますか？" }),
+    claim(answer, { act: "deny", answersTurn: 2, answersChecked: "yes" }), claim(explanation),
+  ], { signals: [signal(answer, "none"), signal(explanation, "none")] }).candidates, []);
   const ack = { turn: 3, speaker: "human", text: "なるほど。" } as const;
   assert.deepEqual(evaluate([human, ai, ack], [claim(ack, { act: "acknowledge" })]).candidates, []);
   const ordinaryCheck = { turn: 1, speaker: "human", text: "別の図形ですか" } as const;
-  assert.deepEqual(evaluate([ordinaryCheck]).candidates, []);
+  assert.deepEqual(evaluate([ordinaryCheck], [claim(ordinaryCheck, { act: "ask", aspect: "referent" })],
+    { signals: [signal(ordinaryCheck, "none")] }).candidates, []);
 });
 
 test("understanding difficulty is a candidate and an unscoped quote stays unscoped", () => {
   const human = { turn: 1, speaker: "human", text: "うーん。" } as const;
-  const result = evaluate([human], [], { agreedNames: { f1: "標識" } });
+  const result = evaluate([human], [], { agreedNames: { f1: "標識" }, signals: [signal(human, "difficulty")] });
   assert.equal(result.candidates[0]?.kind, "understanding_difficulty");
   assert.deepEqual(result.candidates[0]?.figures, []);
   assert.deepEqual(result.candidates[0]?.evidence, [{ turn: 1, speaker: "human", quote: "うーん。" }]);
   assert.equal(result.eliminationIdentified, null);
+});
+
+test("Jev difficulty yields a scoped candidate even when the complete clause was classified as assert", () => {
+  const human = { turn: 1, speaker: "human", text: "細い辺と出っ張りのつながり方がまだ分かりません。" } as const;
+  const assertion = claim(human, { act: "assert", targets: ["f2"] });
+  const result = evaluate([human], [assertion], { signals: [signal(human, "difficulty")] });
+  assert.deepEqual(result.candidates.map(c => [c.kind, c.figures, c.point]),
+    [["understanding_difficulty", ["f2"], human.text]]);
+  for (const absent of [signal(human, "none"), { ...signal(human, "difficulty"), status: "failed" }] as const) {
+    assert.deepEqual(evaluate([human], [assertion], { signals: [absent] }).candidates, []);
+  }
 });
 
 test("named figures are removed from uncertain candidates and a uniquely remaining figure is recorded", () => {
@@ -60,19 +75,21 @@ test("new disagreement, denial, retraction and naming conflicts are candidates",
   ] as const) {
     const human = { turn: 1, speaker: "human", text } as const;
     const result = evaluate([human], [claim(human, { act, targets: ["f1"], name: act === "name_propose" ? "くさび" : null })],
-      { agreedNames: { f1: "標識" } });
+      { agreedNames: { f1: "標識" }, signals: expected === "explicit_mismatch" ? [signal(human, "mismatch")] : [] });
     assert.deepEqual(result.candidates.map(c => [c.kind, c.figures, c.issueId]), [[expected, ["f1"], null]]);
   }
 });
 
-test("a partial answer is considered once and successful answers are not new troubles", () => {
+test("an explicitly linked uncertain answer is considered once", () => {
   const ai = { turn: 1, speaker: "ai", text: "端に切れ込みはありますか？" } as const;
   const human = { turn: 2, speaker: "human", text: "一部だけ見えます。" } as const;
   const check = claim(ai, { act: "ask", targets: ["f2"] });
-  assert.deepEqual(evaluate([ai, human], [check]).candidates.map(c => [c.kind, c.figures]), [["insufficient_answer", ["f2"]]]);
+  const uncertain = claim(human, { answersTurn: 1, answersChecked: "unknown" });
+  assert.deepEqual(evaluate([ai, human], [check, uncertain]).candidates.map(c => [c.kind, c.figures]), [["insufficient_answer", ["f2"]]]);
   const nextAi = { turn: 3, speaker: "ai", text: "全体は横長に見えます。" } as const;
   const nextHuman = { turn: 4, speaker: "human", text: "そうなんですね。" } as const;
-  assert.deepEqual(evaluate([ai, human, nextAi, nextHuman], [check]).candidates, []);
+  assert.deepEqual(evaluate([ai, human, nextAi, nextHuman], [check, uncertain],
+    { signals: [signal(human, "difficulty"), signal(nextHuman, "none")] }).candidates, []);
 });
 
 test("an answer to an active issue preserves the existing issue and its kind for Jev", () => {
@@ -80,7 +97,8 @@ test("an answer to an active issue preserves the existing issue and its kind for
   const human = { turn: 3, speaker: "human", text: "はい。" } as const;
   const issue = { id: "edge", kind: "explicit_mismatch", figures: ["f2"], point: "下の縁の形", sourceTurn: 1,
     evidence: [], state: "held", tried: [] } as const;
-  const claims = [claim(ai, { act: "ask", issueId: issue.id, targets: ["f2"] })];
+  const claims = [claim(ai, { act: "ask", issueId: issue.id, targets: ["f2"] }),
+    claim(human, { act: "agree", answersTurn: 2, answersChecked: "yes" })];
   const result = evaluate([ai, human], claims, { memory: { ...memory, common: { ...memory.common, issues: [issue] } } });
   assert.deepEqual(result.candidates, [{
     id: "trouble:3:1", issueId: "edge", kind: "explicit_mismatch", figures: ["f2"], judgmentRelevant: true, point: issue.point,
@@ -93,8 +111,8 @@ test("a new explicit mismatch still blocks elimination on the last figure", () =
   const description = { turn: 1, speaker: "human", text: "残りの形には切れ込みがあります。" } as const;
   const mismatch = { turn: 2, speaker: "human", text: "同じ図形ではありません。" } as const;
   const result = evaluate([description, mismatch], [
-    claim(description, { targets: ["f3"] }), claim(mismatch, { act: "deny", aspect: "referent", targets: ["f3"] }),
-  ], { agreedNames: { f1: "標識", f2: "定規" } });
+    claim(description, { targets: ["f1", "f3"] }), claim(mismatch, { act: "assert", aspect: "referent", targets: ["f3"] }),
+  ], { agreedNames: { f1: "標識", f2: "定規" }, signals: [signal(mismatch, "mismatch")] });
   assert.equal(result.eliminationIdentified, null);
   assert.equal(result.candidates[0]?.kind, "explicit_mismatch");
 });
@@ -103,7 +121,8 @@ test("a short no can answer and reject an identity check without losing its scop
   const question = { turn: 1, speaker: "ai", text: "同じ図形ですか？" } as const;
   const answer = { turn: 2, speaker: "human", text: "いいえ。" } as const;
   const questionClaim = claim(question, { act: "ask", aspect: "referent", targets: ["f2"] });
-  const result = evaluate([question, answer], [questionClaim], { agreedNames: { f1: "標識", f2: "定規" } });
+  const result = evaluate([question, answer], [questionClaim, claim(answer, { act: "deny", answersTurn: 1, answersChecked: "yes" })],
+    { agreedNames: { f1: "標識", f2: "定規" } });
   assert.deepEqual(result.candidates.map(c => [c.kind, c.figures]), [["explicit_mismatch", ["f2"]]]);
   assert.equal(result.eliminationIdentified, null);
 });

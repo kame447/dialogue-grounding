@@ -5,6 +5,8 @@ export const applyStrategy: ApplyStrategy = (plan, troubles, strategy) => {
   const practicalNames = new Map(plan.naming
     .filter(move => move.move === "agree" && move.mode === "practical")
     .map(move => [move.figureId, move.name]));
+  const humanLeadsHandling = plan.humanLead === "move_on" || plan.humanLead === "hold";
+  const humanLedKept: string[] = [];
   const replaced: InterventionRecord["replaced"][number][] = [];
   const executed: ExecutedHandling[] = [];
 
@@ -13,9 +15,14 @@ export const applyStrategy: ApplyStrategy = (plan, troubles, strategy) => {
     const candidate = candidates.get(item.source);
     if (!candidate) throw new Error("Plan handling has no trouble candidate");
     let handling = item.handling;
-    if (strategy === "repair-first" && (handling === "hold" || handling === "carry")) {
-      replaced.push({ source: item.source, from: handling, to: item.ifRefused });
-      handling = item.ifRefused;
+    const humanLed = humanLeadsHandling && (handling === "hold" || handling === "carry");
+    if (handling === "hold" || handling === "carry") {
+      if (humanLed) {
+        humanLedKept.push(item.source);
+      } else if (strategy === "repair-first") {
+        replaced.push({ source: item.source, from: handling, to: item.ifRefused });
+        handling = item.ifRefused;
+      }
     }
     executed.push({
       source: candidate.id,
@@ -26,13 +33,14 @@ export const applyStrategy: ApplyStrategy = (plan, troubles, strategy) => {
       destination: handling === "carry" ? plan.destination : null,
       name: handling === "practical" && candidate.figures.length === 1
         ? practicalNames.get(candidate.figures[0]) ?? null : null,
+      humanLed,
     });
   }
 
   return {
     executed,
-    record: { strategy, replaced, destinationDropped: plan.destination !== null && replaced.some(item => item.from === "carry") },
+    record: { strategy, humanLedKept, replaced, destinationDropped: plan.destination !== null && replaced.some(item => item.from === "carry") },
     naming: plan.naming,
-    close: plan.close,
+    close: plan.humanLead === "close" || plan.close,
   };
 };
