@@ -3,6 +3,7 @@ import { jevChoiceAnswersValid } from '../decision/jev-choice-response.ts';
 import { stageMemory } from '../judgment/memory.mjs';
 import { literalSpan } from '../judgment/public-evidence.mjs';
 import type { AiPublicResearch, LocalClaimView, LocalGroundingOptions } from '../local-grounding/contract.ts';
+import { priorClaimViews } from '../local-grounding/derive.ts';
 import { createMemoLocalExtractor } from '../local-grounding/extract.ts';
 import { createJevChoiceTransport, JevLocalTestError } from '../local-grounding/jev-local-test.ts';
 import type { JevChoiceTransportOptions } from '../local-grounding/jev-local-test.ts';
@@ -26,6 +27,7 @@ import {
   applyPartnerClaims, applyQuestionAnswers, applyReobservation, applyTurnOutcome, applyUptake,
 } from './memory.ts';
 import { buildGenerationContext } from './memo-view.ts';
+import { gateNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev } from './prestage.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
@@ -106,17 +108,23 @@ function nextFocus(memory: V26Memory, claims: readonly PartnerClaimInput[], exec
   return seen.size === 1 ? [...seen][0] : memory.common.currentFigure;
 }
 
-function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[]) {
+function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[], eliminationIdentified: string | null) {
   type Candidate = Parameters<typeof requestPlan>[1]['namingCandidates'][number];
   const offered: Candidate[] = memory.common.names.flatMap(entry => entry.status === 'proposed_by_ai' && entry.proposalTurn !== null
     ? [{ figureId: entry.figureId, name: entry.name, proposalTurn: entry.proposalTurn, proposedBy: 'ai' as const }] : []);
+  const agreed = new Set(memory.common.names.filter(entry => entry.status === 'agreed').map(entry => entry.figureId));
   for (const claim of claims) {
-    if (claim.verified !== false && claim.act === 'name_propose' && claim.name && claim.targets.length === 1) {
-      offered.push({ figureId: claim.targets[0], name: claim.name, proposalTurn: claim.turn, proposedBy: 'human' });
-    }
+    if (claim.verified === false || claim.act !== 'name_propose' || !claim.name) continue;
+    const figureId = claim.targets.length === 1 ? claim.targets[0]
+      : eliminationIdentified !== null && matchesEliminationScope(claim.targets, eliminationIdentified, agreed)
+        ? eliminationIdentified : null;
+    if (figureId !== null) offered.push({ figureId, name: claim.name, proposalTurn: claim.turn, proposedBy: 'human' });
   }
   return offered;
 }
+
+const compatibleFigures = (left: readonly string[], right: readonly string[]) =>
+  left.length === 0 || right.length === 0 || left.some(figure => right.includes(figure));
 
 function publicInputWindow(turns: readonly PublicTurn[], lastAi: number, outside: readonly { turn: number }[]) {
   const keep = new Set(outside.map(quote => quote.turn));
@@ -218,18 +226,20 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const throughFirst = v26DeferredPublicTurns(events, first.turn);
       const pre = await prependAiPublic({ graph: state.graph, update: stageMemory(state.graph, first.turn, null, throughFirst),
         state: state.aiPublic, events, publicTurns: throughFirst });
-      const priorAi = pre.application.claims.flatMap(row => {
+      const activeIssues = state.memory.common.issues.filter(issue => ['open', 'held', 'carried'].includes(issue.state));
+      const appliedClaims = pre.application.claims.flatMap(row => {
         const claim = state.aiPublic.pending?.candidates.find(c => c.candidateKey === row.candidateKey);
-        if (!claim) return [];
-        const previousTurn = state.judgments.at(-1);
+        return claim ? [claim] : [];
+      });
+      const asks = appliedClaims.filter(claim => claim.act === 'ask');
+      const priorAi = appliedClaims.map(claim => {
         const previousSource = claim.respondsTo && (state.graph.records as LocalClaimView[]).find(r => r.id === claim.respondsTo);
-        const handled = previousTurn?.jevTurn.executed.filter(item => item.figures.length === 1 &&
-          claim.targets.includes(item.figures[0])) ?? [];
-        const issueId = handled.length === 1 ? state.memory.common.issues.find(issue =>
-          issue.id === handled[0].source || issue.point === handled[0].point && isDeepStrictEqual(issue.figures, handled[0].figures))?.id : undefined;
-        return [{ turn: claim.sourceTurn, speaker: 'ai' as const, quote: claim.quote, act: claim.act, aspect: claim.aspect,
-          targets: claim.targets, name: null, issueId: issueId ?? null,
-          answersTurn: previousSource ? previousSource.sourceTurn ?? null : null }];
+        const relevant = claim.act === 'ask' && asks.length === 1 ? activeIssues.filter(issue =>
+          compatibleFigures(claim.targets, issue.figures) && issue.tried.some(trial =>
+            trial.turn === claim.sourceTurn && (trial.what === 'repair_now' || trial.what === 'revisit'))) : [];
+        return { turn: claim.sourceTurn, speaker: 'ai' as const, quote: claim.quote, act: claim.act, aspect: claim.aspect,
+          targets: claim.targets, name: null, issueId: relevant.length === 1 ? relevant[0].id : null,
+          answersTurn: previousSource ? previousSource.sourceTurn ?? null : null };
       });
       let memory = applyQuestionAnswers(state.memory, linkQuestionsAndAnswers({
         publicTurns: turns.filter(turn => turn.turn <= lastAi && !turn.nonReferential), claims: priorAi,
@@ -273,8 +283,17 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         const tail = v26DeferredPublicTurns(events, turnIndex);
         graph = previewReferenceUpdate(graph, stageMemory(graph, turnIndex, null, tail), { publicTurns: tail });
       }
+      const graphClaims = priorClaimViews(graph, { limit: REFERENCE_LIMITS.records });
       const humanClaims = extraction.claims.filter(claim => !sensitive(claim.quote) && !sensitive(claim.name ?? '') &&
-        humanBatch.some(human => human.turn === claim.turn && literalSpan(human.text, claim.quote) && claim.speaker === 'human'));
+        humanBatch.some(human => human.turn === claim.turn && literalSpan(human.text, claim.quote) && claim.speaker === 'human'))
+        .map(claim => {
+          if (claim.verified === false || claim.issueId == null) return claim;
+          const prior = graphClaims.filter(row => row.issueId === claim.issueId && row.sourceTurn < claim.turn);
+          const relevant = activeIssues.filter(issue => compatibleFigures(claim.targets, issue.figures) &&
+            issue.evidence.some(evidence => prior.some(row => row.sourceTurn === evidence.turn &&
+              row.speaker === evidence.speaker && literalSpan(evidence.quote, row.quote) !== null)));
+          return { ...claim, issueId: relevant.length === 1 ? relevant[0].id : null };
+        });
       const verifiedHuman = humanClaims.filter(claim => claim.verified !== false);
       memory = applyPartnerClaims(memory, verifiedHuman);
       memory = applyUptake(memory, uptake, aiTurn);
@@ -317,18 +336,21 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       }
 
       const { candidates, eliminationIdentified } = buildTroubleCandidates({
-        memory, claims: verifiedHuman, qa, publicTurns: turns, signals: prestage.signals, agreedNames, slots, latestTurn: turnIndex,
+        memory, claims: [...priorAi, ...verifiedHuman], qa, publicTurns: turns, signals: prestage.signals, agreedNames, slots,
+        latestTurn: turnIndex,
       });
       trace.troubles = candidates;
       const inTurn = new Set(candidates.map(candidate => candidate.issueId));
       const openIssues = memory.common.issues.filter(issue => ['open', 'held', 'carried'].includes(issue.state) && !inTurn.has(issue.id))
         .map(({ id, kind, point, figures, state }) => ({ id, kind, point, figures, state }));
-      const priorNames = namingCandidates(memory, verifiedHuman);
+      const priorNames = namingCandidates(memory, verifiedHuman, eliminationIdentified);
       const context = view();
       const planHistory = publicInputWindow(turns, lastAi, [...context.outsideQuotes,
         ...priorNames.map(candidate => ({ turn: candidate.proposalTurn }))]);
+      const answeredQa = qa.filter(pair => pair.status === 'answered' && pair.answer !== null)
+        .slice(-REFERENCE_LIMITS.publicTurns);
       const planResponse = await requestPlan(countedTransport, {
-        troubles: candidates, memoState: JSON.stringify(context.memo), publicTurns: planHistory, openIssues,
+        troubles: candidates, memoState: JSON.stringify({ ...context.memo, answeredQa }), publicTurns: planHistory, openIssues,
         eliminationIdentified, namingCandidates: priorNames, slots, agreedNames,
       }, sharedCall);
       timings.plan = planResponse.evidence.latencyMs ?? 0;
@@ -338,7 +360,9 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       trace.plan = planResponse.plan;
       const withRevisit = addRevisit(planResponse.plan, candidates, memory);
       trace.troubles = withRevisit.troubles;
-      const { executed, record, naming, close } = applyStrategy(withRevisit.plan, withRevisit.troubles, strategy);
+      const namingEvidence = { humanClaims, signals: prestage.signals };
+      const naming = gateNamingMoves(memory, withRevisit.plan.naming, turns, aiTurn, namingEvidence);
+      const { executed, record, close } = applyStrategy({ ...withRevisit.plan, naming }, withRevisit.troubles, strategy);
       trace.intervention = record;
       trace.executed = executed;
       const restrictions = buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, aiTurn,
@@ -379,7 +403,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const resolvedIssueIds = candidates.flatMap(candidate => candidate.issueId !== null && planResponse.plan!.troubles.some(item =>
         item.source === candidate.id && item.handling === 'none') ? [candidate.issueId] : []);
       const updated = applyTurnOutcome(memory, { aiTurn, publicTurns: [...turns, { turn: aiTurn, speaker: 'ai', text }],
-        troubles: withRevisit.troubles, resolvedIssueIds, executed, naming, publishedText: text,
+        troubles: withRevisit.troubles, resolvedIssueIds, executed, naming, namingEvidence, publishedText: text,
         proposal: proposedName, proposalRecorded, statedConstrualIds, currentFigure: nextFocus(memory, verifiedHuman, executed, naming),
       });
       const textSha256 = extractionDigest(text);

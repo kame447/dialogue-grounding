@@ -5,6 +5,8 @@ import type {
   ApplyPartnerClaims, ApplyQuestionAnswers, ApplyReobservation, ApplyTurnOutcome, ApplyUptake, CreateV26Memory,
   LocalIssue, OwnConstrual, PartnerClaimKind, PartnerClaimInput, Quote, ValidateV26Memory,
 } from "./contract.ts";
+import { gateNamingMoves } from "./naming-gate.ts";
+import type { NamingEvidence } from "./naming-gate.ts";
 
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const turnNumber = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -123,59 +125,36 @@ export const applyQuestionAnswers: ApplyQuestionAnswers = (memory, qa) => {
   return { ...memory, qa: [...pairs.values()] };
 };
 
-type TurnOutcome = Parameters<ApplyTurnOutcome>[1];
-const matchesName = (quote: string, name: string): boolean => quote.includes(name);
+type TurnOutcome = Parameters<ApplyTurnOutcome>[1] & { namingEvidence?: NamingEvidence };
 const withQuotes = (previous: readonly Quote[], next: readonly Quote[]): Quote[] =>
   [...new Map([...previous, ...next].map(quote => [JSON.stringify([quote.turn, quote.speaker, quote.quote]), { ...quote }])).values()];
 
 function nameUpdates(memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutcome, hasQuote: (quote: Quote) => boolean) {
   const names = new Map(memory.common.names.map(entry => [entry.figureId, entry]));
   const { aiTurn, naming, proposal, proposalRecorded, publishedText, publicTurns } = outcome;
-  const previousAiTurn = publicTurns.reduce((latest, turn) => turn.speaker === "ai" && turn.turn < aiTurn
-    ? Math.max(latest, turn.turn) : latest, 0);
-
-  for (const move of naming) {
+  for (const move of gateNamingMoves(memory, naming, publicTurns, aiTurn, outcome.namingEvidence)) {
     const { figureId, evidenceTurn, name, mode } = move;
     const previous = names.get(figureId);
-    const evidence = memory.partner.filter(claim => claim.turn === evidenceTurn && hasQuote({ ...claim, speaker: "human" }));
-    const scoped = evidence.filter(claim => claim.candidateFigures.length === 1 && claim.candidateFigures[0] === figureId);
-    if (move.move === "retract") {
-      if (previous?.status === "agreed" && evidenceTurn !== null && evidenceTurn > (previous.agreementTurn ?? 0) &&
-          (name === null || name === previous.name) && scoped.some(claim => claim.kind === "rejection")) {
-        names.set(figureId, { ...previous, status: "withdrawn" });
-      }
+    if (move.move === "retract" && previous) {
+      names.set(figureId, { ...previous, status: "withdrawn" });
       continue;
     }
-    if (previous?.status === "agreed") continue;
-
-    const proposalSources = mode === "elimination" ? evidence.filter(claim => !claim.candidateFigures.length ||
-      claim.candidateFigures.includes(figureId) && claim.candidateFigures.every(figure => figure === figureId || names.get(figure)?.status === "agreed")) : scoped;
-    const humanProposal = nonempty(name) && proposalSources.some(claim => claim.kind === "name_proposal" && matchesName(claim.quote, name));
     if (move.move === "may_propose" && proposalRecorded && proposal?.figure === figureId && nonempty(proposal.name) &&
-        matchesName(publishedText, proposal.name)) {
+        publishedText.includes(proposal.name)) {
       names.set(figureId, { figureId, name: proposal.name, status: "proposed_by_ai", proposalTurn: aiTurn,
         agreementTurn: null, mode: null, residualMismatch: null });
       continue;
     }
-    if (move.move === "may_propose" && humanProposal && evidenceTurn !== null) {
+    if (move.move === "may_propose" && name !== null && evidenceTurn !== null) {
       names.set(figureId, { figureId, name, status: "proposed_by_human", proposalTurn: evidenceTurn,
         agreementTurn: null, mode: null, residualMismatch: null });
       continue;
     }
-    if (move.move !== "agree" || !nonempty(name) || mode === null || evidenceTurn === null ||
-        previous?.status === "withdrawn" && evidenceTurn <= previousAiTurn) continue;
-
-    const acceptsAiProposal = previous?.status === "proposed_by_ai" && previous.name === name && previous.proposalTurn !== null &&
-      evidenceTurn > previous.proposalTurn && (scoped.some(claim => claim.kind === "acceptance" && matchesName(claim.quote, name)) ||
-      memory.qa.some(pair => pair.askedBy === "ai" && pair.questionTurn === previous.proposalTurn && pair.figures.length === 1 &&
-        pair.figures[0] === figureId && matchesName(pair.questionQuote, name) && pair.status === "answered" &&
-        hasQuote({ turn: pair.questionTurn, speaker: "ai", quote: pair.questionQuote }) &&
-        pair.answer?.turn === evidenceTurn && pair.answer.polarity === "yes" && hasQuote({ ...pair.answer, speaker: "human" })));
-    if (!humanProposal && !acceptsAiProposal) continue;
-    const practical = mode === "practical" ? outcome.executed.find(item => item.handling === "practical" &&
+    if (move.move !== "agree") continue;
+    const practical = move.mode === "practical" ? outcome.executed.find(item => item.handling === "practical" &&
       item.figures.includes(figureId) && item.evidence.some(hasQuote)) : undefined;
-    names.set(figureId, { figureId, name, status: "agreed", proposalTurn: humanProposal ? evidenceTurn : previous!.proposalTurn,
-      agreementTurn: aiTurn, mode, residualMismatch: practical?.point ?? null });
+    names.set(figureId, { figureId, name: move.name, status: "agreed", proposalTurn: move.proposalTurn,
+      agreementTurn: aiTurn, mode: move.mode, residualMismatch: practical?.point ?? null });
   }
   return names;
 }
@@ -184,7 +163,7 @@ const stateAfterHandling = {
   hold: "held", carry: "carried", repair_now: "open", revisit: "open", consult: "open", practical: "open",
 } as const satisfies Record<TurnOutcome["executed"][number]["handling"], LocalIssue["state"]>;
 
-export const applyTurnOutcome: ApplyTurnOutcome = (memory, outcome) => {
+export const applyTurnOutcome = (memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutcome): ReturnType<ApplyTurnOutcome> => {
   const { aiTurn, publicTurns, publishedText, currentFigure } = outcome;
   const sources = new Map(publicTurns.filter(turn => turn.turn <= aiTurn).map(turn => [turn.turn, turn]));
   const publication = sources.get(aiTurn);
