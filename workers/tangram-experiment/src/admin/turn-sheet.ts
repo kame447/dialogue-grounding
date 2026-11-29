@@ -171,15 +171,17 @@ function humanRequestText(request: unknown): string {
 
 function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
   const { plan, planEvidence, intervention, generation } = t;
+  const issueScoped = t.version === V26_ISSUE_LEAD_RUNTIME_VERSION;
   const leader = plan?.humanLead === "close" ? "人間" : plan?.close === true ? "AI" : "";
   return '<div class="turn-block">' + (unpublished ? line("AI応答試行", t.status) : "") + line("試行", t.attemptNumber) +
     records(t.troubles).map(candidate => line("トラブル源の候補", values([candidate.id, candidate.kind, candidate.point,
       list(candidate.figures), evidenceTurns(candidate.evidence)]))).join("") +
     line("Jevの計画", planEvidence?.status) + records(plan?.troubles).map(item => line("計画した扱い",
       values([item.source, item.handling, item.ifRefused])) +
-      (t.version === V26_ISSUE_LEAD_RUNTIME_VERSION ? line("人の求め", humanRequestText(item.humanRequest)) : "")).join("") +
+      (issueScoped ? line("人の求め", humanRequestText(item.humanRequest)) : "")).join("") +
     line("計画の行き先", destinationText(plan?.destination)) + line("計画した再訪", plan?.revisitIssueId) +
-    line("人間の主導", plan?.humanLead) + line("計画の調整", list(planEvidence?.resolutions)) +
+    line(issueScoped ? "人間の主導（手番の判断・保留と移行は記録のみ）" : "人間の主導", plan?.humanLead) +
+    line("計画の調整", list(planEvidence?.resolutions)) +
     records(intervention?.replaced).map(item => line("方略介入・置き換え", values([item.source, item.from, item.to]))).join("") +
     line("方略介入・人の主導で維持", list(intervention?.humanLedKept)) +
     line("方略介入・行き先", intervention?.destinationDropped === true ? "取り消し" : "") +

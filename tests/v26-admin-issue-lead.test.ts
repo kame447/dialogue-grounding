@@ -13,11 +13,12 @@ const events = [
 const record = { events, turnTimings: [{ requestSeq: 4, lastEventId: "event-2", outcome: "returned", pendingEventIds: ["event-1", "event-2"] }] };
 const committed = { turnIndex: 2, lastEventId: "event-2", status: "committed", aiPublic: { aiSeq: 3 } };
 const plan = {
+  humanLead: "move_on",
   troubles: [{ source: "width", handling: "hold", ifRefused: "repair_now" },
     { source: "notch", handling: "carry", ifRefused: "consult" },
     { source: "angle", handling: "repair_now", ifRefused: "consult" }],
 };
-const issueLeadPlan = { troubles: [
+const issueLeadPlan = { ...plan, troubles: [
   { ...plan.troubles[0], humanRequest: { kind: "hold", turn: 1 } },
   { ...plan.troubles[1], humanRequest: { kind: "move_on", turn: 2 } },
   { ...plan.troubles[2], humanRequest: null },
@@ -31,6 +32,7 @@ test("the v2 trace shows the kind and public turn of each trouble's own human re
   assert.match(reply, /width \/ hold \/ repair_now<\/div><div><span class="muted">人の求め：<\/span>保留（手番 1）/u);
   assert.match(reply, /notch \/ carry \/ consult<\/div><div><span class="muted">人の求め：<\/span>移行（手番 2）/u);
   assert.match(reply, /angle \/ repair_now \/ consult<\/div><div><span class="muted">人の求め：<\/span>なし/u);
+  assert.match(reply, /人間の主導（手番の判断・保留と移行は記録のみ）：<\/span>move_on/u);
   assert.match(reply, /href="#utterance-2"/u);
 });
 
@@ -41,8 +43,11 @@ test("a saved v2 judgment renders the per-trouble request without a trace, while
       judgments: [{ ...committed, jevTurn: { version, attemptNumber: 4, plan: savedPlan } }],
     } },
   });
-  assert.match(fromState(V26_ISSUE_LEAD_RUNTIME_VERSION, issueLeadPlan), /人の求め：<\/span>移行（手番 2）/u);
+  const v2 = fromState(V26_ISSUE_LEAD_RUNTIME_VERSION, issueLeadPlan);
+  assert.match(v2, /人の求め：<\/span>移行（手番 2）/u);
+  assert.match(v2, /人間の主導（手番の判断・保留と移行は記録のみ）：<\/span>move_on/u);
   const legacy = fromState(V26_RUNTIME_VERSION, plan);
   assert.match(legacy, /計画した扱い：<\/span>notch \/ carry \/ consult/u);
-  assert.doesNotMatch(legacy, /人の求め/u);
+  assert.match(legacy, /人間の主導：<\/span>move_on/u);
+  assert.doesNotMatch(legacy, /人の求め|記録のみ/u);
 });

@@ -127,7 +127,7 @@ test('a profile switch pins new approvals without changing the worker or saved s
   assert.equal(savedV1.jevTraces[0].version, V26_RUNTIME_VERSION);
   assert.equal(savedV1.jevTraces[0].status, 'committed');
   original.task.stopForAdmin();
-  assert.ok(!planKeys[0].includes('human_request_0'));
+  assert.ok(!planKeys[0].some(key => key.startsWith('human_request_')));
 
   env.PARTICIPANT_DIALOGUE_PROFILE = V26_ISSUE_LEAD_PARTICIPANT_PROFILE;
   const v2 = await approve();
@@ -157,6 +157,7 @@ test('a profile switch pins new approvals without changing the worker or saved s
   const savedV2 = next.read();
   assert.ok(planKeys[1].includes('human_request_0'));
   assert.equal(savedV2.jevTraces[0].version, V26_ISSUE_LEAD_RUNTIME_VERSION);
+  assert.equal(savedV2.queueState.privateState.judgments[0].jevTurn.version, V26_ISSUE_LEAD_RUNTIME_VERSION);
   assert.equal(savedV2.jevTraces[0].status, 'committed');
   next.task.stopForAdmin();
 
@@ -204,11 +205,17 @@ test('a profile switch pins new approvals without changing the worker or saved s
     patch(invalid);
     assert.throws(() => validateV26PrivateState(invalid, binding, events), /invalid_state/u);
   }
-  const improperlyScopedV1 = structuredClone(savedV1.queueState.privateState);
-  improperlyScopedV1.judgments[0].jevTurn.plan.troubles[0].humanRequest = null;
-  assert.throws(() => validateV26PrivateState(improperlyScopedV1, {
+  const futureRequest = structuredClone(privateState);
+  futureRequest.judgments[0].jevTurn.plan.troubles[0].humanRequest.turn = turn + 1;
+  assert.deepEqual(validateV26PrivateState(futureRequest, binding), futureRequest);
+  futureRequest.judgments[0].jevTurn.plan.troubles[0].humanRequest.turn = 0;
+  assert.throws(() => validateV26PrivateState(futureRequest, binding), /invalid_state/u);
+
+  const olderPlanWithExtraField = structuredClone(savedV1.queueState.privateState);
+  olderPlanWithExtraField.judgments[0].jevTurn.plan.troubles[0].exampleExtension = true;
+  assert.deepEqual(validateV26PrivateState(olderPlanWithExtraField, {
     ...binding, profileSha256: baselineV1Hash, strategyPolicy: V26_STRATEGY_POLICY,
-  }, savedV1.queueState.events), /invalid_state/u);
+  }, savedV1.queueState.events), olderPlanWithExtraField);
 });
 
 test('v2 markers identify partial records for rejection by the legacy restore path', () => {

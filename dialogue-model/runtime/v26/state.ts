@@ -221,15 +221,14 @@ function validGuard(value: V26TurnRecord['generationGuard']) {
 function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'executed'>, strategy: Strategy,
   strategyPolicy: V26StrategyPolicy, aiTurn: number, events?: readonly V26Event[]) {
   const scoped = strategyPolicy === V26_ISSUE_LEAD_STRATEGY_POLICY;
-  const troubleKeys = scoped ? ['source', 'handling', 'ifRefused', 'humanRequest'] : ['source', 'handling', 'ifRefused'];
   return object(value.plan) && !Object.hasOwn(value, 'decisions') && Array.isArray(value.plan.troubles) &&
-    value.plan.troubles.every(trouble => {
-      if (!exact(trouble, troubleKeys)) return false;
+    (!scoped || value.plan.troubles.every(trouble => {
+      if (!exact(trouble, ['source', 'handling', 'ifRefused', 'humanRequest'])) return false;
       const request = trouble.humanRequest;
-      return !scoped || request === null || exact(request, ['kind', 'turn']) && request !== undefined &&
-        (request.kind === 'hold' || request.kind === 'move_on') && positive(request.turn) && request.turn < aiTurn &&
-        (events === undefined || events[request.turn - 1]?.speaker === 'human');
-    }) &&
+      return request === null || exact(request, ['kind', 'turn']) && request !== undefined &&
+        (request.kind === 'hold' || request.kind === 'move_on') && positive(request.turn) &&
+        (events === undefined || request.turn < aiTurn && events[request.turn - 1]?.speaker === 'human');
+    })) &&
     Array.isArray(value.plan.naming) && typeof value.plan.close === 'boolean' &&
     ['none', 'move_on', 'hold', 'close'].includes(value.plan.humanLead) &&
     (value.plan.revisitIssueId === null || typeof value.plan.revisitIssueId === 'string') &&
