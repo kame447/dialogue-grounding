@@ -32,6 +32,7 @@ export type ScriptedTurn = Readonly<{
   plan?: Readonly<{ trouble?: TroubleMove; naming?: ScriptedName; humanLead?: V26Plan["humanLead"]; failed?: true }>;
   generated?: Readonly<{ text: string | Readonly<Record<Strategy, string>>; proposedName: { figure: string; name: string } | null }>;
   aiClaims?: readonly ScriptedClaim[];
+  aiAnswersQuestion?: string;
   check?: (turn: ReplayedTurn) => void;
 }>;
 export type Scenario = Readonly<{ id: string; turns: readonly ScriptedTurn[] }>;
@@ -83,6 +84,7 @@ function checkIntervention(turn: ReplayedTurn, move: TroubleMove) {
 
 const difficulty = "今の説明だけだと形が思い浮かびません。";
 const rephrase = "細長い帯の先から三角が斜めに出ています。";
+const ordinaryQuestion = "輪郭がおおまかにどんな形か教えてください。";
 const partnerLens = "紙テープを留めた旗みたいな輪郭です。";
 const polarQuestion = "帯の短い辺に三角が接していますか？";
 const yes = "はい、そうです。";
@@ -102,8 +104,22 @@ function humanProposal(figureId: string, name: string, description: string): Scr
 
 export const scenarios: readonly Scenario[] = [
   { id: "ordinary-question-and-answer", turns: [{
-    human: ["輪郭がおおまかにどんな形か教えてください。"], claims: [claim("輪郭がおおまかにどんな形か教えてください。", "contour", [a], "ask")],
-    generated: generation(rephrase), aiClaims: [claim(rephrase, "contour", [a], "assert")], check: noTrouble,
+    human: [ordinaryQuestion], claims: [claim(ordinaryQuestion, "contour", [a], "ask")],
+    generated: generation(rephrase), aiClaims: [claim(rephrase, "contour", [a], "assert")], aiAnswersQuestion: ordinaryQuestion,
+    check(turn) {
+      noTrouble(turn);
+      const { memory } = published(turn);
+      assert.equal(memory.qa.find(pair => pair.questionQuote === ordinaryQuestion)?.status, "open");
+    },
+  }, {
+    human: ["輪郭が分かりました。"], claims: [claim("輪郭が分かりました。", "contour", [a], "acknowledge")],
+    generated: generation("では、続けましょう。"), check(turn) {
+      noTrouble(turn);
+      const { memory, publication } = published(turn);
+      const pair = memory.qa.find(entry => entry.questionQuote === ordinaryQuestion);
+      assert.equal(pair?.status, "answered");
+      assert.deepEqual(pair.answer, { turn: publication.turn - 2, quote: rephrase, polarity: "content" });
+    },
   }] },
   { id: "difficulty-repaired-by-rephrasing", turns: [{
     human: [difficulty], claims: [claim(difficulty, "construal", [a], "assert")], humanSignals: ["difficulty"],

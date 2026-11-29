@@ -28,6 +28,7 @@ import { agreedNamesFromLedger, memoryCapacityRejectedClaims, settleJevTurnTrace
 
 import { V26_PARTICIPANT_PROFILE } from "../v26/contract.ts";
 import { v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
+import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
 
 export const VERSION = 2;
@@ -308,6 +309,8 @@ export async function createNamingTaskV2({
     currentRequestSeq = input.requestSeq;
     try {
       if (usage || legacyMeter) await persist(); // Ensure the accepted input and clientId are durable before any RPC.
+      // v26 consumes the separate Q result with the next turn, while the queue retains it on a failed attempt.
+      if (v26) input = { ...input, privateState: consumeV26DeferredQaAnswer(input.privateState, input.events) };
       const result = await (usage ? usage.runTurn(input.lastEventId, input.signal, () => dialogue.runAiTurn(input)) : jev ? withParticipantJevTurn(jev.ledger, input.requestSeq, () => dialogue.runAiTurn(input)) : dialogue.runAiTurn(input));
       if (jev?.ledger.halted) throw new NamingTaskError("ai_unavailable");
       if (jev?.namingRestoreVersion) {
@@ -430,6 +433,8 @@ export async function createNamingTaskV2({
       timing.status = job.error;
     } else {
       privateState.aiPublic.pending = pending;
+      // Persist the v26-only Q decision with the completed job without changing the legacy pending payload.
+      if (v26 && research.qaAnswer) privateState.pendingQaAnswer = research.qaAnswer;
       delete privateState.deferredAiExtraction;
       timing.status = "complete";
     }

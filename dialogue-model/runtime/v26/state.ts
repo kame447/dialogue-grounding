@@ -9,13 +9,14 @@ import { extractionDigest, validDeferredAiPublicJob } from '../v2/deferred-ai-ex
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
 import { V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
-import type { PublicTurn, Strategy, V26Memory, V26TurnRecord } from './contract.ts';
-import { createV26Memory, validateV26Memory } from './memory.ts';
+import type { PublicTurn, QuestionAnswer, Strategy, V26Memory, V26TurnRecord } from './contract.ts';
+import { applyQuestionAnswers, createV26Memory, validateV26Memory } from './memory.ts';
 import { hasV26RecordOptions, v26RecordOptions } from './profile.ts';
 
 export type V26Event = { id: string; seq: number; speaker: 'human' | 'ai'; text: string; nonReferential?: boolean };
 export type V26PublicTurn = PublicTurn & { nonReferential?: true };
 export type V26Graph = ReturnType<typeof createReferenceGraph>;
+export type V26DeferredQaAnswer = Readonly<{ aiSeq: number; questionId: string }>;
 export type V26CommittedTurn = {
   turnIndex: number;
   lastEventId: string;
@@ -34,6 +35,7 @@ export type V26PrivateState = {
   observationMemo: ObservationMemo | null;
   aiPublic: AiPublicState;
   deferredAiExtraction?: DeferredAiExtractionJob;
+  pendingQaAnswer?: V26DeferredQaAnswer;
   memory: V26Memory;
 };
 type StateBinding = {
@@ -114,10 +116,40 @@ function checkMemoryEvidence(memory: V26Memory, events: readonly V26Event[], max
   }
 }
 
+function deferredQaQuestion(state: V26PrivateState, events?: readonly V26Event[]): { question: QuestionAnswer; aiSeq: number } {
+  const answer = state.pendingQaAnswer;
+  const pending = state.aiPublic.pending;
+  if (!answer || !exact(answer, ['aiSeq', 'questionId']) || !positive(answer.aiSeq) ||
+      typeof answer.questionId !== 'string' || !pending || pending.aiSeq !== answer.aiSeq ||
+      !['ready', 'partial', 'empty'].includes(pending.status) || Object.hasOwn(state, 'deferredAiExtraction')) return invalid();
+  const question = state.memory.qa.find(pair => pair.id === answer.questionId);
+  if (!question || question.askedBy !== 'human' || question.status !== 'open' || question.questionTurn >= answer.aiSeq ||
+      question.answer && question.answer.turn >= answer.aiSeq) return invalid();
+  if (events) {
+    const source = events[question.questionTurn - 1], publication = events[answer.aiSeq - 1];
+    if (source?.speaker !== 'human' || !source.text.includes(question.questionQuote) || publication?.speaker !== 'ai' ||
+        publication.nonReferential || extractionDigest(publication.text) !== pending.textSha256) return invalid();
+  }
+  return { question, aiSeq: answer.aiSeq };
+}
+
+export function consumeV26DeferredQaAnswer(state: V26PrivateState, inputEvents: readonly unknown[]): V26PrivateState {
+  if (!Object.hasOwn(state, 'pendingQaAnswer')) return state;
+  const events = v26Events(inputEvents);
+  const { question, aiSeq } = deferredQaQuestion(state, events);
+  const latest = events.at(-1);
+  if (latest?.speaker !== 'human' || latest.seq <= aiSeq) return state;
+  const { pendingQaAnswer: _, ...next } = state;
+  const { seq: turn, text: quote } = events[aiSeq - 1];
+  const answered: QuestionAnswer = { ...question, status: 'answered', answer: { turn, quote, polarity: 'content' } };
+  return { ...next, memory: applyQuestionAnswers(state.memory, [answered]) };
+}
+
 export function validateV26PrivateState(value: unknown, binding: StateBinding, eventsInput?: readonly unknown[]): V26PrivateState {
   try {
     const events = eventsInput === undefined ? undefined : v26Events(eventsInput);
-    if (!exact(value, [...stateKeys, ...(object(value) && Object.hasOwn(value, 'deferredAiExtraction') ? ['deferredAiExtraction'] : [])])) invalid();
+    if (!object(value) || !exact(value, [...stateKeys,
+      ...['deferredAiExtraction', 'pendingQaAnswer'].filter(field => Object.hasOwn(value, field))])) invalid();
     const state = value as V26PrivateState;
     const { slots, strategy, profileSha256, own } = binding;
     if (state.schemaVersion !== V26_STATE_VERSION || state.strategyPolicy !== V26_STRATEGY_POLICY || state.strategy !== strategy) invalid();
@@ -170,6 +202,7 @@ export function validateV26PrivateState(value: unknown, binding: StateBinding, e
           job.memoSha256 !== extractionDigest(JSON.stringify(state.observationMemo)) ||
           events && job.publicTurnsSha256 !== extractionDigest(JSON.stringify(v26DeferredPublicTurns(events, latest.turnIndex)))) invalid();
     }
+    if (Object.hasOwn(state, 'pendingQaAnswer')) deferredQaQuestion(state, events);
     return structuredClone(state);
   } catch {
     return invalid();
