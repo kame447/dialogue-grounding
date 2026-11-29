@@ -18,7 +18,7 @@ import { agreedNamesFromLedger, JevTurnError, normalizeGenerationErrorCode } fro
 import { V26_RUNTIME_VERSION } from './contract.ts';
 import type {
   ChatClientLike, ExecutedHandling, GenerationInput, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
-  Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26TurnRecord,
+  Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26StrategyPolicy, V26TurnRecord,
 } from './contract.ts';
 import { createV26DeferredExtraction, v26AiPublicResearch } from './deferred.ts';
 import { requestGeneration } from './generation.ts';
@@ -49,6 +49,8 @@ export type V26TurnOptions = {
   researchLimits?: NonNullable<LocalGroundingOptions['researchLimits']>;
   finalInstructions: string;
   onJevTurnTrace?: ((trace: V26TurnRecord) => unknown) | null;
+  /** v2.0: the reception's v26-family spec (from its pinned profile). Absent = V26_STRATEGY_POLICY (v1, turn-wide human lead). */
+  strategyPolicy?: V26StrategyPolicy;
 };
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
