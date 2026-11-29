@@ -68,7 +68,16 @@ for (const scenario of scenarios) {
       assert.ok(Number.isFinite(timing.elapsedMs) && timing.elapsedMs >= 0);
       assert.equal(timing.requestsByPhase.plan.count, 1);
       const outcome = turns[timing.turn - 1][timing.strategy];
-      for (const request of outcome.requests) assert.doesNotMatch(request.body, /repair-first|bypass-enabled/u, "a strategy label never reaches a model");
+      for (const request of outcome.requests) {
+        assert.doesNotMatch(request.body, /repair-first|bypass-enabled/u, "a strategy label never reaches a model");
+        if (request.phase !== "generation") continue;
+        const { messages } = JSON.parse(request.body) as { messages: { role: string; content: string }[] };
+        for (const message of messages) {
+          if (message.role !== "system") continue;
+          assert.doesNotMatch(message.content, /置き換え[=:：]|\b(?:ifRefused|replaced|destinationDropped)\b/u,
+            "an intervention marker never reaches Terra, including inside a handling instruction");
+        }
+      }
       if (outcome.status === "published") assert.ok(timing.requestsByPhase.generation.count >= 1);
     }
   });

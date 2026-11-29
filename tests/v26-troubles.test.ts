@@ -126,3 +126,14 @@ test("a short no can answer and reject an identity check without losing its scop
   assert.deepEqual(result.candidates.map(c => [c.kind, c.figures]), [["explicit_mismatch", ["f2"]]]);
   assert.equal(result.eliminationIdentified, null);
 });
+
+test("elimination suppresses an extra identity check when the reply remains incomplete", () => {
+  const question = { turn: 1, speaker: "ai", text: "指しているのは同じ図形ですか？" } as const;
+  const answer = { turn: 2, speaker: "human", text: "細部だけでは確かめきれません。" } as const;
+  const claims = [
+    claim(question, { act: "ask", aspect: "referent", targets: ["f1", "f3"] }),
+    claim(answer, { answersTurn: 1, answersChecked: "unknown" }),
+  ];
+  assert.deepEqual(evaluate([question, answer], claims, { agreedNames: { f1: "標識", f2: "定規" } }),
+    { candidates: [], eliminationIdentified: "f3" });
+});

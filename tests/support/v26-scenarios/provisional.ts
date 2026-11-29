@@ -167,7 +167,7 @@ export function scriptedPlan(transport: ReplayTransport): PlanTransport {
           const evidence = candidate.proposedBy === "human" ? candidate.proposalTurn : state.publicTurns.at(-1)?.turn;
           return `agree_${name.mode}_${index}_${evidence}`;
         }
-        if (key === "close") return "continue";
+        if (key === "close") return plan?.close ? "close" : "continue";
         if (key === "human_lead") return plan?.humanLead ?? "none";
         return "none";
       }

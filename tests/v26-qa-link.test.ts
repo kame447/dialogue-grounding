@@ -112,3 +112,15 @@ test("retained public quotes and questions never include future or mismatched-sp
   assert.equal(qa.length, 1);
   assert.equal(qa[0].questionQuote, aiQuestion.text);
 });
+
+test("a scoped answer closes only its own question in a two-question utterance", () => {
+  const secondQuote = "中心に角はありますか？";
+  const ai = { ...aiQuestion, text: `${aiQuestion.text}${secondQuote}` };
+  const human = { turn: 2, speaker: "human", text: "切れ込みはあります。" } as const;
+  const result = link([ai, human], [aiClaim, claim(ai, { quote: secondQuote, targets: ["f2"] }),
+    claim(human, { act: "agree", targets: ["f1"], answersTurn: 1, answersChecked: "yes" })]);
+  assert.deepEqual(result.map(pair => [pair.figures, pair.status, pair.answer]), [
+    [["f1"], "answered", { turn: 2, quote: human.text, polarity: "yes" }],
+    [["f2"], "open", null],
+  ]);
+});

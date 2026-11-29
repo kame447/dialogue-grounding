@@ -29,7 +29,7 @@ export type ScriptedTurn = Readonly<{
   humanSignals?: readonly HumanSignalKind[];
   uptake?: (humanTurn: number) => Omit<UptakeResult, "latencyMs"> | string;
   reobservation?: "fail";
-  plan?: Readonly<{ trouble?: TroubleMove; naming?: ScriptedName; humanLead?: V26Plan["humanLead"]; failed?: true }>;
+  plan?: Readonly<{ trouble?: TroubleMove; naming?: ScriptedName; humanLead?: V26Plan["humanLead"]; close?: boolean; failed?: true }>;
   generated?: Readonly<{ text: string | Readonly<Record<Strategy, string>>; proposedName: { figure: string; name: string } | null }>;
   aiClaims?: readonly ScriptedClaim[];
   aiAnswersQuestion?: string;
@@ -154,6 +154,15 @@ function offersPendingHumanProposal(turn: ReplayedTurn, proposalTurn: number) {
   return index >= 0 && plan.questions.naming_0.choices.includes(`agree_full_${index}_${proposalTurn}`);
 }
 
+function assertClosingInstruction(turn: ReplayedTurn, expected: RegExp) {
+  const request = published(turn).requests.find(call => call.phase === "generation");
+  assert.ok(request);
+  const { messages } = JSON.parse(request.body) as { messages: { role: string; content: string }[] };
+  const instruction = messages.find(message => message.role === "system" && message.content.startsWith("【終了の指示】"));
+  assert.ok(instruction);
+  assert.match(instruction.content, expected);
+}
+
 export const scenarios: readonly Scenario[] = [
   { id: "ordinary-question-and-answer", turns: [{
     human: [ordinaryQuestion], claims: [claim(ordinaryQuestion, "contour", [a], "ask")],
@@ -197,6 +206,39 @@ export const scenarios: readonly Scenario[] = [
       assert.ok(memory.partner.some(entry => entry.quote === partnerLens));
       assert.match(publication.text, /こちらにもあります/u);
     },
+  }] },
+  { id: "existing-issue-none-resolves-with-linked-answer", integratedOnly: true, turns: [{
+    human: [targetedDifficulty], claims: [targetedDifficultyClaim], humanSignals: ["difficulty"],
+    plan: { trouble: { ...carry, handling: "repair_now" } },
+    generated: generation(polarQuestion), aiClaims: [claim(polarQuestion, "part", [a], "ask")],
+    check(turn) {
+      const { record, memory } = published(turn);
+      const opened = record.troubles.find(candidate => candidate.kind === "understanding_difficulty");
+      assert.ok(opened);
+      assert.equal(memory.common.issues.find(issue => issue.id === opened.id)?.state, "open");
+    },
+  }, {
+    human: [yes], claims: [claim(yes, "part", [], "agree", { answersPreviousAi: true, answersChecked: "yes" })],
+    generated: generation("帯の端と三角のつながりは同じですね。"),
+    check(turn) {
+      const { record, memory, publication } = published(turn);
+      const old = record.troubles.find(candidate => candidate.issueId !== null && candidate.kind === "understanding_difficulty");
+      assert.ok(old?.issueId);
+      assert.ok(old.evidence.some(quote => quote.speaker === "human" && quote.turn === publication.turn - 1 && quote.quote === yes));
+      assert.equal(record.plan?.troubles.find(move => move.source === old.id)?.handling, "none");
+      assert.deepEqual(record.executed, []);
+      assert.equal(memory.common.issues.find(issue => issue.id === old.issueId)?.state, "resolved");
+    },
+  }] },
+  { id: "human-led-close-reaches-generation", integratedOnly: true, turns: [{
+    human: ["ここで終わりにしてください。"], claims: [claim("ここで終わりにしてください。", "progress", [], "assert")],
+    plan: { humanLead: "close" }, generated: generation("分かりました。ここまでにしましょう。"),
+    check(turn) { assertClosingInstruction(turn, /相手の希望を短く受け止めて/u); },
+  }] },
+  { id: "ai-led-close-reaches-generation", integratedOnly: true, turns: [{
+    human: [partnerLens], claims: [claim(partnerLens, "construal", [a], "construe")],
+    plan: { close: true }, generated: generation("ここまでで終えてよいですか？"),
+    check(turn) { assertClosingInstruction(turn, /終えてよいか、相手に尋ねて/u); },
   }] },
   { id: "short-polar-answer-reaches-plan", turns: [{
     human: ["細い帯がつながっている形です。"], claims: [claim("細い帯がつながっている形です。", "part", [a], "assert")],
