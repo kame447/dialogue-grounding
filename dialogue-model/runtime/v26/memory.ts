@@ -308,8 +308,11 @@ export const validateV26Memory: ValidateV26Memory = (value, slots) => {
       figures(pair.figures) && nullableString(pair.issueId) && oneOf(pair.status, "open", "answered", "superseded"));
     if (pair.answer !== null) {
       const answer = fields(pair.answer, "turn", "quote", "polarity");
-      requireMemory(pair.status !== "open" && turnNumber(answer.turn) && answer.turn > pair.questionTurn && nonempty(answer.quote) &&
-        oneOf(answer.polarity, "yes", "no", "partial", "unknown", "content"));
+      // qa-link keeps an incomplete answer (partial / unknown) with its quote while the question stays open (audit F1: rejecting
+      // that shape made every turn end in invalid_state and the recovery retry forever).
+      requireMemory(turnNumber(answer.turn) && answer.turn > pair.questionTurn && nonempty(answer.quote) &&
+        oneOf(answer.polarity, "yes", "no", "partial", "unknown", "content") &&
+        (pair.status !== "open" || answer.polarity === "partial" || answer.polarity === "unknown"));
     } else requireMemory(pair.status !== "answered");
     return pair.id;
   });

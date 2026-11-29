@@ -197,3 +197,17 @@ test("invalid private memory is rejected instead of normalized", () => {
     assert.throws(() => validateV26Memory(invalid, slots), /invalid_v26_memory/);
   }
 });
+
+test("an open question may keep an incomplete answer (partial / unknown), but a complete answer closes it (audit F1)", () => {
+  const base = initial();
+  const question = (polarity: QuestionAnswer["answer"] extends infer A ? A extends { polarity: infer P } ? P : never : never,
+    status: QuestionAnswer["status"]): QuestionAnswer => ({ id: "q:2:1", askedBy: "ai", questionTurn: 2, questionQuote: "縁に切れ込みはありますか？",
+    figures: [slots[0]], issueId: null, answer: { turn: 3, quote: "よく分かりません。", polarity }, status });
+  for (const polarity of ["unknown", "partial"] as const) {
+    const memory = { ...base, qa: [question(polarity, "open")] };
+    assert.deepEqual(validateV26Memory(JSON.parse(JSON.stringify(memory)), slots), memory);
+  }
+  for (const polarity of ["yes", "no", "content"] as const) {
+    assert.throws(() => validateV26Memory(JSON.parse(JSON.stringify({ ...base, qa: [question(polarity, "open")] })), slots));
+  }
+});
