@@ -37,6 +37,32 @@ test("a rejected classification can recover an adjacent answer without copying i
   assert.equal(link([aiQuestion, human], [aiClaim, { ...answer, quote: "ありません" }])[0].answer, null);
 });
 
+test("a verified acknowledgement and its original classification recover exactly one answer", () => {
+  const ai = { ...aiQuestion, turn: 2 };
+  const human = { turn: 3, speaker: "human", text: "はい。" } as const;
+  const question = claim(ai, { issueId: "edge" });
+  const acknowledged = claim(human, { act: "acknowledge", targets: [], answersChecked: "yes", verified: true });
+  const original = claim(human, { act: "agree", targets: [], answersTurn: 2, answersChecked: "yes", verified: false });
+  for (const projections of [[acknowledged, original], [original, acknowledged]]) {
+    const qa = link([ai, human], [question, ...projections]);
+    assert.deepEqual(qa, [{ id: "q:2:1", askedBy: "ai", questionTurn: 2, questionQuote: ai.text,
+      figures: ["f1"], issueId: "edge", answer: { turn: 3, quote: "はい。", polarity: "yes" }, status: "answered" }]);
+    assert.deepEqual(link([ai, human], [question, ...projections], qa), qa);
+  }
+});
+
+test("a legacy downgrade cannot attach to the remaining open question of a multi-question turn", () => {
+  const secondQuote = "中央に角がありますか？";
+  const ai = { ...aiQuestion, text: `${aiQuestion.text} ${secondQuote}` };
+  const human = { turn: 2, speaker: "human", text: "はい。" } as const;
+  const questions = [aiClaim, claim(ai, { quote: secondQuote })];
+  const [first, second] = link([ai], questions);
+  const previous: QuestionAnswer[] = [{ ...first, status: "answered",
+    answer: { turn: 2, quote: human.text, polarity: "yes" } }, second];
+  const original = claim(human, { act: "agree", targets: [], answersTurn: 1, answersChecked: "yes", verified: false });
+  assert.deepEqual(link([ai, human], [...questions, original], previous), previous);
+});
+
 test("a typed content answer addresses an ordinary human question; an unlinked reply leaves it open", () => {
   const human = { turn: 1, speaker: "human", text: "全体はどう見えますか？" } as const;
   const ai = { turn: 2, speaker: "ai", text: "折りたたんだ定規に見えます。" } as const;

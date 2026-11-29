@@ -35,7 +35,7 @@ function chooseQuestion(claim: PartnerClaimInput, open: readonly QuestionAnswer[
   const nearbyOnly = claim.verified === false || claim.answersTurn === null;
   if (claim.verified === false && claim.answersChecked !== "yes") return undefined;
   if (claim.verified === false && adjacent.length !== 1) return undefined;
-  const possible = (nearbyOnly ? adjacent : open)
+  const possible = (nearbyOnly ? open.filter(q => adjacent.includes(q)) : open)
     .filter(q => claim.answersTurn === null || q.questionTurn === claim.answersTurn);
   const compatible = possible.filter(q => !q.figures.length || !claim.targets.length || q.figures.some(f => claim.targets.includes(f)));
   const sameIssue = claim.verified !== false && claim.issueId ? compatible.filter(q => q.issueId === claim.issueId) : [];
@@ -55,7 +55,7 @@ function classifiedPolarity(claim: PartnerClaimInput): AnswerPolarity | null {
 function recordAnswers(questions: Map<string, QuestionAnswer>, turn: PublicTurn, previous: PublicTurn | undefined, claims: readonly PartnerClaimInput[]) {
   const earlier = [...questions.values()].filter(q => q.askedBy !== turn.speaker && q.questionTurn < turn.turn);
   const open = earlier.filter(q => q.status === "open" && (!q.answer || q.answer.turn < turn.turn));
-  const adjacent = open.filter(q => q.questionTurn === previous?.turn);
+  const adjacent = earlier.filter(q => q.questionTurn === previous?.turn);
   const answers = new Map<string, Answer[]>();
   for (const claim of claims) {
     const question = chooseQuestion(claim, open, adjacent);
