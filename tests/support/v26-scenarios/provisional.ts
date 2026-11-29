@@ -134,13 +134,16 @@ const scores = (choices: readonly string[], selected: string) => Object.fromEntr
 export function localChoice(payload: JevLocalTestPayload, key: string, claims: readonly ScriptedClaim[]) {
   const match = /^segment_(\d+)_(act|antecedent|answer)$/u.exec(key);
   assert.ok(match, `unexpected local question ${key}`);
-  const state = JSON.parse(payload.state) as { segments: LocalSegmentProposal[]; priorClaims: { sourceTurn: number }[] };
+  const state = JSON.parse(payload.state) as { segments: LocalSegmentProposal[]; priorClaims: { sourceTurn: number; proposition: string }[] };
   const segment = state.segments[Number(match[1])];
   const reply = claims.find(claim => claim.extraction.quote === segment.quote)?.classification;
   assert.ok(reply, `no scripted classification for ${segment.quote}`);
   if (match[2] === "act") return reply.act;
   if (match[2] === "answer") return reply.answersChecked === "yes" ? "answers_checked_point" : reply.answersChecked === "no" ? "not_an_answer" : "unknown";
-  const prior = state.priorClaims.findIndex(claim => claim.sourceTurn === segment.respondsToTurn);
+  const matches = state.priorClaims.flatMap((claim, index) => claim.sourceTurn === segment.respondsToTurn &&
+    (reply.antecedentProposition === undefined || claim.proposition === reply.antecedentProposition) ? [index] : []);
+  if (reply.antecedentProposition !== undefined) assert.equal(matches.length, 1, `one antecedent matches ${reply.antecedentProposition}`);
+  const [prior = -1] = matches;
   return prior >= 0 ? `claim_${prior}` : "none";
 }
 

@@ -19,7 +19,7 @@ export const observationMemo: ObservationMemo = {
 
 export type ScriptedClaim = Readonly<{
   extraction: Omit<LocalSegmentProposal, "segmentId" | "respondsToTurn" | "linkedIssueId">;
-  classification: Readonly<{ act: LocalAct; answersPreviousAi?: true; answersChecked?: "yes" | "no" | "unknown" }>;
+  classification: Readonly<{ act: LocalAct; answersPreviousAi?: true; antecedentProposition?: string; answersChecked?: "yes" | "no" | "unknown" }>;
 }>;
 type TroubleMove = Readonly<{ kind: TroubleKind; figures: readonly string[]; handling: Handling; ifRefused: RefusalReplacement; destinationFigure?: string }>;
 export type ScriptedIssueLead = Readonly<Omit<TroubleMove, "destinationFigure"> & { quote: string; humanRequest: HumanRequest | null }>;

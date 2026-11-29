@@ -29,7 +29,7 @@ import {
 import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
-import { extractHumanBatch, runPrestageJev } from './prestage.ts';
+import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
 import { createV26PrivateState, v26DeferredPublicTurns, v26Events, v26Ledger, v26PublicTurns, validateV26PrivateState } from './state.ts';
 import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './state.ts';
@@ -241,13 +241,25 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         return claim ? [claim] : [];
       });
       const asks = appliedClaims.filter(claim => claim.act === 'ask');
+      const issuesForQuestion = (claim: typeof asks[number]) => activeIssues.filter(issue =>
+        compatibleFigures(claim.targets, issue.figures) && issue.tried.some(trial =>
+          trial.turn === claim.sourceTurn && (trial.what === 'repair_now' || trial.what === 'revisit')));
+      const issuesByQuestion = new Map(issueScoped ? asks.map(claim => [claim, issuesForQuestion(claim)] as const) : []);
+      const questionsPerIssue = new Map<string, number>();
+      for (const issues of issuesByQuestion.values()) {
+        for (const issue of issues) questionsPerIssue.set(issue.id, (questionsPerIssue.get(issue.id) ?? 0) + 1);
+      }
       const priorAi = appliedClaims.map(claim => {
         const previousSource = claim.respondsTo && (state.graph.records as LocalClaimView[]).find(r => r.id === claim.respondsTo);
-        const relevant = claim.act === 'ask' && asks.length === 1 ? activeIssues.filter(issue =>
-          compatibleFigures(claim.targets, issue.figures) && issue.tried.some(trial =>
-            trial.turn === claim.sourceTurn && (trial.what === 'repair_now' || trial.what === 'revisit'))) : [];
+        const relevant = issueScoped ? issuesByQuestion.get(claim) ?? []
+          : claim.act === 'ask' && asks.length === 1 ? issuesForQuestion(claim) : [];
+        const issue = relevant.length === 1 ? relevant[0] : undefined;
+        // A single question links exactly as in v1. With several questions, a link needs a scoped question and a one-to-one match
+        // (an unscoped question among several cannot establish one, even if only one issue is active).
+        const linked = issue && (!issueScoped || asks.length === 1 ||
+          (claim.targets.length > 0 && questionsPerIssue.get(issue.id) === 1));
         return { turn: claim.sourceTurn, speaker: 'ai' as const, quote: claim.quote, act: claim.act, aspect: claim.aspect,
-          targets: claim.targets, name: null, issueId: relevant.length === 1 ? relevant[0].id : null,
+          targets: claim.targets, name: null, issueId: linked ? issue.id : null,
           answersTurn: previousSource ? previousSource.sourceTurn ?? null : null };
       });
       let memory = applyQuestionAnswers(state.memory, linkQuestionsAndAnswers({
@@ -345,8 +357,8 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       }
 
       const { candidates, eliminationIdentified } = buildTroubleCandidates({
-        memory, claims: [...priorAi, ...verifiedHuman], qa, publicTurns: turns, signals: prestage.signals, agreedNames, slots,
-        latestTurn: turnIndex,
+        memory, claims: [...priorAi, ...(issueScoped ? withVerifiedAnswerQuotes(verifiedHuman, graphClaims) : verifiedHuman)],
+        qa, publicTurns: turns, signals: prestage.signals, agreedNames, slots, latestTurn: turnIndex, strategyPolicy,
       });
       trace.troubles = candidates;
       const inTurn = new Set(candidates.map(candidate => candidate.issueId));

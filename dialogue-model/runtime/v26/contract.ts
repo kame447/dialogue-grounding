@@ -314,6 +314,8 @@ export type ChatClientLike = Readonly<{
 export type PartnerClaimInput = Readonly<{
   turn: Turn; speaker: "human" | "ai"; quote: string; act: string; aspect: string;
   targets: readonly FigureId[]; name: string | null; answersTurn: Turn | null;
+  /** v2.0: verified antecedent's public quote, used only in the local trouble-candidate input. */
+  answersQuote?: string | null;
   /** v1.3: false when the existing local verification rejected the claim (it is then given only so qa-link can rebuild a public
    * answer from the public quote and the classification; P must not record it as a partner claim). Absent = verified. */
   verified?: boolean;
@@ -357,6 +359,8 @@ export type LinkQuestionsAndAnswers = (input: Readonly<{
 }>) => readonly QuestionAnswer[];
 export type BuildTroubleCandidates = (input: Readonly<{
   memory: V26Memory; claims: readonly PartnerClaimInput[]; qa: readonly QuestionAnswer[];
+  /** Absent or v1 preserves the turn-only fallback for related issue evidence. */
+  strategyPolicy?: V26StrategyPolicy;
   /** v1.4: public turns through latestTurn (to avoid re-raising old unanswered points every turn). */
   publicTurns: readonly PublicTurn[];
   /** v1.10: Jev's per-utterance signals (difficulty -> understanding_difficulty, mismatch -> explicit_mismatch,

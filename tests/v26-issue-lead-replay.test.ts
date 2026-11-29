@@ -201,7 +201,7 @@ test("v26 v1 saved record restores and the legacy plan and generation request by
     assert.equal(state.strategyPolicy, V26_STRATEGY_POLICY);
     assert.equal(attempt.version, V26_RUNTIME_VERSION);
     const archive = JSON.parse(JSON.stringify({
-      strategy, options: { ...v26RecordOptions, participantDialogueProfile: V26_PARTICIPANT_PROFILE,
+      strategy, options: { ...v26RecordOptions(V26_PARTICIPANT_PROFILE), participantDialogueProfile: V26_PARTICIPANT_PROFILE,
         profileSha256: replayProfileSha256, jevResearch: true, referenceMemory: true },
       queueState: { privateState: state, events, requestSeq: attempt.attemptNumber },
       jevTraces: [{ ...attempt, status: "committed" }], attempts: [attempt],
@@ -214,8 +214,10 @@ test("v26 v1 saved record restores and the legacy plan and generation request by
 });
 
 test("v26 saved states are rejected by the other policy in either direction", async () => {
-  const { saved: v1 } = await replayWithRestores(legacy, V26_STRATEGY_POLICY);
-  const { saved: v2 } = await replayWithRestores(legacy, V26_ISSUE_LEAD_STRATEGY_POLICY, assertCommonModelRequests);
+  // One scene for both policies (its expectations are asserted elsewhere), so only the policy differs between the saved states.
+  const crossPolicy = issueLeadCases[0].scenario;
+  const { saved: v1 } = await replayWithRestores(crossPolicy, V26_STRATEGY_POLICY);
+  const { saved: v2 } = await replayWithRestores(crossPolicy, V26_ISSUE_LEAD_STRATEGY_POLICY, assertCommonModelRequests);
   const rejected = (runtime: V26Runtime, saved: SavedTurn) => {
     try { runtime.snapshotGraph(saved.state, saved.events); } catch (error) {
       assert.ok(error instanceof Error && "code" in error && error.code === "invalid_state");
@@ -225,8 +227,8 @@ test("v26 saved states are rejected by the other policy in either direction", as
   };
   for (const strategy of STRATEGIES) {
     assert.deepEqual({
-      v2RejectsV1: rejected(runtimeFor(legacy, strategy, V26_ISSUE_LEAD_STRATEGY_POLICY), v1.get(strategy)!),
-      v1RejectsV2: rejected(runtimeFor(legacy, strategy, V26_STRATEGY_POLICY), v2.get(strategy)!),
+      v2RejectsV1: rejected(runtimeFor(crossPolicy, strategy, V26_ISSUE_LEAD_STRATEGY_POLICY), v1.get(strategy)!),
+      v1RejectsV2: rejected(runtimeFor(crossPolicy, strategy, V26_STRATEGY_POLICY), v2.get(strategy)!),
     }, { v2RejectsV1: true, v1RejectsV2: true });
   }
 });
