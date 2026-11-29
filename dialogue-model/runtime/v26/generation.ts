@@ -85,9 +85,9 @@ function handlingInstruction(handling: ExecutedHandling, input: GenerationInput)
     return "残っている食い違いに短く触れつつ、メモの「今回の合意」にある呼び名で進めることを伝えてください。";
   }
   if (input.memo.figures.some(figure => figure.canPropose && handling.figures.includes(figure.figureId))) {
-    return "残る食い違いに短く触れつつ、提案できる図形の呼び名を持ちかけてください。相手が受け入れる前に決まったとは言わないでください。";
+    return "残っている食い違いに短く触れつつ、提案できる図形の呼び名を持ちかけてください。相手が受け入れる前に決まったとは言わないでください。";
   }
-  return "残る食い違いを短く伝え、互いに分かる呼び方で進められるか相談してください。";
+  return "残っている食い違いを短く伝え、互いに分かる呼び方で進められるか相談してください。";
 }
 
 function closeInstruction(close: NonNullable<GenerationInput["close"]>): string {

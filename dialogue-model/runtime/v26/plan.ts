@@ -1,5 +1,4 @@
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
-import { ISSUE_HANDLING_MOVE_ON_INSTRUCTIONS } from "../decision/human-led-move-on.ts";
 import { JevLocalTestError } from "../local-grounding/jev-local-test.ts";
 import type { ChoiceQuestion, JevChoiceInput, JevChoiceTransport } from "../local-grounding/jev-local-test.ts";
 import type {
@@ -14,6 +13,8 @@ type ScoreTable = NonNullable<PlanEvidence["scores"]>;
 type Answers = { choices: Readonly<Record<string, string>>; scores: ScoreTable; model: string | null };
 type Result = { plan: V26Plan | null; evidence: PlanEvidence };
 
+// v26 wording of the human-lead context (the older constant ISSUE_HANDLING_MOVE_ON_INSTRUCTIONS stays unchanged for the old versions).
+const HUMAN_LEAD_CONTEXT = "今回の人の公開発話と直前までの公開文脈から、話題の移行・保留・終了を誰が主導したか判定してください。図形の同定や名称の合意は問いません。";
 const partnerChoice: Destination = Object.freeze({ kind: "partner_choice", figureId: null, issueId: null, issuePoint: null });
 
 const handlingCriteria: Record<Handling, string> = {
@@ -149,7 +150,7 @@ function buildQuestions(input: PlanInput) {
     return moves;
   });
   questions.human_lead = question(
-    ISSUE_HANDLING_MOVE_ON_INSTRUCTIONS + " 直近の人の公開発話で、相手自身が明示的に求めた進め方を一つ選んでください。",
+    HUMAN_LEAD_CONTEXT + "直近の人の公開発話で、相手自身が明示的に求めた進め方を一つ選んでください。",
     humanLeadCriteria,
   );
   questions.close = question("公開のやり取りから、今、自分から対話の終了を相談するのが適切か判断してください。", {
