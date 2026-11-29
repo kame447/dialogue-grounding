@@ -68,13 +68,16 @@ export function createV26PlanTransport(options: JevChoiceTransportOptions): Plan
       const questions = Object.fromEntries(Object.entries(input.questions).map(([key, { prompt, choices }]) => [key, {
         type: 'choice' as const, instructions: prompt, criteria: Object.fromEntries(choices.map(choice => [choice, choice])),
       }]));
-      const scores = await transport.request({ state: input.state, questions }, callOptions, raw => {
+      const decoded = await transport.request({ state: input.state, questions }, callOptions, raw => {
         if (!jevChoiceAnswersValid(raw, labels)) throw new JevLocalTestError('invalid_response');
-        return Object.fromEntries(Object.entries(raw as Record<string, { probabilities: Record<string, number> }>)
-          .map(([key, answer]) => [key, answer.probabilities]));
+        const answers = Object.entries(raw as Record<string, { choice: string; probabilities: Record<string, number> }>);
+        return {
+          choices: Object.fromEntries(answers.map(([key, answer]) => [key, answer.choice])),
+          scores: Object.fromEntries(answers.map(([key, answer]) => [key, answer.probabilities])),
+        };
       });
-      if (!scores) throw new JevLocalTestError('invalid_response');
-      return { scores, model: transport.lastEvidence?.model ?? null };
+      if (!decoded) throw new JevLocalTestError('invalid_response');
+      return { ...decoded, model: transport.lastEvidence?.model ?? null };
     },
   };
 }

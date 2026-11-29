@@ -7,6 +7,7 @@ import type { JevLocalTestPayload } from "../dialogue-model/runtime/local-ground
 import type { PlanTransport, RequestPlan, Strategy } from "../dialogue-model/runtime/v26/contract.ts";
 import { applyStrategy } from "../dialogue-model/runtime/v26/intervention.ts";
 import { requestPlan } from "../dialogue-model/runtime/v26/plan.ts";
+import { createV26PlanTransport } from "../dialogue-model/runtime/v26/turn.ts";
 
 const input: Parameters<RequestPlan>[1] = {
   troubles: [
@@ -40,7 +41,7 @@ function scoresFor(labels: readonly string[], choice: string) {
 
 function mockPlan(selected: Readonly<Record<string, string>>): PlanTransport {
   return { async choose({ questions }) {
-    return { model: JEV_LOCAL_TEST_MODEL, scores: Object.fromEntries(Object.entries(questions).map(([key, { choices }]) =>
+    return { model: JEV_LOCAL_TEST_MODEL, choices: null, scores: Object.fromEntries(Object.entries(questions).map(([key, { choices }]) =>
       [key, scoresFor(choices, selected[key] ?? choices[0])])) };
   } };
 }
@@ -132,6 +133,39 @@ test("the Jev human-lead answer is distinct from the AI closing question", async
   }
 });
 
+test("the participant transport keeps Jev's carry choice when none has the highest score", async () => {
+  let sends = 0;
+  const transport = createV26PlanTransport({
+    readKey: async () => syntheticKey,
+    fetchImpl: async (_url, init) => {
+      sends++;
+      return Response.json(decisionsResponse(JSON.parse(String(init.body)), {
+        handling_0: "carry", destination: "figure_1",
+      }, { invertHandling: true }));
+    },
+  });
+  const { plan, evidence } = await requestPlan(transport, input, options);
+  assert.equal(sends, 1);
+  assert.equal(evidence.status, "ok");
+  assert.equal(evidence.scores?.handling_0.none, 0.8);
+  assert.equal(evidence.scores?.handling_0.carry, 0.1);
+  assert.equal(plan?.troubles[0].handling, "carry");
+  assert.equal(plan?.destination?.figureId, "own-b");
+});
+
+test("an absent or out-of-menu choice falls back to scores with ties in offered order", async () => {
+  const ranked = mockPlan({ handling_0: "carry" });
+  for (const choices of [null, { handling_0: "not_offered" }] as const) {
+    const transport: PlanTransport = { async choose(request, callOptions) {
+      const result = await ranked.choose(request, callOptions);
+      return { ...result, choices, scores: { ...result.scores, handling_0: { ...result.scores.handling_0, none: 0.8 } } };
+    } };
+    const { plan, evidence } = await requestPlan(transport, input, options);
+    assert.equal(evidence.status, "ok");
+    assert.equal(plan?.troubles[0].handling, "none");
+  }
+});
+
 test("carry keeps its handling when a destination is missing or points to the same subject", async () => {
   for (const scenario of [
     { selected: { handling_0: "carry", destination: "none" }, resolution: "carry_destination_defaulted:width" },
@@ -215,8 +249,8 @@ test("native transport timeout and malformed answers fail instead of yielding a 
 test("scores-only transport rejects missing scores for a single question even when all other answers say none", async () => {
   const consistent = mockPlan({});
   const incomplete: PlanTransport = { async choose(request, options) {
-    const { scores, model } = await consistent.choose(request, options);
-    return { model, scores: { ...scores, handling_0: { none: 1 } } };
+    const result = await consistent.choose(request, options);
+    return { ...result, scores: { ...result.scores, handling_0: { none: 1 } } };
   } };
   const rejected = await requestPlan(incomplete, input, options);
   assert.equal(rejected.plan, null);

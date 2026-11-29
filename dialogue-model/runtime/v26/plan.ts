@@ -181,14 +181,16 @@ async function ask(
     prompt: [instructions, ...Object.entries(criteria).map(([label, text]) => `${label}：${text}`)].join("\n"),
     choices: labels[key],
   }]));
-  const { scores, model } = await transport.choose({ state: input.state, questions }, options);
+  const { scores, model, choices: apiChoices } = await transport.choose({ state: input.state, questions }, options);
   if (typeof scores !== "object" || scores === null || Object.keys(scores).length !== Object.keys(labels).length) {
     throw new JevLocalTestError("invalid_response");
   }
   const answers = Object.fromEntries(Object.entries(labels).map(([key, choices]) => {
     const probabilities = Object.hasOwn(scores, key) ? scores[key] : null;
-    // The scores-only contract has no explicit choice. Ties follow the offered order.
-    const choice = choices.reduce((best, label) => (probabilities?.[label] ?? -1) > (probabilities?.[best] ?? -1) ? label : best);
+    const selected = apiChoices?.[key];
+    // On score-only fallback, ties follow the offered order.
+    const choice = selected !== undefined && choices.includes(selected) ? selected
+      : choices.reduce((best, label) => (probabilities?.[label] ?? -1) > (probabilities?.[best] ?? -1) ? label : best);
     return [key, { type: "choice", choice, probabilities }];
   }));
   if (!jevChoiceAnswersValid(answers, labels) || !(model === null || typeof model === "string")) {

@@ -100,6 +100,37 @@ test("a local failure preserves the earlier batch work and records the failed tu
   assert.deepEqual(result.research.map(row => (row as { localStatus: string }).localStatus), ["ok", "error"]);
 });
 
+test("a short checked answer rewritten as a backchannel keeps its original classification for QA", async () => {
+  const graph = createReferenceGraph({ slots });
+  const human = { id: "answer-a", turn: 3, text: "はい。" };
+  const question = "下側に切れ込みがありますか？";
+  const issue = "3:pub1";
+  const initialUpdate = { turn: 3, expectedRevision: graph.revision, operations: [
+    { id: issue, kind: "claim", issueId: issue, targets: [slots[0]], aspect: "part", act: "ask", proposition: question,
+      name: null, speaker: "ai", sourceTurn: 2, quote: question, respondsTo: null, source: "ai_hypothesis" },
+  ] };
+  const local = mockGrounding([]);
+  local.extractor.extract = async () => [{ segmentId: "s1", quote: human.text, targets: [slots[0]], aspect: "part",
+    proposition: human.text, name: null, linkedIssueId: issue, respondsToTurn: 2 }];
+  let answersChecked: "yes" | "no" = "yes";
+  local.classifier.classify = async () => [{ segmentId: "s1", act: "agree", respondsToClaimId: issue, rawScore: 0.7, answersChecked }];
+  const run = () => extractHumanBatch({ localGrounding: { ...local, initialUpdate } }, {
+    batch: [human], publicTurns: [{ turn: 2, speaker: "ai", text: question }, { turn: 3, speaker: "human", text: human.text }],
+    graph, observationMemo: null, slots,
+  });
+  const result = await run();
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.claims.map(({ quote, act, verified, answersTurn, answersChecked, targets }) =>
+    ({ quote, act, verified, answersTurn, answersChecked, targets })), [
+    { quote: human.text, act: "acknowledge", verified: true, answersTurn: null, answersChecked: "yes", targets: [] },
+    { quote: human.text, act: "agree", verified: false, answersTurn: 2, answersChecked: "yes", targets: [slots[0]] },
+  ]);
+  assert.equal(result.claims[1].issueId, issue);
+  assert.deepEqual((result.graphUpdate as { records: { act: string }[] }).records.map(record => record.act), ["ask", "acknowledge"]);
+  answersChecked = "no";
+  assert.deepEqual((await run()).claims.map(({ act, verified }) => ({ act, verified })), [{ act: "acknowledge", verified: true }]);
+});
+
 const undecidable = [{ figureId: slots[1], point: "突起の外周が途中で折れているか。" }];
 const prestageInput = { latestHuman: turns[1], publicTurns, batch: turns, memoState: "検証済みの局所主張", slots, undecidable };
 const options = { timeoutMs: 1000 };
@@ -114,7 +145,8 @@ test("one Jev request carries referent, observation need and a signal question f
   const transport: PlanTransport = { async choose(request, callOptions) {
     requests.push(request);
     assert.equal(callOptions.timeoutMs, options.timeoutMs);
-    return { scores: { human_referent: humanReferent, reobservation_need: { none: 0.2, candidate_0: 0.8 }, ...signalScores }, model: "mock-jev" };
+    return { scores: { human_referent: humanReferent, reobservation_need: { none: 0.2, candidate_0: 0.8 }, ...signalScores },
+      choices: null, model: "mock-jev" };
   } };
   const result = await runPrestageJev(transport, prestageInput, options);
   assert.equal(requests.length, 1);
@@ -134,7 +166,8 @@ test("one Jev request carries referent, observation need and a signal question f
   assert.deepEqual(state.latestHuman, { turn: turns[1].turn, text: turns[1].text });
   assert.deepEqual(state.humanBatch, turns.map(({ turn, text }) => ({ turn, text })));
   assert.doesNotMatch(requests[0].state, /FUTURE_CANARY|event-a|event-b/u);
-  assert.deepEqual(result.referent, { status: "ok", turn: 4, scores: { "own-a": 0.03, "own-b": 0.05, "own-c": 0.02, none: 0.4, multiple: 0.5 } });
+  assert.deepEqual(result.referent, { status: "ok", turn: 4, choice: "multiple",
+    scores: { "own-a": 0.03, "own-b": 0.05, "own-c": 0.02, none: 0.4, multiple: 0.5 } });
   assert.deepEqual(result.reobservationNeed, { status: "ok", needed: true, ...undecidable[0] });
   assert.deepEqual(result.signals, [
     { turn: 3, status: "ok", signal: "difficulty", scores: difficulty },
@@ -143,15 +176,29 @@ test("one Jev request carries referent, observation need and a signal question f
   assert.equal(result.model, "mock-jev");
 });
 
+test("authoritative Jev choices take precedence over the highest scores in all three question types", async () => {
+  const result = await runPrestageJev({ async choose() {
+    return { scores: { human_referent: humanReferent, reobservation_need: { none: 0.8, candidate_0: 0.2 }, ...signalScores },
+      choices: { human_referent: "figure_1", reobservation_need: "candidate_0", human_signal_0: "retraction", human_signal_1: "mismatch" }, model: "mock-jev" };
+  } }, prestageInput, options);
+  assert.deepEqual(result.referent, { status: "ok", turn: 4, choice: slots[1],
+    scores: { "own-a": 0.03, "own-b": 0.05, "own-c": 0.02, none: 0.4, multiple: 0.5 } });
+  assert.deepEqual(result.reobservationNeed, { status: "ok", needed: true, ...undecidable[0] });
+  assert.deepEqual(result.signals, [
+    { turn: 3, status: "ok", signal: "retraction", scores: difficulty },
+    { turn: 4, status: "ok", signal: "mismatch", scores: noSignal },
+  ]);
+});
+
 test("Jev omits the observation question with no candidates and reports a failed signal per utterance on transport failure", async () => {
   const without = await runPrestageJev({ async choose(request) {
     assert.deepEqual(Object.keys(request.questions), ["human_referent", "human_signal_0", "human_signal_1"]);
-    return { scores: { human_referent: humanReferent, ...signalScores }, model: null };
+    return { scores: { human_referent: humanReferent, ...signalScores }, choices: null, model: null };
   } }, { ...prestageInput, undecidable: [] }, options);
   assert.equal(without.referent.status, "ok");
   assert.deepEqual(without.reobservationNeed, { status: "ok", needed: false, figureId: null, point: null });
   const failed = await runPrestageJev({ async choose() { throw new Error("synthetic Jev failure"); } }, prestageInput, options);
-  assert.deepEqual(failed.referent, { status: "failed", turn: 4, scores: null });
+  assert.deepEqual(failed.referent, { status: "failed", turn: 4, choice: null, scores: null });
   assert.deepEqual(failed.reobservationNeed, { status: "failed", needed: false, figureId: null, point: null });
   assert.deepEqual(failed.signals, [failedSignal(3), failedSignal(4)]);
 });
@@ -159,9 +206,11 @@ test("Jev omits the observation question with no candidates and reports a failed
 test("malformed individual answers preserve a usable referent and signal for another utterance", async () => {
   const result = await runPrestageJev({ async choose() {
     return { scores: { human_referent: humanReferent, reobservation_need: { none: 0, unoffered: 1 },
-      human_signal_0: difficulty, human_signal_1: { ...noSignal, none: NaN } }, model: "mock-jev" };
+      human_signal_0: { ...difficulty, none: difficulty.difficulty }, human_signal_1: { ...noSignal, none: NaN } },
+      choices: { human_referent: "unoffered", human_signal_0: "unoffered" }, model: "mock-jev" };
   } }, prestageInput, options);
   assert.equal(result.referent.status, "ok");
+  assert.equal(result.referent.choice, "multiple");
   assert.deepEqual(result.reobservationNeed, { status: "failed", needed: false, figureId: null, point: null });
-  assert.deepEqual(result.signals, [{ turn: 3, status: "ok", signal: "difficulty", scores: difficulty }, failedSignal(4)]);
+  assert.deepEqual(result.signals, [{ turn: 3, status: "ok", signal: "none", scores: { ...difficulty, none: difficulty.difficulty } }, failedSignal(4)]);
 });

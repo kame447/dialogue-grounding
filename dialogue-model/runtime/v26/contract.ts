@@ -1,4 +1,4 @@
-// v26 contract (v1.10, 2026-11-29 10:1x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
+// v26 contract (v1.12, 2026-11-29 11:0x, PlumEdison). Copy verbatim to dialogue-model/runtime/v26/contract.ts.
 // Types only (erasable syntax): no enums, no namespaces, no runtime code except string constants.
 // Research labels (M0-M4, P1-P6) are NOT used as internal names on purpose.
 
@@ -360,7 +360,10 @@ export type ExtractHumanBatch = (deps: Readonly<{ localGrounding: unknown }>, in
   slots: readonly FigureId[]; signal?: AbortSignal;
 }>) => Promise<Readonly<{ status: "ok" | "partial" | "failed"; claims: readonly PartnerClaimInput[]; graphUpdate: unknown;
   research: readonly unknown[]; latencyMs: number | null }>>;
-export type ReferentScores = Readonly<{ status: "ok" | "failed"; turn: Turn; scores: Readonly<Record<string, number>> | null }>;
+export type ReferentScores = Readonly<{ status: "ok" | "failed"; turn: Turn; scores: Readonly<Record<string, number>> | null;
+  /** v1.12: the chosen label mapped back to an own slot id, "none" or "multiple" (the API choice when valid, else the highest score);
+   * null on failure. Recorded only; never thresholded and never used as the action target. */
+  choice: string | null }>;
 /** ONE Jev request after extraction and uptake: the latest human utterance's referent distribution (own figures + none + multiple;
  * uncalibrated, recorded, never thresholded) and the reobservation need (only when uptake returned undecidable points). The two
  * questions do not depend on each other. Failure never throws: referent "failed", reobservationNeed not needed. */
@@ -382,7 +385,11 @@ export type RunPrestageJev = (transport: PlanTransport, input: Readonly<{
 export type PlanTransport = Readonly<{
   /** One Decisions API request with several closed-set questions; resolves raw per-question scores or rejects. */
   choose(input: Readonly<{ state: string; questions: Readonly<Record<string, Readonly<{ prompt: string; choices: readonly string[] }>>> }>,
-    options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>): Promise<Readonly<{ scores: Readonly<Record<string, Readonly<Record<string, number>>>>; model: string | null }>>;
+    options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>): Promise<Readonly<{ scores: Readonly<Record<string, Readonly<Record<string, number>>>>; model: string | null;
+    /** v1.11: the label the Decisions API itself chose for each question (authoritative, as in the existing versions); null for a
+     * score-only transport (tests). A reader uses choices[key] when it is one of that question's labels, else the highest score
+     * (ties by presentation order). Never re-select over a valid API choice. */
+    choices: Readonly<Record<string, string>> | null }>>;
 }>;
 export type RequestPlan = (transport: PlanTransport, input: Readonly<{
   troubles: readonly TroubleCandidate[]; memoState: string; publicTurns: readonly PublicTurn[];

@@ -67,17 +67,22 @@ function readHumanClaims(human: HumanBatchTurn, publicTurns: readonly PublicTurn
     const verdict = research.classifier.verdicts.find(row => row.segmentId === segment.segmentId);
     const quote = literalSpan(human.text, claim?.quote ?? segment.quote)?.text;
     if (!quote) return [];
-    if (claim?.speaker === "human" && claim.sourceTurn === human.turn) {
-      return [{ turn: human.turn, speaker: "human", quote, act: claim.act, aspect: claim.aspect, targets: claim.targets,
+    const verified: PartnerClaimInput | null = claim?.speaker === "human" && claim.sourceTurn === human.turn
+      ? { turn: human.turn, speaker: "human", quote, act: claim.act, aspect: claim.aspect, targets: claim.targets,
         name: claim.name === "[redacted]" ? null : claim.name, answersTurn: prior.get(claim.respondsTo ?? "")?.sourceTurn ?? null,
-        verified: true, issueId: claim.issueId, answersChecked: verdict?.answersChecked ?? null }];
-    }
-    if (!rejected || !verdict) return [];
+        verified: true, issueId: claim.issueId, answersChecked: verdict?.answersChecked ?? null } : null;
+    const claims = verified ? [verified] : [];
+    if (!verdict || (!rejected && !verified)) return claims;
     const antecedent = prior.get(verdict.respondsToClaimId ?? "");
-    return [{ turn: human.turn, speaker: "human", quote, act: verdict.act, aspect: segment.aspect,
+    // The verifier can turn a checked polar answer into a backchannel. Let Q
+    // consider the original reading under the same rules as rejected rows.
+    if (verified && !(verified.act === "acknowledge" && verdict.answersChecked === "yes" &&
+        (verdict.act === "agree" || verdict.act === "deny") && antecedent?.speaker === "ai" && antecedent.act === "ask")) return claims;
+    claims.push({ turn: human.turn, speaker: "human", quote, act: verdict.act, aspect: segment.aspect,
       targets: segment.targets.filter(id => slots.includes(id)), name: literalSpan(quote, segment.name)?.text ?? null,
       answersTurn: antecedent?.sourceTurn ?? segment.respondsToTurn, verified: false,
-      answersChecked: verdict.answersChecked ?? null, issueId: antecedent?.issueId ?? segment.linkedIssueId }];
+      answersChecked: verdict.answersChecked ?? null, issueId: antecedent?.issueId ?? segment.linkedIssueId });
+    return claims;
   });
 }
 
@@ -145,8 +150,9 @@ const HUMAN_SIGNAL_PROMPT = [
 
 const failedSignal = (turn: number): HumanSignal => ({ turn, status: "failed", signal: null, scores: null });
 
-function highestScore<Label extends string>(choices: readonly Label[], scores: Readonly<Record<string, number>>): Label {
-  return choices.reduce((best, label) => scores[label] > scores[best] ? label : best);
+function selectedLabel<Label extends string>(choices: readonly Label[], apiChoice: string | undefined, scores: Readonly<Record<string, number>> | null): Label | null {
+  const selected = choices.find(label => label === apiChoice);
+  return selected ?? (scores ? choices.reduce((best, label) => scores[label] > scores[best] ? label : best) : null);
 }
 
 function readScores(value: unknown, choices: readonly string[]): Record<string, number> | null {
@@ -158,7 +164,7 @@ function readScores(value: unknown, choices: readonly string[]): Record<string, 
 export const runPrestageJev: RunPrestageJev = async (transport, input, options) => {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
-  const failedReferent: ReferentScores = { status: "failed", turn: input.latestHuman.turn, scores: null };
+  const failedReferent: ReferentScores = { status: "failed", turn: input.latestHuman.turn, choice: null, scores: null };
   const failed = () => ({ referent: failedReferent, reobservationNeed: readReobservationNeed(undefined, input.undecidable),
     signals: input.batch.map(({ turn }) => failedSignal(turn)), model: null, latencyMs: elapsed() });
   try {
@@ -183,14 +189,18 @@ export const runPrestageJev: RunPrestageJev = async (transport, input, options) 
     const response = await transport.choose({ state, questions }, options);
     if (options.signal?.aborted) return failed();
     const referentScores = readScores(response.scores[REFERENT_KEY], choices);
-    const referent: ReferentScores = referentScores ? { status: "ok", turn, scores: Object.fromEntries([
+    const selectedReferent = selectedLabel(choices, response.choices?.[REFERENT_KEY], referentScores);
+    const mappedScores = referentScores ? Object.fromEntries([
       ...figures.map(({ figureId, label }) => [figureId, referentScores[label]]), [NONE, referentScores[NONE]], [MULTIPLE, referentScores[MULTIPLE]],
-    ]) } : failedReferent;
-    const needScores = need && readScores(response.scores[need.key], need.choices);
-    const choice = need && needScores ? highestScore(need.choices, needScores) : undefined;
+    ]) : null;
+    const referent: ReferentScores = selectedReferent === null ? failedReferent : { status: "ok", turn,
+      choice: figures.find(figure => figure.label === selectedReferent)?.figureId ?? selectedReferent, scores: mappedScores };
+    const choice = need ? selectedLabel(need.choices, response.choices?.[need.key], readScores(response.scores[need.key], need.choices)) : null;
     const signals = humanBatch.map(({ turn }, index): HumanSignal => {
-      const scores = readScores(response.scores[signalKeys[index]], HUMAN_SIGNAL_CHOICES);
-      return scores ? { turn, status: "ok", signal: highestScore(HUMAN_SIGNAL_CHOICES, scores), scores } : failedSignal(turn);
+      const key = signalKeys[index];
+      const scores = readScores(response.scores[key], HUMAN_SIGNAL_CHOICES);
+      const signal = selectedLabel(HUMAN_SIGNAL_CHOICES, response.choices?.[key], scores);
+      return signal === null ? failedSignal(turn) : { turn, status: "ok", signal, scores };
     });
     return { referent, reobservationNeed: readReobservationNeed(choice, input.undecidable), signals, model: response.model, latencyMs: elapsed() };
   } catch {
