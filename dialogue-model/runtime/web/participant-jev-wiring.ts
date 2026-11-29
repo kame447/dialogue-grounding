@@ -40,6 +40,9 @@ import type { ShapeTerminologyVersion } from '../shape-terminology.ts';
 import type { GenerationRetryVersion } from '../v2/generation-guard.ts';
 import { usesV24GenerationRules, isIssueHandlingGeneration, isPostGenerationCheck, type PostGenerationCheck, type DeferredAiExtractionGeneration } from '../v2/deferred-ai-extraction.ts';
 import { ISSUE_HANDLING_VERSION } from '../decision/issue-handling.ts';
+import { hasV26RecordMarker, validateV26Record } from '../v26/state.ts';
+import { v26ParticipantProfile } from '../v26/profile.ts';
+import type { PlanTransport, Strategy } from '../v26/contract.ts';
 
 type ParticipantRunBudget = RunBudget<BudgetLimits | null>;
 export type JevResearchLedger = ParticipantRunBudget | ParticipantUsageLedger;
@@ -69,10 +72,11 @@ type ParticipantJevVersionPin = Readonly<{
 export type JevResearchOptions<Ledger extends JevResearchLedger = RunBudget> = Readonly<{ profile: ResearchTrialProfileV3; observer: ObservationObserver;
   jevDecision: JevDecisionClient; localGrounding: JevTurnLocalOptions; ledger: Ledger; technicalTrial?: AdaptiveRepairTrial;
   generationRetryVersion?: GenerationRetryVersion;
+  v26?: Readonly<{ planTransport: PlanTransport }>;
   postGenerationCheck?: PostGenerationCheck;
   newTrialAgreeNameScopeVersion?: JevTurnOptions["newTrialAgreeNameScopeVersion"]; pinnedVersions?: ParticipantJevVersionPin }>;
 type SelectedJevResearchOptions = JevResearchOptions<JevResearchLedger> & {
-  namingRestoreVersion?: typeof AI_NAME_ACCEPTANCES_V1; participantPrompts?: true };
+  namingRestoreVersion?: typeof AI_NAME_ACCEPTANCES_V1; participantPrompts?: true; v26ProfileSha256?: string };
 export class ParticipantJevError extends Error {
   readonly code: string;
   constructor(code: 'invalid_config' | 'wrong_own_material' | 'initialization_failed' | 'model_mismatch') {
@@ -163,6 +167,24 @@ export function selectParticipantJev(restore: any, provided: unknown, context: {
 }): SelectedJevResearchOptions | null {
   try {
     const marker = restore?.options?.jevResearch;
+    // Only a v26 configuration is read before the old checks; every other path keeps its original order.
+    if (provided !== null && typeof provided === 'object' && Object.hasOwn(provided, 'v26')) {
+      const v = data(provided, ['profile', 'observer', 'jevDecision', 'localGrounding', 'ledger', 'v26']);
+      const profile = checkedProfile(v.profile);
+      const v26 = data(v.v26, ['planTransport']) as { planTransport: PlanTransport };
+      const observer = v.observer as ObservationObserver, local = v.localGrounding as JevTurnLocalOptions;
+      if (!context.referenceMemory || !STRATEGIES.includes(context.strategy) || context.legacy.some(value => value != null) ||
+          context.style !== profile.utteranceStyle || !(v.ledger instanceof ParticipantUsageLedger) ||
+          v.ledger.snapshot().pin.schemaVersion !== 'participant_model_pin_v3' ||
+          typeof observer?.observeAll !== 'function' || typeof observer.reobserve !== 'function' ||
+          typeof v26.planTransport?.choose !== 'function' || typeof local?.classifier?.classify !== 'function' ||
+          local.timeoutMs !== profile.timeouts.localMs || local.aiPublicClaims !== true || !local.aiPublicTransport) return invalid();
+      const v26ProfileSha256 = researchHash(v26ParticipantProfile(profile));
+      if (restore) validateV26Record(restore, context.strategy as Strategy, v26ProfileSha256);
+      return { profile, observer, jevDecision: v.jevDecision as JevDecisionClient, localGrounding: local, ledger: v.ledger,
+        v26, v26ProfileSha256 };
+    }
+    if (restore && hasV26RecordMarker(restore)) return invalid();
     if (restore) {
       if (marker !== undefined && marker !== true && marker !== false) return invalid();
       if (marker !== true) {

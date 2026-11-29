@@ -21,6 +21,10 @@ import { DEFERRED_AI_EXTRACTION_GENERATION, GENERATION_RETRY_V22, GENERATION_RET
   ISSUE_HANDLING_GENERATION, isPostGenerationCheck, type PostGenerationCheck } from '../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
 
 import type { BaseRecord } from '../../../dialogue-model/runtime/v2/base-assignment.ts';
+import { V26_PARTICIPANT_PROFILE, V26_STATE_VERSION, V26_STRATEGY_POLICY } from '../../../dialogue-model/runtime/v26/contract.ts';
+import { hasV26RecordOptions, v26ParticipantProfile } from '../../../dialogue-model/runtime/v26/profile.ts';
+import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
+import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
 import { hasPostGenerationCheckProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion, PILOT012_PARTICIPANT_PROFILE,
   PILOT012_V18_PARTICIPANT_PROFILE, PILOT012_V19_PARTICIPANT_PROFILE, PILOT012_V20_PARTICIPANT_PROFILE, PILOT012_V21_PARTICIPANT_PROFILE,
   PILOT012_V22_PARTICIPANT_PROFILE, PILOT012_V23_PARTICIPANT_PROFILE, PILOT012_V24_PARTICIPANT_PROFILE, PILOT012_V25_PARTICIPANT_PROFILE,
@@ -134,10 +138,21 @@ const workerDialogue = {
   [PILOT012_V25_PARTICIPANT_PROFILE]: { ...dialogueV22IssueFixes,
     pinnedVersions: { ...dialogueV22IssueFixes.pinnedVersions, generationRetryVersion: GENERATION_RETRY_V25 },
   },
+  [V26_PARTICIPANT_PROFILE]: { profile },
 } as const;
 
 export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord) {
   const { options, queueState } = record;
+  if (key === V26_PARTICIPANT_PROFILE) {
+    const state = queueState.privateState as { schemaVersion?: unknown; strategyPolicy?: unknown; graph?: { memoryPruneVersion?: unknown } } | undefined;
+    const memoryPruneVersion = participantMemoryPruneVersion(key);
+    return options.participantDialogueProfile === key && hasV26RecordOptions(options) &&
+      options.profileSha256 === researchHash(v26ParticipantProfile(workerDialogue[key].profile)) &&
+      options.initialObservationGeneration === INITIAL_OBSERVATION_STRUCTURED_V2 &&
+      options.memoryPruneVersion === memoryPruneVersion && state?.graph?.memoryPruneVersion === memoryPruneVersion &&
+      state.schemaVersion === V26_STATE_VERSION && state.strategyPolicy === V26_STRATEGY_POLICY;
+  }
+  if (hasV26RecordMarker(record)) return false;
   if (key === undefined) return !Object.hasOwn(options, 'participantDialogueProfile') && !Object.hasOwn(options, 'postGenerationCheck');
   const state = queueState.privateState as { agreeNameScopeVersion?: unknown; graph?: { memoryPruneVersion?: unknown } } | undefined;
   const technicalTrial = options.technicalTrial as { version?: unknown } | undefined;
@@ -257,6 +272,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
     throw new NamingTaskError('invalid_options');
   }
   const runtimeProfile = dialogue?.profile ?? profile;
+  const v26 = participantDialogueProfile === V26_PARTICIPANT_PROFILE;
   const usageOnly = Boolean(usage) || historicalLimits !== undefined;
   const ledger = usage ?? (historicalLimits === undefined ? new RunBudget(limits!) : new LegacyParticipantUsageLedger(historicalLimits));
   const chat = participantChat(proxy, usageOnly);
@@ -311,6 +327,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
   } : transport;
   const jevResearch: JevResearchOptions<JevResearchLedger> = {
     ...(dialogue ?? {}), profile: runtimeProfile, ledger,
+    ...(v26 ? { v26: { planTransport: createV26PlanTransport(transport) } } : {}),
     ...(postGenerationCheck === undefined ? {} : { postGenerationCheck }),
     observer: createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation }),
     jevDecision: createJevDecisionClient({ ...transport, enabled: true, questionLayout: runtimeProfile.questionLayout,

@@ -46,10 +46,13 @@ export const PILOT012_V22_PARTICIPANT_PROFILE = 'participant_dialogue_v22_issue_
 export const PILOT012_V23_PARTICIPANT_PROFILE = 'participant_dialogue_v23_prompt_consolidation';
 export const PILOT012_V24_PARTICIPANT_PROFILE = 'participant_dialogue_v24_precheck_reduction';
 export const PILOT012_V25_PARTICIPANT_PROFILE = 'participant_dialogue_v25_generation_cleanup';
+// Kept here like the other profile names (v26/contract.ts carries the same string; a test checks they match), so that the v26
+// contract is not a source of the receptions module and of its frozen fixtures.
+export const PILOT012_V26_PARTICIPANT_PROFILE = 'participant_dialogue_v26_recognition_split';
 type Pilot012ParticipantDialogueProfile = typeof PILOT012_PARTICIPANT_PROFILE | typeof PILOT012_V18_PARTICIPANT_PROFILE |
   typeof PILOT012_V19_PARTICIPANT_PROFILE | typeof PILOT012_V20_PARTICIPANT_PROFILE | typeof PILOT012_V21_PARTICIPANT_PROFILE |
   typeof PILOT012_V22_PARTICIPANT_PROFILE | typeof PILOT012_V23_PARTICIPANT_PROFILE | typeof PILOT012_V24_PARTICIPANT_PROFILE |
-  typeof PILOT012_V25_PARTICIPANT_PROFILE;
+  typeof PILOT012_V25_PARTICIPANT_PROFILE | typeof PILOT012_V26_PARTICIPANT_PROFILE;
 export type ParticipantDialogueProfile = 'participant_dialogue_v12' | 'participant_dialogue_v12_naming_v2' |
   'participant_dialogue_v12_naming_v3' | 'participant_dialogue_v12_naming_v4' | P5ParticipantDialogueProfile | Pilot012ParticipantDialogueProfile;
 export function isP5ParticipantDialogueProfile(value: unknown): value is P5ParticipantDialogueProfile {
@@ -63,9 +66,10 @@ export function isPilot012ParticipantDialogueProfile(value: unknown): value is P
   return value === PILOT012_PARTICIPANT_PROFILE || value === PILOT012_V18_PARTICIPANT_PROFILE ||
     value === PILOT012_V19_PARTICIPANT_PROFILE || value === PILOT012_V20_PARTICIPANT_PROFILE ||
     value === PILOT012_V21_PARTICIPANT_PROFILE || value === PILOT012_V22_PARTICIPANT_PROFILE ||
-    value === PILOT012_V23_PARTICIPANT_PROFILE || value === PILOT012_V24_PARTICIPANT_PROFILE || value === PILOT012_V25_PARTICIPANT_PROFILE;
+    value === PILOT012_V23_PARTICIPANT_PROFILE || value === PILOT012_V24_PARTICIPANT_PROFILE || value === PILOT012_V25_PARTICIPANT_PROFILE ||
+    value === PILOT012_V26_PARTICIPANT_PROFILE;
 }
-/** The profiles whose receptions carry the approved post-generation check setting (v24 and every later one). */
+/** Only v24 and v25 carry the approved post-generation check setting. */
 export function hasPostGenerationCheckProfile(value: unknown): value is typeof PILOT012_V24_PARTICIPANT_PROFILE | typeof PILOT012_V25_PARTICIPANT_PROFILE {
   return value === PILOT012_V24_PARTICIPANT_PROFILE || value === PILOT012_V25_PARTICIPANT_PROFILE;
 }
@@ -249,6 +253,7 @@ function participantPlan(value: unknown) {
   if (pin?.schemaVersion === 'participant_model_pin_v3' && !hasProfile) return fail();
   const dialogueProfile = p.participantDialogueProfile;
   const postGenerationCheck = p.postGenerationCheck;
+  if (dialogueProfile === PILOT012_V26_PARTICIPANT_PROFILE && !hasRotationMemory) return fail();
   if (hasPostGenerationCheck !== hasPostGenerationCheckProfile(dialogueProfile) ||
       hasPostGenerationCheck && !isPostGenerationCheck(postGenerationCheck)) return fail();
   if (hasDialogueProfile && (pin?.schemaVersion !== 'participant_model_pin_v3' || !hasProfile ||

@@ -26,6 +26,11 @@ import { isDeferredAiExtractionGeneration } from "./deferred-ai-extraction.ts";
 import { CLAIM_PRUNE_V3, isClaimPruneVersion } from "../memory/reference-graph.mjs";
 import { agreedNamesFromLedger, memoryCapacityRejectedClaims, settleJevTurnTraces, settleAiPublicClaims } from "./jev-turn.ts";
 
+import { V26_PARTICIPANT_PROFILE } from "../v26/contract.ts";
+import { v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
+import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
+import { createV26TurnRuntime } from "../v26/turn.ts";
+
 export const VERSION = 2;
 const SCRIPTED_OPENING = "まず、どの図形から話しましょうか？";
 const NAME_LIMIT = 200;
@@ -196,7 +201,8 @@ export async function createNamingTaskV2({
   let aiPublicSettlement = jev && restore ? clone(restore.aiPublicSettlement) : null;
   let initialObservation = jev && restore ? clone(restore.initialObservation) : null;
   const usage = jev?.ledger instanceof ParticipantUsageLedger ? jev.ledger : null;
-  const deferredExtraction = isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
+  const v26 = jev?.v26;
+  const deferredExtraction = Boolean(v26) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
   const deferredTimings = deferredExtraction && Array.isArray(restore?.deferredAiExtractionTimings)
     ? clone(restore.deferredAiExtractionTimings) : [];
   let administrativelyInterrupted = false;
@@ -240,7 +246,18 @@ export async function createNamingTaskV2({
       }
     },
   };
-  const dialogue = createDialogueV2({ client: trackingClient, strategy, image: { mimeType: model.mimeType, base64: model.png.toString("base64") },
+  // v26 builds its own runtime here; createDialogueV2 (dialogue-v2.mjs) is left byte-identical for the old S4 prompt-source manifest.
+  if (v26 && (!referenceMemory || activeDecision || decisionShadowClient || grounding || !jev.localGrounding)) throw new NamingTaskError("invalid_options");
+  const dialogue = v26 ? createV26TurnRuntime({
+    own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
+      ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })),
+      ...(model.parts ? { ownParts: model.parts } : {}) },
+    strategy, profileSha256: jev.v26ProfileSha256, client: trackingClient, observer: jev.observer,
+    classifier: jev.localGrounding.classifier, planTransport: v26.planTransport, aiPublicTransport: jev.localGrounding.aiPublicTransport,
+    timeouts: jev.profile.timeouts, ...(jev.localGrounding.researchLimits === undefined ? {} : { researchLimits: jev.localGrounding.researchLimits }),
+    finalInstructions: v26FinalInstructions(model.anchors.length),
+    onJevTurnTrace: (record) => { jevTraces.push(clone(record)); },
+  }) : createDialogueV2({ client: trackingClient, strategy, image: { mimeType: model.mimeType, base64: model.png.toString("base64") },
     anchors: model.anchors, ...(model.parts ? { ownParts: model.parts } : {}), judge, referenceMemory, memoryPruneVersion, decisionShadowClient: trackDecisions(decisionShadowClient, "decision_shadow"),
     activeDecision: activeDecision && { ...activeDecision, client: trackDecisions(activeDecision.client, "decision_active") }, utteranceStyle: style,
     groundingShadow: grounding, onGroundingShadow: grounding ? (record) => { groundingRecords.push(record); } : null,
@@ -292,6 +309,8 @@ export async function createNamingTaskV2({
     currentRequestSeq = input.requestSeq;
     try {
       if (usage || legacyMeter) await persist(); // Ensure the accepted input and clientId are durable before any RPC.
+      // v26 consumes the separate Q result with the next turn, while the queue retains it on a failed attempt.
+      if (v26) input = { ...input, privateState: consumeV26DeferredQaAnswer(input.privateState, input.events) };
       const result = await (usage ? usage.runTurn(input.lastEventId, input.signal, () => dialogue.runAiTurn(input)) : jev ? withParticipantJevTurn(jev.ledger, input.requestSeq, () => dialogue.runAiTurn(input)) : dialogue.runAiTurn(input));
       if (jev?.ledger.halted) throw new NamingTaskError("ai_unavailable");
       if (jev?.namingRestoreVersion) {
@@ -414,6 +433,8 @@ export async function createNamingTaskV2({
       timing.status = job.error;
     } else {
       privateState.aiPublic.pending = pending;
+      // Persist the v26-only Q decision with the completed job without changing the legacy pending payload.
+      if (v26 && research.qaAnswer) privateState.pendingQaAnswer = research.qaAnswer;
       delete privateState.deferredAiExtraction;
       timing.status = "complete";
     }
@@ -583,7 +604,9 @@ export async function createNamingTaskV2({
         // Present only when on, so default-off records keep their previous shape.
         ...(grounding ? { groundingShadow: true } : {}), ...(local ? { localGrounding: true } : {}),
         ...(!jev && restore?.options?.jevResearch === false ? { jevResearch: false } : {}),
-        ...(jev ? { jevResearch: true, profileSha256: researchHash(jev.profile), interventionPolicy: clone(jev.profile.interventionPolicy), ...(jev.technicalTrial ? { technicalTrial: clone(jev.technicalTrial) } : {}),
+        ...(v26 ? { jevResearch: true, participantDialogueProfile: V26_PARTICIPANT_PROFILE,
+          profileSha256: jev.v26ProfileSha256, ...v26RecordOptions,
+        } : jev ? { jevResearch: true, profileSha256: researchHash(jev.profile), interventionPolicy: clone(jev.profile.interventionPolicy), ...(jev.technicalTrial ? { technicalTrial: clone(jev.technicalTrial) } : {}),
           // two_stage_v2 records name their layout; two_stage_v1 records keep their previous shape.
           ...(jev.profile.questionLayout !== "two_stage_v1" ? { questionLayout: jev.profile.questionLayout } : {}),
           // The policy a new two_stage_v3 trial was created with; a record without one never gains it.
@@ -871,8 +894,9 @@ export async function createNamingTaskV2({
     submissionRequested = true;
     closed = true;
     queue.close();
-    const snapshot = { events: queue.getSnapshot().events, privateState: queue.getPrivateState() };
-    const agreed = jev?.profile.questionLayout === "two_stage_v3"
+    // v26 checks its committed turns against the durable events (the scripted opening keeps its nonReferential mark there).
+    const snapshot = v26 ? queue.getDurableState() : { events: queue.getSnapshot().events, privateState: queue.getPrivateState() };
+    const agreed = v26 || jev?.profile.questionLayout === "two_stage_v3"
       ? Object.entries(agreedNamesFromLedger(snapshot.privateState.ledger)) : [];
     for (let attempt = 0; attempt < 2 && !aiSubmission; attempt++) {
       let response;
@@ -885,7 +909,9 @@ export async function createNamingTaskV2({
       }
       checkAdminInterruption();
       const names = parseAiNamesV2(response.text, dialogue.slots);
-      if (names && agreed.every(([slot, name]) => normalizeAgreedName(names[slot]) === normalizeAgreedName(name))) {
+      // v26 submits only the committed ledger: an unagreed figure must come back empty, or the existing retry asks again.
+      if (names && agreed.every(([slot, name]) => normalizeAgreedName(names[slot]) === normalizeAgreedName(name)) &&
+          (!v26 || dialogue.slots.every(slot => snapshot.privateState.ledger[slot].status === "agreed" || names[slot] === null))) {
         aiSubmission = names;
       }
     }
