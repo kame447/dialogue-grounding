@@ -59,7 +59,8 @@ async function loadAdapter(): Promise<{ adapter: ReplayAdapter; mode: "integrate
 
 const runtime = await loadAdapter();
 for (const scenario of scenarios) {
-  test(`v26 replay: ${scenario.id}`, { skip: "skip" in runtime ? runtime.skip : false }, async () => {
+  const skip = "skip" in runtime ? runtime.skip : scenario.integratedOnly && runtime.mode !== "integrated" ? "requires createV26TurnRuntime" : false;
+  test(`v26 replay: ${scenario.id}`, { skip }, async () => {
     assert.ok("adapter" in runtime);
     const turns = await replayScenario(scenario, runtime.adapter);
     assert.equal(turns.length, scenario.turns.length);

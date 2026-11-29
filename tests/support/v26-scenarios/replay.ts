@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { OwnLedger } from "../../../dialogue-model/runtime/judgment/schema.mjs";
 import { createHumanMessageSequencer } from "../../../dialogue-model/runtime/web/human-message-queue.mjs";
 import type { Strategy, V26Memory, V26Runtime, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { Scenario } from "./fixtures.ts";
@@ -17,6 +18,7 @@ const createQueue = createHumanMessageSequencer as (options: {
 export type RecordedTurn = Readonly<{
   record: V26TurnRecord;
   memory: V26Memory;
+  ledger?: OwnLedger;
   eliminationIdentified?: string | null;
 }>;
 

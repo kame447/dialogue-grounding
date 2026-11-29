@@ -105,6 +105,6 @@ export const adapter: ReplayAdapter = {
     assert.ok(plan);
     const { state: material } = JSON.parse(plan.body) as { state: string };
     const { eliminationIdentified } = JSON.parse(material) as { eliminationIdentified: string | null };
-    return { record: publicationTrace(runtime, state), memory: state.memory, eliminationIdentified };
+    return { record: publicationTrace(runtime, state), memory: state.memory, ledger: state.ledger, eliminationIdentified };
   },
 };

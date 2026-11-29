@@ -19,7 +19,7 @@ export const observationMemo: ObservationMemo = {
 
 export type ScriptedClaim = Readonly<{
   extraction: Omit<LocalSegmentProposal, "segmentId" | "respondsToTurn" | "linkedIssueId">;
-  classification: Readonly<{ act: LocalAct; answersPreviousAi?: true; answersChecked?: "yes" | "no" }>;
+  classification: Readonly<{ act: LocalAct; answersPreviousAi?: true; answersChecked?: "yes" | "no" | "unknown" }>;
 }>;
 type TroubleMove = Readonly<{ kind: TroubleKind; figures: readonly string[]; handling: Handling; ifRefused: RefusalReplacement; destinationFigure?: string }>;
 type ScriptedName = Readonly<{ figureId: string; move: "may_propose" | "agree"; mode?: AgreementMode; name?: string }>;
@@ -35,7 +35,7 @@ export type ScriptedTurn = Readonly<{
   aiAnswersQuestion?: string;
   check?: (turn: ReplayedTurn) => void;
 }>;
-export type Scenario = Readonly<{ id: string; turns: readonly ScriptedTurn[] }>;
+export type Scenario = Readonly<{ id: string; turns: readonly ScriptedTurn[]; integratedOnly?: true }>;
 
 function claim(quote: string, aspect: LocalAspect, targets: string[], act: LocalAct,
   options: Omit<ScriptedClaim["classification"], "act"> & { name?: string } = {}): ScriptedClaim {
@@ -100,6 +100,58 @@ function humanProposal(figureId: string, name: string, description: string): Scr
   return { human: [text], claims: [claim(text, "name", [figureId], "name_propose", { name })],
     plan: { naming: { figureId, move: "agree", name, mode: "full" } }, generated: generation(`『${name}』で決まりですね。`),
     check: turn => assertName(turn, figureId, name, "full") };
+}
+
+function aiProposalAcceptance(figureId: string, name: string, description: string, reply: string, echoedName?: string): readonly ScriptedTurn[] {
+  const proposed = `この形を「${name}」と呼びませんか？`;
+  const confirmed = `では「${name}」に決まりですね。`;
+  return [{
+    human: [description], claims: [claim(description, "contour", [figureId], "assert")],
+    plan: { naming: { figureId, move: "may_propose" } }, generated: generation(proposed, { figure: figureId, name }),
+    check(turn) {
+      const { memory, publication, record } = published(turn);
+      assert.equal(publication.text, proposed);
+      assert.equal(record.generation.proposalRecorded, true);
+      const pending = memory.common.names.find(entry => entry.figureId === figureId);
+      assert.equal(pending?.status, "proposed_by_ai");
+      assert.equal(pending.name, name);
+      assert.equal(pending.proposalTurn, publication.turn);
+    },
+  }, {
+    human: [reply], claims: [claim(reply, "name", [], "name_accept", { name: echoedName, answersPreviousAi: true })],
+    plan: { naming: { figureId, move: "agree", name, mode: "full" } }, generated: generation(confirmed),
+    check(turn) {
+      const { ledger, publication, record, requests } = published(turn);
+      assert.ok(record.plan?.naming.some(move => move.figureId === figureId && move.move === "agree" && move.name === name));
+      const request = requests.find(call => call.phase === "generation");
+      assert.ok(request);
+      const { messages } = JSON.parse(request.body) as { messages: { role: string; content: string }[] };
+      const data = messages.find(message => message.role === "user");
+      assert.ok(data);
+      assert.deepEqual(JSON.parse(data.content).今回の合意, [{ 図形: figureId, 呼び名: name, 合意の経緯: "合意" }]);
+      assert.equal(publication.text, confirmed);
+      assert.deepEqual(ledger?.[figureId], { status: "agreed", name });
+      const entry = assertName(turn, figureId, name, "full");
+      assert.equal(entry.proposalTurn, publication.turn - 2);
+      assert.equal(entry.agreementTurn, publication.turn);
+    },
+  }];
+}
+
+const uncertainQuestion = "この形は、端が折れた札のように見えますか？";
+const uncertainAnswer = "うーん、短い留め具にも見えます。";
+const pendingHumanName = "帯のしるし";
+const pendingHumanProposal = `この図形を「${pendingHumanName}」と呼ぶのはどうですか？`;
+const askWhichFigure = "帯の先に三角が接する形のことですか？";
+
+function offersPendingHumanProposal(turn: ReplayedTurn, proposalTurn: number) {
+  const request = turn.requests.find(call => call.phase === "plan");
+  assert.ok(request);
+  const plan = JSON.parse(request.body) as { state: string; questions: Record<string, { choices: string[] }> };
+  const { namingCandidates } = JSON.parse(plan.state) as { namingCandidates: { figureId: string; name: string; proposalTurn: number; proposedBy: string }[] };
+  const index = namingCandidates.findIndex(entry => entry.figureId === a && entry.name === pendingHumanName &&
+    entry.proposedBy === "human" && entry.proposalTurn === proposalTurn);
+  return index >= 0 && plan.questions.naming_0.choices.includes(`agree_full_${index}_${proposalTurn}`);
 }
 
 export const scenarios: readonly Scenario[] = [
@@ -288,4 +340,47 @@ export const scenarios: readonly Scenario[] = [
     human: [difficulty], claims: [claim(difficulty, "construal", [], "assert")], humanSignals: ["difficulty"], plan: { failed: true },
     check: turn => assert.equal(turn.status, "decision_failed"),
   }] },
+  { id: "audit-f1-unknown-answer-is-committed-and-stays-open", integratedOnly: true, turns: [{
+    human: ["細い帯の先に角が出ている形です。"], claims: [claim("細い帯の先に角が出ている形です。", "contour", [a], "assert")],
+    generated: generation(uncertainQuestion), aiClaims: [claim(uncertainQuestion, "construal", [a], "ask")],
+    check(turn) {
+      assert.equal(published(turn).publication.text, uncertainQuestion);
+      assert.equal(turn.requests.filter(call => call.phase === "generation").length, 1);
+    },
+  }, {
+    human: [uncertainAnswer], claims: [claim(uncertainAnswer, "construal", [a], "construe", { answersPreviousAi: true, answersChecked: "unknown" })],
+    generated: generation("留め具にも見えるんですね。こちらでは細い帯の先が折れています。"),
+    check(turn) {
+      const { memory, publication } = published(turn);
+      const pair = memory.qa.find(entry => entry.questionQuote === uncertainQuestion);
+      assert.equal(pair?.status, "open");
+      assert.deepEqual(pair.figures, [a]);
+      assert.deepEqual(pair.answer, { turn: publication.turn - 1, quote: uncertainAnswer, polarity: "unknown" });
+      assert.equal(turn.requests.filter(call => call.phase === "generation").length, 1);
+    },
+  }] },
+  { id: "audit-f2-unaccepted-human-proposal-remains-offered", integratedOnly: true, turns: [{
+      human: [pendingHumanProposal], claims: [claim(pendingHumanProposal, "name", [a], "name_propose", { name: pendingHumanName })],
+      generated: generation(askWhichFigure), aiClaims: [claim(askWhichFigure, "part", [a], "ask")],
+      check(turn) {
+        const { publication, record } = published(turn);
+        assert.equal(offersPendingHumanProposal(turn, publication.turn - 1), true);
+        assert.equal(record.plan?.naming.find(move => move.figureId === a)?.move, "none");
+      },
+    }, {
+      human: ["はい、その形のことです。"], claims: [claim("はい、その形のことです。", "part", [a], "agree", { answersPreviousAi: true, answersChecked: "yes" })],
+      generated: generation("帯と三角が接する形ですね。"),
+      check(turn) {
+        const { memory, publication } = published(turn);
+        const proposalTurn = publication.turn - 3;
+        const offer = offersPendingHumanProposal(turn, proposalTurn);
+        const kept = memory.common.names.find(entry => entry.figureId === a);
+        assert.deepEqual({ offer, status: kept?.status, name: kept?.name, proposalTurn: kept?.proposalTurn },
+          { offer: true, status: "proposed_by_human", name: pendingHumanName, proposalTurn });
+      },
+    }] },
+  { id: "audit-f3-ai-name-accepted-with-and-without-an-echo", integratedOnly: true, turns: [
+    ...aiProposalAcceptance(a, "折れ札", "細い帯の先が折れて見えます。", "いいですね！"),
+    ...aiProposalAcceptance(b, "曲がり端", "二つの角が向き合う形もあります。", "曲がり端でいいですね！", "曲がり端"),
+  ] },
 ];
