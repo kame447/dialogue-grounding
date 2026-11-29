@@ -17,6 +17,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { hasV26ActionRecord } from "./grounding-metrics.mjs";
 
 export const STRATEGIES = Object.freeze(["repair-first", "bypass-enabled"]);
 const CLARIFY = new Set(["repair", "confirm", "revisit"]);
@@ -70,9 +71,10 @@ function progressKind(entry: any): keyof ReturnType<typeof emptyProgress> {
   return "changed_widened_or_shifted";
 }
 
-/** Null for anything that is not a Jev run record. */
+/** Null for records outside the legacy Jev action format, including v26. */
 export function repairRunSummary(record: unknown): RepairRunSummary | null {
-  if (!isPlain(record) || !STRATEGIES.includes(record.strategy) || !Array.isArray(record.jevTraces) || !record.jevTraces.length) return null;
+  if (!isPlain(record) || hasV26ActionRecord(record) || !STRATEGIES.includes(record.strategy) ||
+      !Array.isArray(record.jevTraces) || !record.jevTraces.length) return null;
   const traces = record.jevTraces.filter(isPlain);
   // Later turns settle earlier entries, so the final trace's history is authoritative.
   const history: any[] = (traces.at(-1)?.repairHistory ?? []).filter(isPlain);
@@ -132,8 +134,9 @@ const add = (into: Counts, from: Counts) => { for (const [k, v] of Object.entrie
 /** Sums per strategy × rotation mode × technical trial version. */
 export function aggregateRepairRuns(records: readonly unknown[]) {
   const groups: Record<string, RepairRunSummary & { records: number }> = {};
-  let skipped = 0;
+  let skipped = 0, excludedV26 = 0;
   for (const record of records) {
+    if (hasV26ActionRecord(record)) { skipped++; excludedV26++; continue; }
     const s = repairRunSummary(record);
     if (!s) { skipped++; continue; }
     const key = conditionKey(record);
@@ -156,7 +159,8 @@ export function aggregateRepairRuns(records: readonly unknown[]) {
     g.repeatedAsk += s.repeatedAsk;
     add(g.afterSameReply, s.afterSameReply);
   }
-  return { records: records.length - skipped, skipped, groups: Object.fromEntries(Object.entries(groups).sort(([a], [b]) => a.localeCompare(b))) };
+  return { records: records.length - skipped, skipped, ...(excludedV26 ? { excludedV26 } : {}),
+    groups: Object.fromEntries(Object.entries(groups).sort(([a], [b]) => a.localeCompare(b))) };
 }
 
 function recordFiles(dir: string): string[] {

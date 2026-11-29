@@ -1,4 +1,5 @@
 import type { LatencySummary } from "./latency.ts";
+import { V26_RUNTIME_VERSION, V26_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
 
 type Data = Record<string, any>;
 type Entry = { label: string; value: Data };
@@ -6,6 +7,11 @@ type EventRow = { event: Data; entries: Entry[]; responseTo: number | null; resp
 const obj = (value: unknown): value is Data => !!value && typeof value === "object" && !Array.isArray(value);
 const records = (value: unknown): Data[] => Array.isArray(value) ? value.filter(obj) : [];
 const number = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION;
+function v26PrivateState(record: Data): Data | undefined {
+  const state = record.queueState?.privateState;
+  return obj(state) && state.schemaVersion === V26_STATE_VERSION ? state : undefined;
+}
 
 /** Turn index is the triggering HUMAN seq, not the AI reply seq or requestSeq.
  * Requests and provider receipts are associated through the recorded attempt identity.
@@ -43,6 +49,8 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
   };
   const timings = records(r.turnTimings);
   const sourceEntries = [["judgments", "確定判断"], ["attempts", "実行試行"], ["jevTraces", "Jev処理"], ["groundingShadow", "影判定"]] as const;
+  const judgmentSource = r.judgments ?? v26PrivateState(r)?.judgments;
+  const valuesFor = (key: typeof sourceEntries[number][0]) => records(key === "judgments" ? judgmentSource : r[key]);
   const attemptId = (value: Data) => value.attemptNumber ?? value.jevTurn?.attemptNumber;
   const groupAttempts = (values: unknown) => {
     const grouped = new Map<number, Data[]>();
@@ -54,9 +62,9 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
     }
     return grouped;
   };
-  const tracesByAttempt = groupAttempts(r.jevTraces), judgmentsByAttempt = groupAttempts(r.judgments);
+  const tracesByAttempt = groupAttempts(r.jevTraces), judgmentsByAttempt = groupAttempts(judgmentSource);
   for (const value of timings) register(value.requestSeq, humanFor(value));
-  for (const [key] of sourceEntries) for (const value of records(r[key])) register(attemptId(value), humanFor(value));
+  for (const [key] of sourceEntries) for (const value of valuesFor(key)) register(attemptId(value), humanFor(value));
 
   // A published reply must be associated with a unique, returned request.
   // Do not move a failed/superseded attempt or a contradictory publication to another utterance.
@@ -69,6 +77,7 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
     const traces = tracesByAttempt.get(turn.requestSeq) ?? [];
     const judgments = judgmentsByAttempt.get(turn.requestSeq) ?? [];
     if (traces.some(t => t.status !== "committed" || typeof t.publicSpeech === "string" && t.publicSpeech !== ai.event.text ||
+        isV26Trace(t) && t.aiTurn !== ai.event.seq ||
         number(t.aiPublic?.pending?.aiSeq) && t.aiPublic.pending.aiSeq !== ai.event.seq) ||
         judgments.some(j => j.status !== "committed" || number(j.aiPublic?.aiSeq) && j.aiPublic.aiSeq !== ai.event.seq)) continue;
     const set = replies.get(turn.requestSeq) ?? new Set<EventRow>();
@@ -84,12 +93,16 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
   }
   for (const value of timings) add(replyFor(value.requestSeq) ?? humanFor(value), "実行時刻", value);
   for (const [key, label] of sourceEntries) {
-    for (const value of records(r[key])) {
+    for (const value of valuesFor(key)) {
       const human = humanFor(value), reply = replyFor(attemptId(value));
       if (key === "jevTraces") {
         const { local, humanReferent, aiPublic, ...action } = value;
         const identity = { turnIndex: value.turnIndex, lastEventId: value.lastEventId, attemptNumber: value.attemptNumber, status: value.status };
-        add(human, "人間発話の解釈", { ...identity, local, humanReferent });
+        add(human, "人間発話の解釈", isV26Trace(value) ? {
+          ...identity, version: value.version, local, humanReferent: value.prestage?.referent,
+          signals: value.prestage?.signals, uptake: value.uptake, reobservationNeed: value.reobservationNeed,
+          reobservation: value.reobservation, reobserved: value.reobserved,
+        } : { ...identity, local, humanReferent });
         // The application recorded during this turn concerns the previous AI utterance.
         const application = aiPublic?.application;
         const previousAi = bySeq(application?.aiSeq);
@@ -133,8 +146,50 @@ const scoreText = (scores: unknown) => obj(scores) ? Object.entries(scores)
   .sort((a,b) => b[1] - a[1]).slice(0, 3).map(([k,v]) => k + ": " + Number(v.toFixed(3))).join(" / ") : "";
 const targetText = (v: unknown) => obj(v) ? v.kind === "single" ? scalar(v.figureId) : v.kind === "multiple" && Array.isArray(v.figureIds) ? v.figureIds.map(scalar).join(", ") : scalar(v.kind) : scalar(v);
 
+type Line = (label: string, value: unknown) => string;
+const list = (value: unknown) => Array.isArray(value) ? value.map(scalar).filter(Boolean).join(", ") : "";
+const evidenceTurns = (evidence: unknown) => list([...new Set(records(evidence).map(quote => quote.turn).filter(number))]);
+const destinationText = (destination: Data | null | undefined) => values([destination?.kind, destination?.figureId, destination?.issueId, destination?.issuePoint]);
+
+function renderV26Prestage(t: Data, line: Line) {
+  const { uptake, signals, reobservationNeed: need, reobservation, reobserved } = t;
+  return line("再解釈", uptake?.status) + records(uptake?.updates).map(update => line("見立ての更新",
+    values([update.figureId, update.relation, update.noun, update.description, update.triggerTurn]))).join("") +
+    records(uptake?.undecidable).map(item => line("再解釈で未確定", values([item.figureId, item.point]))).join("") +
+    records(signals).map(signal => line("人間発話の信号", values([signal.turn, signal.signal ?? signal.status]))).join("") +
+    line("再観察の要否", values([need?.status, need?.needed === true ? "必要" : need?.status === "ok" ? "不要" : "", need?.figureId, need?.point])) +
+    line("再観察", reobservation?.status) + records(reobserved?.figures).map(figure => line("再観察の結果",
+      values([figure.figureId, list(figure.supports), list(figure.contradicts), list(figure.unknown)]))).join("");
+}
+
+function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
+  const { plan, planEvidence, intervention, generation } = t;
+  const leader = plan?.humanLead === "close" ? "人間" : plan?.close === true ? "AI" : "";
+  return '<div class="turn-block">' + (unpublished ? line("AI応答試行", t.status) : "") + line("試行", t.attemptNumber) +
+    records(t.troubles).map(candidate => line("トラブル源の候補", values([candidate.id, candidate.kind, candidate.point,
+      list(candidate.figures), evidenceTurns(candidate.evidence)]))).join("") +
+    line("Jevの計画", planEvidence?.status) + records(plan?.troubles).map(item => line("計画した扱い",
+      values([item.source, item.handling, item.ifRefused]))).join("") +
+    line("計画の行き先", destinationText(plan?.destination)) + line("計画した再訪", plan?.revisitIssueId) +
+    line("人間の主導", plan?.humanLead) + line("計画の調整", list(planEvidence?.resolutions)) +
+    records(intervention?.replaced).map(item => line("方略介入・置き換え", values([item.source, item.from, item.to]))).join("") +
+    line("方略介入・人の主導で維持", list(intervention?.humanLedKept)) +
+    line("方略介入・行き先", intervention?.destinationDropped === true ? "取り消し" : "") +
+    records(t.executed).map(item => line("実行した扱い", values([item.source, item.handling, list(item.figures),
+      item.humanLed === true ? "人間が主導" : "", item.name, destinationText(item.destination)]))).join("") +
+    records(plan?.naming).map(move => line("命名の判断", values([move.figureId, move.move, move.name, move.mode, move.evidenceTurn]))).join("") +
+    (obj(generation?.proposedName) ? line("生成の名前の提案", values([generation.proposedName.figure, generation.proposedName.name,
+      generation.proposalRecorded ? "記録済み" : "記録なし"])) : "") +
+    line(unpublished ? "終了の相談（計画）" : "終了の相談", leader) + '</div>';
+}
+
+const V26_STAGE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  local: "局所処理", uptake: "再解釈", prestage: "前段のJev判断", reobservation: "再観察", plan: "計画", generation: "生成", total: "合計",
+});
+
 export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, time}: Format): string {
   const { rows, unmatched } = buildTurnSheet(record, latency);
+  const v26State = v26PrivateState(record);
   const line = (label: string, value: unknown) => scalar(value) ? '<div><span class="muted">' + escape(label) + '：</span>' + escape(value) + '</div>' : "";
   const empty = '<span class="muted">—</span>';
   const details = (entries: Entry[]) => entries.map(({label,value}) => '<details class="turn-entry"><summary>' +
@@ -152,16 +207,18 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       .filter(a => !traces.some(t => number(t.attemptNumber) && t.attemptNumber === a.attemptNumber));
     const shadows = row.entries.filter(x => x.label === "影判定").map(x => x.value);
     const humanCandidate = interpretations.map(t => line("試行", t.attemptNumber) +
-      line("人間の参照先（上位3・未校正）", scoreText(t.humanReferent?.scores) || t.humanReferent?.status)).join("");
+      line("人間の参照先（上位3・未校正）", scoreText(t.humanReferent?.scores) || t.humanReferent?.status) +
+      (isV26Trace(t) ? renderV26Prestage(t, line) : "")).join("");
     const candidate = humanCandidate || traces.map(t => {
+      if (isV26Trace(t) || v26State) return "";
       const d = records(t.decisions).at(-1);
       return line("試行", t.attemptNumber) +
         line("選択対象", targetText(d?.target)) + line("実行対象", targetText(t.executed?.target ?? t.finalAction?.targetSlot)) +
         line("再観察", Array.isArray(t.reobservations) ? t.reobservations.length + "回" : "");
-    }).join("") || judgments.map(j => line("対象", targetText(j.jevTurn?.executed?.target ?? j.jevTurn?.decision?.target ?? j.judgment?.targetSlot))).join("") ||
-      attempts.map(a => line("試行対象", a.judgment?.targetSlot)).join("");
-    const humanClassification = interpretations.map(t => {
-      const local = t.local;
+    }).join("") || judgments.map(j => v26State || isV26Trace(j.jevTurn) ? "" :
+      line("対象", targetText(j.jevTurn?.executed?.target ?? j.jevTurn?.decision?.target ?? j.judgment?.targetSlot))).join("") ||
+      (v26State ? "" : attempts.map(a => line("試行対象", a.judgment?.targetSlot)).join(""));
+    const humanClassification = interpretations.flatMap(t => isV26Trace(t) ? records(t.local?.research) : [t.local]).map(local => {
       const segments = records(local?.extractor?.segments);
       return line("発話分類", local?.classifier?.status ?? local?.localStatus) + records(local?.classifier?.verdicts).map(v => {
         const segment = segments.find(s => s.segmentId === v.segmentId);
@@ -176,6 +233,8 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
         records(pending?.candidates).map(v => line("公開発話の論点", values([v.quote, v.act, v.aspect]))).join("");
     }).join("");
     const decision = (traces.map(t => {
+      if (isV26Trace(t)) return renderV26Decision(t, line, e.speaker === "human");
+      if (v26State) return "";
       const publication = t.generatedPublication;
       const finalIntervention = publication?.recovery?.intervention ?? t.intervention;
       const handling = finalIntervention?.schemaVersion === "jev_intervention_v2" ? finalIntervention.handling : null;
@@ -205,8 +264,9 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
         (t.status === "committed" ? features.map(feature => line("公開した特徴・観察の出所",
           values([feature.quote, feature.source?.figureId, Array.isArray(feature.source?.path) ? feature.source.path.join(" / ") : null]))).join("") : "") +
         line("修復見込み", values([t.repairProspect?.prospect, t.repairProspect?.basis])) + '</div>';
-    }).join("") || judgments.map(j => line("確定行動", j.judgment?.action) + line("名前", j.judgment?.candidateName) + line("特徴", j.judgment?.discriminatingFeature) + line("判断メモ", j.judgment?.note)).join("") ||
-      attempts.map(a => line("試行判断", a.judgment?.action)).join("")) + aiClassification;
+    }).join("") || judgments.map(j => v26State || isV26Trace(j.jevTurn) ? renderV26Decision({ ...j.jevTurn, status: j.status }, line, e.speaker === "human") :
+      line("確定行動", j.judgment?.action) + line("名前", j.judgment?.candidateName) + line("特徴", j.judgment?.discriminatingFeature) + line("判断メモ", j.judgment?.note)).join("") ||
+      (v26State ? "" : attempts.map(a => line("試行判断", a.judgment?.action)).join(""))) + aiClassification;
     const humanExecution = interpretations.map(t => line("局所処理", values([t.local?.localStatus,t.local?.classifier?.status])) +
       line("採用・棄却", t.local?.verification ? values([Array.isArray(t.local.verification.accepted) ? "採用 " + t.local.verification.accepted.length : "", Array.isArray(t.local.verification.rejected) ? "棄却 " + t.local.verification.rejected.length : ""]) : "")).join("");
     const execution = [...traces, ...attempts].map(t => {
@@ -243,6 +303,10 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       '<div>' + escape(values([v.kind ?? v.phase, v.status, v.model, typeof v.latencyMs === "number" ? Math.round(v.latencyMs) + " ms" : "", v.errorCode])) + '</div>').join("");
     const timing = row.entries.filter(x => x.label === "実行時刻").map(({value:v}) => line("要求", values([v.requestSeq, v.outcome,
       typeof v.startedAtMs === "number" && typeof v.endedAtMs === "number" ? Math.round(v.endedAtMs-v.startedAtMs) + " ms" : "", v.errorCode])) + line("入力発話", Array.isArray(v.pendingEventIds) ? v.pendingEventIds.map((id:unknown) => rows.find(r => r.event.id === id && r.event.speaker === "human")?.event.seq).filter(number).join(", ") : "")).join("");
+    const v26Timing = traces.filter(isV26Trace).map(t => Object.entries(V26_STAGE_LABELS).map(([stage, label]) => {
+      const ms = t.timings?.[stage];
+      return typeof ms === "number" && Number.isFinite(ms) ? line(label + "の時間", Math.round(ms) + " ms") : "";
+    }).join("")).join("");
     const link = row.responseTo === null ? "" : '<a href="#utterance-' + row.responseTo + '">入力：発話 ' + row.responseTo + '</a>';
     const id = number(e.seq) && rows.filter(r => r.event.seq === e.seq).length === 1 ? ' id="utterance-' + e.seq + '"' : "";
     const detailId = "turn-detail-" + index;
@@ -254,7 +318,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
       escape(e.text) + (e.origin ? line("由来", e.origin) : "") + '</td><td>' + (candidate || empty) + '</td><td>' + (humanClassification + decision || empty) +
       '</td><td>' + (humanExecution + execution + postStatus + applicationStatus + link || empty) + (row.responseMs === null ? "" : line("応答", Math.round(row.responseMs) + " ms")) +
-      '</td><td>' + (timing + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';
+      '</td><td>' + (timing + v26Timing + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';
   };
   if (!rows.length && !unmatched.length) return '<p class="muted">なし</p>';
   return (rows.length ? '<div class="turn-sheet"><table><thead><tr>' + ["No.", "話者", "時刻（JST）", "公開発話", "参照先・再観察", "発話分類・判断・方略", "処理結果・検証", "モデル呼び出し・時間", "保存された詳細"].map(h => '<th scope="col">' + escape(h) + '</th>').join("") +
