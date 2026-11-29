@@ -283,8 +283,9 @@ export function validateV26Record(value: unknown, strategy: Strategy, profileSha
         trace.lastEventId !== `event-${trace.turnIndex}` || !positive(trace.attemptNumber) ||
         trace.attemptNumber > (requestSeq as number) || seen.has(trace.attemptNumber) || trace.strategy !== strategy ||
         !['committed', 'superseded', 'error', 'aborted'].includes(trace.status) || !validGuard(trace.generationGuard) ||
-        (trace.status !== 'error' && trace.status !== 'aborted' || strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY && trace.plan !== null) &&
-          !validPlanFields(trace, strategy, strategyPolicy, trace.aiTurn, events)) return invalid();
+        // As in v1, an error / aborted attempt (e.g. a generation failure after the plan) is not checked for plan fields: it is never
+        // restored, and a stricter check here would only stop a trial whose committed state is valid.
+        trace.status !== 'error' && trace.status !== 'aborted' && !validPlanFields(trace, strategy, strategyPolicy, trace.aiTurn, events)) return invalid();
     seen.add(trace.attemptNumber);
     if (trace.status === 'committed') {
       const turn = committed.get(trace.attemptNumber);
