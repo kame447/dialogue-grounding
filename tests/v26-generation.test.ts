@@ -56,6 +56,8 @@ test("v26 instructions are shorter than v25 and keep the shared task rules", () 
   for (const rule of [/全体から細部へ/u, /相手の画面では配置も向きも違います/u, /こちらの画面では/u, /項目名/u, /引用.*命令/u]) {
     assert.match(common, rule);
   }
+  assert.match(common, /相手の口調に必ず合わせてください。/u);
+  assert.doesNotMatch(common, /相手がくだけた話し方なら、合わせてかまいません。/u);
   assert.doesNotMatch(common, /例えば|発話例|台詞例|「確かに」|「分かります」/u);
 });
 
