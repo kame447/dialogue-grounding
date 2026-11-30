@@ -5,7 +5,7 @@ import type {
   ApplyPartnerClaims, ApplyQuestionAnswers, ApplyReobservation, ApplyTurnOutcome, ApplyUptake, CreateV26Memory,
   LocalIssue, OwnConstrual, PartnerClaimKind, PartnerClaimInput, Quote, UnresolvedClaim, V26Memory, ValidateV26Memory,
 } from "./contract.ts";
-import { gateNamingMoves } from "./naming-gate.ts";
+import { gateNamingMoves, gateUnifiedNamingMoves } from "./naming-gate.ts";
 import type { NamingEvidence } from "./naming-gate.ts";
 import type { LocalHumanClaim } from "./prestage.ts";
 
@@ -159,6 +159,7 @@ const withQuotes = (previous: readonly Quote[], next: readonly Quote[]): Quote[]
   [...new Map([...previous, ...next].map(quote => [JSON.stringify([quote.turn, quote.speaker, quote.quote]), { ...quote }])).values()];
 
 function nameUpdates(memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutcome, hasQuote: (quote: Quote) => boolean) {
+  const unified = memory.version === V28_MEMORY_VERSION;
   const names = new Map(memory.common.names.map(entry => [entry.figureId, entry]));
   const { aiTurn, naming, proposal, proposalRecorded, publishedText, publicTurns } = outcome;
   for (const claim of outcome.namingEvidence?.humanClaims ?? []) {
@@ -172,7 +173,10 @@ function nameUpdates(memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutco
     names.set(figureId, { figureId, name: claim.name, status: "proposed_by_human", proposalTurn: claim.turn,
       agreementTurn: null, mode: null, residualMismatch: null });
   }
-  for (const move of gateNamingMoves(memory, naming, publicTurns, aiTurn, outcome.namingEvidence)) {
+  const confirmed = unified
+    ? gateUnifiedNamingMoves(memory, naming, publicTurns, aiTurn, outcome.namingEvidence?.offered ?? []).confirmed
+    : gateNamingMoves(memory, naming, publicTurns, aiTurn, outcome.namingEvidence);
+  for (const move of confirmed) {
     const { figureId, evidenceTurn, name, mode } = move;
     const previous = names.get(figureId);
     if (move.move === "retract" && previous) {
@@ -181,6 +185,8 @@ function nameUpdates(memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutco
     }
     if (move.move === "may_propose" && proposalRecorded && proposal?.figure === figureId && nonempty(proposal.name) &&
         publishedText.includes(proposal.name)) {
+      if (unified && previous?.status === "proposed_by_human" &&
+          proposal.name.normalize("NFKC").trim() === previous.name.normalize("NFKC").trim()) continue;
       names.set(figureId, { figureId, name: proposal.name, status: "proposed_by_ai", proposalTurn: aiTurn,
         agreementTurn: null, mode: null, residualMismatch: null });
       continue;
@@ -275,6 +281,32 @@ export const applyTurnOutcome = (memory: Parameters<ApplyTurnOutcome>[0], outcom
       tried: issue.tried.map(trial => answeredTrial(id, trial.turn, answers) ? { ...trial, answered: true } : trial),
       ...(v28 ? { parentCoverage: null } : {}) });
     issue.figures.forEach(figure => focusEvidence.add(figure));
+  }
+
+  if (v28) {
+    const coverage = outcome.parentCoverage;
+    const decisions = new Map(coverage?.decisions.map(({ issueId, decision }) => [issueId, decision]));
+    const stillAgreed = ({ figureId, name, agreementTurn }: NonNullable<LocalIssue["parentCoverage"]>["parents"][number]) => {
+      const entry = names.get(figureId);
+      return entry?.status === "agreed" && entry.name === name && entry.agreementTurn === agreementTurn;
+    };
+    for (const [id, issue] of issues) {
+      if (issue.parentCoverage && !issue.parentCoverage.parents.every(stillAgreed)) {
+        issues.set(id, { ...issue, parentCoverage: null });
+      }
+      const decision = decisions.get(id);
+      if (!decision || !coverage || !["open", "held", "carried"].includes(issue.state) ||
+          issue.tried.at(-1)?.turn === aiTurn || outcome.resolvedIssueIds.includes(id)) continue;
+      const scope = issue.figures.length ? issue.figures : coverage.slots;
+      const parents = scope.flatMap(figureId => {
+        const entry = names.get(figureId);
+        return entry?.status === "agreed" && entry.agreementTurn !== null
+          ? [{ figureId, name: entry.name, agreementTurn: entry.agreementTurn }] : [];
+      });
+      if (parents.length > 0 && parents.length === scope.length) {
+        issues.set(id, { ...issue, parentCoverage: { decision, turn: aiTurn, parents } });
+      }
+    }
   }
 
   const stated = new Set(outcome.statedConstrualIds);

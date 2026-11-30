@@ -256,7 +256,7 @@ function validGuard(value: V26TurnRecord['generationGuard']) {
     value.fallback === false && Array.isArray(value.violations) && value.violations.every(code => typeof code === 'string');
 }
 
-function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'executed'>, strategy: Strategy,
+function validPlanFields(value: Pick<V26TurnRecord, 'version' | 'plan' | 'intervention' | 'executed'>, strategy: Strategy,
   strategyPolicy: V26StrategyPolicy, aiTurn: number, events?: readonly V26Event[]) {
   const scoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
   return object(value.plan) && !Object.hasOwn(value, 'decisions') && Array.isArray(value.plan.troubles) &&
@@ -268,6 +268,9 @@ function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'e
         (events === undefined || request.turn < aiTurn && events[request.turn - 1]?.speaker === 'human');
     })) &&
     Array.isArray(value.plan.naming) && typeof value.plan.close === 'boolean' &&
+    (value.version === V28_RUNTIME_VERSION ? Array.isArray(value.plan.parentCoverage) && [...value.plan.parentCoverage].every(
+      decision => exact(decision, ['issueId', 'decision']) && typeof decision.issueId === 'string' &&
+        (decision.decision === 'covered' || decision.decision === 'keep')) : !Object.hasOwn(value.plan, 'parentCoverage')) &&
     ['none', 'move_on', 'hold', 'close'].includes(value.plan.humanLead) &&
     (value.plan.revisitIssueId === null || typeof value.plan.revisitIssueId === 'string') &&
     object(value.intervention) && value.intervention.strategy === strategy && Array.isArray(value.intervention.replaced) &&

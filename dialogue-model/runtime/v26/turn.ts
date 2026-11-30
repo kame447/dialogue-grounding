@@ -17,7 +17,7 @@ import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { agreedNamesFromLedger, JevTurnError, normalizeGenerationErrorCode } from '../v2/jev-turn.ts';
 import {
   V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_STATE_VERSION, V26_RUNTIME_VERSION,
-  V26_STATE_VERSION, V26_STRATEGY_POLICY, V28_STATE_VERSION,
+  V26_STATE_VERSION, V26_STRATEGY_POLICY, V28_MEMORY_VERSION, V28_STATE_VERSION,
 } from './contract.ts';
 import type {
   ChatClientLike, ExecutedHandling, GenerationInput, GenerationResult, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
@@ -30,7 +30,7 @@ import {
   applyPartnerClaims, applyQuestionAnswers, applyReobservation, applyTurnOutcome, applyUnresolvedClaims, applyUptake,
 } from './memory.ts';
 import { buildGenerationContext } from './memo-view.ts';
-import { gateNamingMoves, matchesEliminationScope } from './naming-gate.ts';
+import { gateNamingMoves, gateUnifiedNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
 import { isV27Runtime, isV28Runtime } from './profile.ts';
@@ -120,7 +120,8 @@ function nextFocus(memory: V26Memory, claims: readonly PartnerClaimInput[], exec
   return seen.size === 1 ? [...seen][0] : memory.common.currentFigure;
 }
 
-function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[], eliminationIdentified: string | null) {
+function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[], eliminationIdentified: string | null,
+  slots: readonly string[]) {
   type Candidate = Parameters<typeof requestPlan>[1]['namingCandidates'][number];
   const offered: Candidate[] = [];
   for (const { status, figureId, name, proposalTurn } of memory.common.names) {
@@ -134,6 +135,18 @@ function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[
       : eliminationIdentified !== null && matchesEliminationScope(claim.targets, eliminationIdentified, agreed)
         ? eliminationIdentified : null;
     if (figureId !== null) offered.push({ figureId, name: claim.name, proposalTurn: claim.turn, proposedBy: 'human' });
+  }
+  if (memory.version === V28_MEMORY_VERSION && memory.unresolvedClaims) {
+    // An unresolved name is an option for Jev. It never enters the name ledger as a proposal.
+    for (const { aspect, name, quote, targets, turn } of [...memory.unresolvedClaims].reverse()) {
+      if (aspect !== 'name' || !name || !quote.includes(name)) continue;
+      const figureId = targets.length === 1 ? targets[0]
+        : eliminationIdentified !== null && matchesEliminationScope(targets, eliminationIdentified, agreed)
+          ? eliminationIdentified : null;
+      if (figureId === null || !slots.includes(figureId) || agreed.has(figureId) ||
+          offered.some(candidate => candidate.figureId === figureId && candidate.name === name)) continue;
+      offered.push({ figureId, name, proposalTurn: turn, proposedBy: 'human' });
+    }
   }
   return offered;
 }
@@ -394,9 +407,20 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       });
       trace.troubles = candidates;
       const inTurn = new Set(candidates.map(candidate => candidate.issueId));
-      const openIssues = memory.common.issues.filter(issue => ['open', 'held', 'carried'].includes(issue.state) && !inTurn.has(issue.id))
-        .map(({ id, kind, point, figures, state }) => ({ id, kind, point, figures, state }));
-      const priorNames = namingCandidates(memory, verifiedHuman, eliminationIdentified);
+      const earlierIssues = activeIssues.filter(issue => !inTurn.has(issue.id));
+      const namedIssues = unified ? earlierIssues.flatMap(({ id, kind, point, figures, state, tried, parentCoverage }) => {
+        const scope = figures.length ? figures : slots;
+        if (parentCoverage !== null || !scope.length || !scope.every(figureId => Object.hasOwn(agreedNames, figureId))) return [];
+        return [{ id, kind, point, figures, state, tried, parents: scope.map(figureId => ({ figureId, name: agreedNames[figureId] })) }];
+      }) : [];
+      const coverageEligible = new Set(namedIssues.map(issue => issue.id));
+      const openIssues = earlierIssues.filter(issue => !unified || (
+        !coverageEligible.has(issue.id) && issue.parentCoverage?.decision !== 'covered' &&
+        (issue.tried.at(-1)?.turn ?? lastAi) < lastAi &&
+        (issue.state === 'held' || issue.state === 'carried' || issue.parentCoverage?.decision === 'keep' ||
+          memory.qa.some(pair => pair.issueId === issue.id && pair.askedBy === 'ai' && pair.status === 'open'))
+      )).map(({ id, kind, point, figures, state, tried }) => ({ id, kind, point, figures, state, ...(unified ? { tried } : {}) }));
+      const priorNames = namingCandidates(memory, verifiedHuman, eliminationIdentified, slots);
       const context = view();
       const planHistory = publicInputWindow(turns, lastAi, [...context.outsideQuotes,
         ...priorNames.map(candidate => ({ turn: candidate.proposalTurn }))]);
@@ -406,6 +430,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         troubles: candidates, memoState: JSON.stringify({ ...context.memo, answeredQa,
           ...(unified ? { unresolvedClaims: memory.unresolvedClaims } : {}) }), publicTurns: planHistory, openIssues,
         eliminationIdentified, namingCandidates: priorNames, slots, agreedNames, strategyPolicy,
+        ...(unified ? { unifiedJudgment: true, namedIssues } : {}),
       }, sharedCall);
       timings.plan = planResponse.evidence.latencyMs ?? 0;
       trace.planEvidence = planResponse.evidence;
@@ -414,8 +439,10 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       trace.plan = planResponse.plan;
       const withRevisit = addRevisit(planResponse.plan, candidates, memory, issueScoped);
       trace.troubles = withRevisit.troubles;
-      const namingEvidence = { humanClaims, signals: prestage.signals };
-      const naming = gateNamingMoves(memory, withRevisit.plan.naming, turns, aiTurn, namingEvidence);
+      const namingEvidence = { humanClaims, signals: prestage.signals, ...(unified ? { offered: priorNames } : {}) };
+      const gatedNaming = unified ? gateUnifiedNamingMoves(memory, withRevisit.plan.naming, turns, aiTurn, priorNames) : null;
+      if (gatedNaming) trace.namingGate = gatedNaming.decisions;
+      const naming = gatedNaming?.confirmed ?? gateNamingMoves(memory, withRevisit.plan.naming, turns, aiTurn, namingEvidence);
       const { executed, record, close } = applyStrategy({ ...withRevisit.plan, naming }, withRevisit.troubles, strategy, strategyPolicy);
       trace.intervention = record;
       trace.executed = executed;
@@ -470,7 +497,8 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const resolvedIssueIds = candidates.flatMap(candidate => candidate.issueId !== null && planResponse.plan!.troubles.some(item =>
         item.source === candidate.id && item.handling === 'none') ? [candidate.issueId] : []);
       const updated = applyTurnOutcome(memory, { aiTurn, publicTurns: [...turns, { turn: aiTurn, speaker: 'ai', text }],
-        troubles: withRevisit.troubles, resolvedIssueIds, executed, naming, namingEvidence, publishedText: text,
+        troubles: withRevisit.troubles, resolvedIssueIds, executed, naming: unified ? withRevisit.plan.naming : naming, namingEvidence, publishedText: text,
+        ...(unified ? { parentCoverage: { slots, decisions: planResponse.plan.parentCoverage ?? [] } } : {}),
         proposal: proposedName, proposalRecorded, statedConstrualIds, currentFigure: nextFocus(memory, verifiedHuman, executed, naming),
       });
       const textSha256 = extractionDigest(text);

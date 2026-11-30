@@ -1,8 +1,10 @@
-import type { AgreementMode, FigureId, HumanSignal, NamingMove, PartnerClaimInput, PublicTurn, Quote, Turn, V26Memory } from "./contract.ts";
+import type { AgreementMode, FigureId, HumanSignal, NamingGateDecision, NamingMove, PartnerClaimInput, PublicTurn, Quote,
+  RequestPlan, Turn, V26Memory } from "./contract.ts";
 
 export type NamingEvidence = Readonly<{
   humanClaims: readonly PartnerClaimInput[];
   signals: readonly HumanSignal[];
+  offered?: Parameters<RequestPlan>[1]["namingCandidates"];
 }>;
 
 type GroundedNamingMove =
@@ -85,4 +87,50 @@ export function gateNamingMoves(
     }
   }
   return confirmed;
+}
+
+export function gateUnifiedNamingMoves(
+  memory: V26Memory, naming: readonly NamingMove[], publicTurns: readonly PublicTurn[], aiTurn: Turn,
+  offered: NonNullable<NamingEvidence["offered"]>,
+): { confirmed: GroundedNamingMove[]; decisions: NamingGateDecision[] } {
+  const sources = new Map(publicTurns.filter(turn => turn.turn < aiTurn).map(turn => [turn.turn, turn]));
+  const previousAi = publicTurns.reduce((latest, turn) => turn.speaker === "ai" && turn.turn < aiTurn
+    ? Math.max(latest, turn.turn) : latest, 0);
+  const names = new Map(memory.common.names.map(entry => [entry.figureId, entry]));
+  const confirmed: GroundedNamingMove[] = [];
+  const decisions: NamingGateDecision[] = [];
+
+  function check(move: NamingMove): GroundedNamingMove | string {
+    const { figureId, name, evidenceTurn, mode } = move;
+    const previous = names.get(figureId);
+    if (move.move === "retract") {
+      if (previous?.status !== "agreed") return "not_agreed";
+      if (name !== null && name !== previous.name) return "retraction_name_mismatch";
+      if (evidenceTurn === null || sources.get(evidenceTurn)?.speaker !== "human") return "evidence_not_public_human";
+      if (evidenceTurn <= (previous.agreementTurn ?? 0)) return "evidence_before_agreement";
+      return { ...move, move: "retract", name: previous.name };
+    }
+    if (previous?.status === "agreed") return "already_agreed";
+    if (move.move === "may_propose") return { ...move, move: "may_propose", name: null, evidenceTurn: null };
+    if (move.move !== "agree" || !name?.trim() || mode === null || evidenceTurn === null) return "missing_fields";
+    if (previous?.status === "withdrawn" && evidenceTurn <= previousAi) return "withdrawn_evidence_before_ai_turn";
+    const candidate = offered.find(proposal => proposal.figureId === figureId && proposal.name === name &&
+      proposal.proposalTurn === move.proposalTurn && proposal.proposedBy === move.proposedBy &&
+      (proposal.proposedBy === "human" ? evidenceTurn === proposal.proposalTurn : evidenceTurn > proposal.proposalTurn));
+    if (!candidate) return "not_offered";
+    const proposal = sources.get(candidate.proposalTurn);
+    if (proposal?.speaker !== candidate.proposedBy || !proposal.text.includes(name)) return "proposal_not_public";
+    if (sources.get(evidenceTurn)?.speaker !== "human") return "evidence_not_public_human";
+    return { ...move, move: "agree", name, mode, proposalTurn: candidate.proposalTurn };
+  }
+
+  for (const move of naming) {
+    if (move.move === "none") continue;
+    const result = check(move);
+    const reason = typeof result === "string" ? result : null;
+    const { figureId, name, evidenceTurn, mode } = move;
+    decisions.push({ figureId, move: move.move, name, evidenceTurn, mode, result: reason === null ? "confirmed" : "dropped", reason });
+    if (typeof result !== "string") confirmed.push(result);
+  }
+  return { confirmed, decisions };
 }

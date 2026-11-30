@@ -1,5 +1,5 @@
 import { literalSpan } from "../judgment/public-evidence.mjs";
-import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "./contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V28_MEMORY_VERSION } from "./contract.ts";
 import type { BuildTroubleCandidates, FigureId, HumanSignalKind, LocalIssue, PartnerClaimInput, QuestionAnswer, Quote, TroubleCandidate, TroubleKind } from "./contract.ts";
 
 const shapeAspects = new Set(["referent", "part", "contour", "orientation", "position", "construal", "name"]);
@@ -34,6 +34,7 @@ const normalizeName = (name: string) => name.normalize("NFKC").trim();
 const compatible = (a: readonly FigureId[], b: readonly FigureId[]) => !a.length || !b.length || a.some(f => b.includes(f));
 
 export const buildTroubleCandidates: BuildTroubleCandidates = ({ memory, claims, qa, publicTurns, signals, agreedNames, slots, latestTurn, strategyPolicy }) => {
+  const unified = memory.version === V28_MEMORY_VERSION;
   const previousAi = publicTurns.reduce((latest, turn) =>
     turn.speaker === "ai" && turn.turn <= latestTurn ? Math.max(latest, turn.turn) : latest, 0);
   const recentHuman = new Map(publicTurns.filter(t => t.speaker === "human" && t.turn > previousAi && t.turn <= latestTurn).map(t => [t.turn, t]));
@@ -62,7 +63,7 @@ export const buildTroubleCandidates: BuildTroubleCandidates = ({ memory, claims,
 
   function add(kind: TroubleKind, figures: readonly FigureId[], point: string, quotes: readonly Quote[],
     issueId: string | null = null, fresh = freshConflict.has(kind)) {
-    const scoped = [...new Set(figures.filter(f => slots.includes(f) && (fresh || !agreed.has(f))))];
+    const scoped = [...new Set(figures.filter(f => slots.includes(f) && (unified || fresh || !agreed.has(f))))];
     const existing = candidates.find(c => c.issueId === issueId && c.kind === kind && c.point === point &&
       c.figures.length === scoped.length && c.figures.every(f => scoped.includes(f)));
     if (!existing) candidates.push({ kind, figures: scoped, point, evidence: quotes, issueId, judgmentRelevant: true });
@@ -123,7 +124,7 @@ export const buildTroubleCandidates: BuildTroubleCandidates = ({ memory, claims,
     const kind = kinds.get(claim);
     const signaled = signalByTurn.get(claim.turn)?.kind;
     if (signaled && (signaled === kind || (signaled === "explicit_mismatch" && kind === "denial_or_retraction" && claim.act === "deny"))) continue;
-    if (kind && (!targets.length || targets.some(f => !agreed.has(f)) || freshConflict.has(kind))) {
+    if (kind && (unified || !targets.length || targets.some(f => !agreed.has(f)) || freshConflict.has(kind))) {
       add(kind, targets, quote, [asQuote(claim)]);
     }
   }
@@ -160,15 +161,17 @@ export const buildTroubleCandidates: BuildTroubleCandidates = ({ memory, claims,
     const attempts = evidence.filter(c => c.answersTurn === question.questionTurn && c.answersChecked === "no" &&
       c.act !== "ask" && c.act !== "acknowledge" && c.act !== "unknown" && compatible(c.targets, question.figures));
     if (!partial.length && !attempts.length) continue;
-    if (eliminationIdentified && identityQuestions.includes(question) && question.figures.includes(eliminationIdentified)) continue;
-    if (question.figures.length && question.figures.every(f => agreed.has(f))) continue;
+    if (!unified && (
+      eliminationIdentified && identityQuestions.includes(question) && question.figures.includes(eliminationIdentified) ||
+      question.figures.length && question.figures.every(f => agreed.has(f))
+    )) continue;
     const replyQuotes = pieces(partial, attempts.map(asQuote));
     if (candidates.some(c => c.evidence.some(q => replyQuotes.some(r => r.turn === q.turn &&
       r.speaker === q.speaker && literalSpan(q.quote, r.quote) !== null)))) continue;
     add("insufficient_answer", question.figures, question.questionQuote, pieces(questionEvidence(question), replyQuotes));
   }
 
-  const applicable = candidates.filter(c => c.issueId !== null || c.kind !== "unidentified_referent" ||
+  const applicable = candidates.filter(c => unified || c.issueId !== null || c.kind !== "unidentified_referent" ||
     !eliminationIdentified || !c.figures.includes(eliminationIdentified));
   return { candidates: applicable.map((candidate, index) => ({ ...candidate, id: `trouble:${latestTurn}:${index + 1}` })), eliminationIdentified };
 };

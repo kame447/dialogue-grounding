@@ -240,6 +240,9 @@ export type NamingMove = Readonly<{
   name: string | null;
   evidenceTurn: Turn | null;
   mode: AgreementMode | null;
+  /** v28 agreements retain the selected candidate's source. */
+  proposalTurn?: Turn;
+  proposedBy?: "ai" | "human";
 }>;
 /** v28 adds `tried` (the issue's handling history) for Jev; absent before v28. */
 export type OpenIssueRef = Readonly<Pick<LocalIssue, "id" | "kind" | "point" | "figures" | "state"> & { tried?: LocalIssue["tried"] }>;
@@ -445,6 +448,7 @@ export type ApplyTurnOutcome = (memory: V26Memory, outcome: Readonly<{
   troubles: readonly TroubleCandidate[];
   /** v1.2: issue ids Jev judged settled this turn (a candidate with issueId whose plan handling was "none"). */
   resolvedIssueIds: readonly string[];
+  parentCoverage?: Readonly<{ slots: readonly FigureId[]; decisions: NonNullable<V26Plan["parentCoverage"]> }>;
   publishedText: string; proposal: GenerationOutput["proposedName"]; proposalRecorded: boolean;
   statedConstrualIds: readonly string[]; currentFigure: FigureId | null;
 }>) => V26Memory;
