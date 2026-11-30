@@ -245,7 +245,7 @@ type SettingsIndex = {
   saveReceptionPostGenerationCheck(input: unknown): Promise<unknown>;
   listFigurePresets: FigurePresetPort['list']; readFigurePreset: FigurePresetPort['read']; saveFigurePreset: FigurePresetPort['save'];
 };
-const SAVE_ERRORS = ['conflict', 'invalid', 'protocol_unconfigured', 'unavailable', 'three_figures_required'];
+const SAVE_ERRORS = ['conflict', 'invalid', 'protocol_unconfigured', 'unavailable', 'three_figures_required', 'overlapping_figures'];
 function saveResult(value: unknown) {
   const v = structuredClone(value) as { ok?: unknown; error?: unknown };
   if (v?.ok === true) return { ok:true as const };

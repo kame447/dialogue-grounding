@@ -34,9 +34,10 @@ test('settings: every input sits inside its label and fieldset, the two history 
   for (const input of form.matchAll(/<input type="(radio|checkbox)"[^>]*>/g)) {
     const before = form.slice(0, input.index); assert.ok(before.lastIndexOf('<label>') > before.lastIndexOf('</label>'), input[0]);
   }
-  // The original eight setting groups now contain two nested figure-selection groups.
-  assert.equal((form.match(/<fieldset[ >]/g) ?? []).length, 10);
-  assert.equal((form.match(/<legend>/g) ?? []).length, 10);
+  // Allocation is implicit; the seven setting groups contain two nested figure-selection groups.
+  assert.equal((form.match(/<fieldset[ >]/g) ?? []).length, 9);
+  assert.equal((form.match(/<legend>/g) ?? []).length, 9);
+  assert.doesNotMatch(form, /図形セットの割付|name="figureSetPolicy"/u);
   for (const [legend, name] of [['1回目（3図形）', 'figureIds'], ['2回目（3図形）', 'secondFigureIds']]) {
     const group: string | undefined = form.split(`<legend>${legend}</legend>`)[1]?.split('</fieldset>')[0];
     assert.ok(group, legend);

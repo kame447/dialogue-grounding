@@ -97,7 +97,8 @@ export type SettingsView = {
 };
 export type SettingsSaveResult = { ok: true } | { ok: false; error: string };
 export type ProtocolFormFields = Omit<ProtocolFields, 'figureSelection'> & {
-  figureSelection: ProtocolFigureSelection | ({ mode: 'managed_preset' } & FigurePresetReference);
+  figureSelection: ProtocolFigureSelection | ({ mode: 'managed_preset' } & FigurePresetReference)
+    | { mode: 'managed_preset_pair'; presets: readonly [FigurePresetReference, FigurePresetReference] };
 };
 export type ProtocolFormInput = { expectedRevision: number; fields: ProtocolFormFields };
 /** Researcher settings; every save is compare-and-swap on its own revision. */
