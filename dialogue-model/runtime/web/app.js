@@ -553,10 +553,15 @@ function renderProgress() {
     else typingTimer = setTimeout(renderProgress, remaining);
   }
   const retryingMessage = pending.some((item) => item.status !== "accepted" && item.retryAt);
+  // The queue can stay busy with private work after a reply is visible.
+  // Only an outstanding reply or a new local message belongs in the chat log.
+  const replyWaiting = chatWaiting() && (current?.replyPending !== false || unconfirmedMessage());
   const showDots = !reviewing && !chatStalled && !retryingMessage &&
-    (openingPending() || (chatWaiting() && current?.aiStatus !== "error"));
+    (openingPending() || (replyWaiting && current?.aiStatus !== "error"));
   renderTyping(showDots);
-  const delayed = current?.recovering === true
+  const delayed = dialogueOpen() && !replyWaiting && current?.replyPending === false
+    ? "会話の記録の処理に時間がかかっています。入力した内容は保持されています。"
+    : current?.recovering === true
     ? "応答に時間がかかっています。自動で再試行しています。入力した内容は保持されています。"
     : "応答に時間がかかっています。入力した内容は保持されています。";
   const message = reviewing ? "" : dialogueOpen() && dialogueStopped() ? "会話を中断しました。"

@@ -2539,6 +2539,7 @@ test(`${version} makes publication durable before display and waits for memory b
     await write.promise;
     const before = h.liveTrial().getState();
     assert.equal(before.events.length, 2);
+    assert.equal(before.replyPending, true);
     assert.ok(!transport.textPhases.includes('ai_extraction'));
     releaseWrite.resolve();
     await jsonOk(await first);
@@ -2548,8 +2549,11 @@ test(`${version} makes publication durable before display and waits for memory b
     assert.equal(durable.queueState.privateState.deferredAiExtraction.eventId, durable.events.at(-1).id);
     const visible = (await jsonOk(await h.request('state'))).trial;
     assert.equal(visible.events.at(-1).text, p5Reading);
+    assert.equal(visible.busy, true);
+    assert.equal(visible.replyPending, false);
     assert.doesNotMatch(JSON.stringify(visible), /deferredAiExtraction|publicTurnsSha256|graphRevision/u);
     await jsonOk(await h.request('message', { expectedRecordId: id, text: p5Support, clientId: 'v20-second' }));
+    assert.equal((await jsonOk(await h.request('state'))).trial.replyPending, true);
     assert.equal(transport.textPhases.filter(phase => phase === 'dialogue').length, 1);
     const duplicate = await jsonOk(await h.request('message', { expectedRecordId: id, text: p5Support, clientId: 'v20-second' }));
     assert.equal(duplicate.eventId, 'event-4');

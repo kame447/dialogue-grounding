@@ -839,6 +839,8 @@ export async function createNamingTaskV2({
       const cutoff = pendingPublicationId === null ? -1 : visibleEvents.findIndex(event => event.id === pendingPublicationId);
       const savingSubmission = humanSubmission !== null && !humanSubmissionDurable;
       const thinking = recovery === "active" && (recovering || savingSubmission || cutoff >= 0 || queue.isRunning() || Boolean(aiSubmitting));
+      // A published reply is distinct from the queue's internal extraction/save work.
+      const replyPending = !closedDurable && (openingUnavailable || pendingPublicationId !== null || snapshot.pendingHumanEventIds.length > 0);
       const visibleResult = resultDurable ? result : null;
       return clone({
         // No seed or seed-derived trial id: either would let a client regenerate the boards and key.
@@ -849,7 +851,7 @@ export async function createNamingTaskV2({
         ...(dialogueRecoveryEnabled || recovering ? { dialogueRecovery: recovery } : {}),
         ...(recovering ? { recovering: true } : {}),
         status: visibleResult ? "completed" : closedDurable ? "submitting" : "dialogue",
-        busy: thinking,
+        busy: thinking, replyPending,
         // Participant-facing result: own slots and names only, never figure ids.
         ...(visibleResult ? { result: { provisional: visibleResult.provisional, success: visibleResult.success, matchedCount: visibleResult.matchedCount, total: visibleResult.total,
           figures: visibleResult.figures.map(({ human, ai, matched }) => ({ human: { slot: human.slot, rawName: human.rawName }, ai: { rawName: ai.rawName }, matched })) } } : {}),
