@@ -1,0 +1,63 @@
+import type { FigureId, OwnConstrual, PublicTurn, TerraFigureView, Turn, V26Memory } from "./contract.ts";
+
+type TerraConstrual = Readonly<Pick<OwnConstrual, "id" | "noun" | "description" | "status" | "fits" | "misfits"> & {
+  updatedThisTurn?: true;
+  publiclyStated?: true;
+}>;
+
+type FigureMaterial = Pick<TerraFigureView, "figureId" | "shape" | "name">;
+type TerraGenerationFigure = Readonly<Pick<FigureMaterial, "figureId" | "shape"> & {
+  construals: readonly TerraConstrual[];
+  name: Pick<NonNullable<FigureMaterial["name"]>, "name" | "status"> | null;
+  canPropose: boolean;
+}>;
+
+export type TerraGenerationMemo = Readonly<{
+  figures: readonly TerraGenerationFigure[];
+  topicFigureCandidate?: FigureId;
+}>;
+
+function latestTopicCandidate(latest: PublicTurn | undefined, claims: V26Memory["partner"], figures: readonly FigureMaterial[]) {
+  if (latest?.speaker !== "human") return undefined;
+  // A verified local target is a tentative topic cue, never an identification or a plan target.
+  const candidates = new Set(claims.filter(claim => claim.turn === latest.turn &&
+    claim.quote.trim() && latest.text.includes(claim.quote)).flatMap(claim => claim.candidateFigures));
+  const [candidate] = candidates;
+  return candidates.size === 1 && figures.some(figure => figure.figureId === candidate) ? candidate : undefined;
+}
+
+function currentConstruals(own: V26Memory["own"], figureId: FigureId, aiTurn: Turn): TerraConstrual[] {
+  return own.filter(entry => entry.figureId === figureId && entry.updatedTurn <= aiTurn &&
+    (entry.status === "current" || entry.updatedTurn === aiTurn))
+    .map(({ id, noun, description, status, fits, misfits, updatedTurn, publiclyStated }) => ({
+      id, noun, description, status, fits, misfits,
+      ...(updatedTurn === aiTurn ? {
+        updatedThisTurn: true as const,
+        ...(publiclyStated !== null && publiclyStated < aiTurn ? { publiclyStated: true as const } : {}),
+      } : {}),
+    }));
+}
+
+/** Project only Terra's generation material. The caller has already built the Jev figure geometry and name state. */
+export function buildTerraMemo({ events, memory, figures, canPropose, aiTurn }: Readonly<{
+  events: readonly PublicTurn[];
+  memory: V26Memory;
+  figures: readonly FigureMaterial[];
+  canPropose: readonly FigureId[];
+  aiTurn: Turn;
+}>): Readonly<{ publicTurns: readonly PublicTurn[]; memo: TerraGenerationMemo }> {
+  const publicTurns = events.filter(event => event.turn < aiTurn).sort((a, b) => a.turn - b.turn)
+    .map(({ turn, speaker, text }) => ({ turn, speaker, text }));
+  const topicFigureCandidate = latestTopicCandidate(publicTurns.at(-1), memory.partner, figures);
+  return {
+    publicTurns,
+    memo: {
+      figures: figures.map(({ figureId, shape, name }) => ({
+        figureId, shape, construals: currentConstruals(memory.own, figureId, aiTurn),
+        name: name === null ? null : { name: name.name, status: name.status },
+        canPropose: name?.status !== "agreed" && canPropose.includes(figureId),
+      })),
+      ...(topicFigureCandidate === undefined ? {} : { topicFigureCandidate }),
+    },
+  };
+}
