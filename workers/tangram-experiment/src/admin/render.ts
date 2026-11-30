@@ -443,7 +443,7 @@ function renderPreparedObservations(view: SettingsView, status: PreparedObservat
   if (status.errorCode === 'configuration_changed' || status.protocolRevision !== (view.protocol?.revision ?? null)) {
     return heading + '<p class="bad">設定が変わりました。設定画面を開き直してください。</p>';
   }
-  if (!status.supported) return heading + '<p>現在の設定は事前準備の対象外です。</p>';
+  if (!status.supported) return '';
   if (status.protocolRevision === null) return heading + '<p>先にプロトコルを保存してください。</p>';
   const missing = !status.orders.length || status.orders.some(row => row.ready === 0);
   const pending = status.orders.some(row => row.queued + row.preparing > 0);

@@ -102,11 +102,21 @@ test('settings page shows order counts and the explicit preparation action witho
   assert.doesNotMatch(html, /PRIVATE|cacheKey|<script|\son\w+=/u); assert.deepEqual(f.calls, [{ op: 'settings' }, { op: 'status' }]);
 });
 
-test('empty, pending, unsupported and stale preparation states have actionable minimal messages', async () => {
+test('settings hides the entire preparation section when stock is not needed', async () => {
+  const f = fixture();
+  f.setStatus({ ...status, supported: false, orders: [] });
+  const response = await handleAdmin(get('/admin/reception-settings'), f.deps);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.doesNotMatch(html, /初回観察メモ|事前準備の対象外|reception-settings\/observations/u);
+  assert.match(html, /action="\/admin\/reception-settings\/protocol"/u);
+  assert.deepEqual(f.calls, [{ op: 'settings' }, { op: 'status' }]);
+});
+
+test('empty, pending and stale preparation states have actionable minimal messages', async () => {
   const cases: [PreparedObservationPoolStatus, string, boolean][] = [
     [{ ...status, orders: [{ ...status.orders[0], ready: 0, queued: 0 }] }, '受付を許可する前に、観察メモを準備してください。', true],
     [{ ...status, orders: [{ ...status.orders[0], ready: 0 }] }, '受付を許可する前に、観察メモの準備完了を待ってください。', true],
-    [{ ...status, supported: false }, '現在の設定は事前準備の対象外です。', false],
     [{ ...status, protocolRevision: 1 }, '設定が変わりました。', false],
     [{ ...status, errorCode: 'preparation_failed' }, '一部の観察メモを準備できませんでした。', true],
     [{ ...status, errorCode: 'preparation_interrupted' }, '準備が中断されました。', true],
