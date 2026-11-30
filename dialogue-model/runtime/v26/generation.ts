@@ -27,7 +27,7 @@ const MEMO_GUIDE = [
   "【問い】答えていない相手の問いと、答えを待つ自分の問いは、引用と手番で確認してください。",
 ].join("\n");
 
-const HANDLING_INSTRUCTIONS = {
+export const HANDLING_INSTRUCTIONS = {
   repair_now: "この論点を今、はっきり扱ってください。尋ねる、自分の説明を言い直す、候補を示し直すなど、相手が応じやすい方法で、扱う点を一つに絞ってください。",
   revisit: "前に途中になっていた話に戻ることを自然に伝えてから、その点を一つ扱ってください。",
   hold: "相手の話をごく自然に受け止めつつ、この論点について分かった・違う・決めた、のどれも言い切らないでください。質問をしたり保留を宣言したりせず、相手が続けて話せる余地を残してください。ここでは、相手が挙げた特徴や見立てを短く繰り返すだけにするか、自分に見えている候補を控えめに添える程度にしてかまいません。",
@@ -90,7 +90,7 @@ function handlingInstruction(handling: ExecutedHandling, input: GenerationInput)
   return "残っている食い違いを短く伝え、互いに分かる呼び方で進められるか相談してください。";
 }
 
-function closeInstruction(close: NonNullable<GenerationInput["close"]>): string {
+export function closeInstruction(close: NonNullable<GenerationInput["close"]>): string {
   const action = close.initiator === "ai" ? "ここで対話を終えてよいか、相手に尋ねてください。" : "ここで対話を終えたいという相手の希望を短く受け止めてください。";
   const unresolved = close.unresolvedFigures.length > 0 ? "名前が決まっていない図形が残っていることを短く伝えてください。" : "";
   return `【終了の指示】${action}${unresolved}`;
