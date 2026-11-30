@@ -227,6 +227,33 @@ test("an unresolved partner proposal stays a separate source beside the AI's lat
   assert.equal(entry.proposalTurn, 1, "Jev chose the partner's proposal as the source");
 });
 
+test("a partner who withdraws the agreed name and proposes another in the same turn can agree on the new name", async () => {
+  const replace = "「小舟」は取り消します。「帆船」にしましょう。";
+  const withdrawal: Step = { human: [replace], claims: [claim(replace, "name", [a], "name_propose", { name: "帆船" })],
+    choose: () => ({ naming_0: "retract_3" }), generated: generation("はい、新しいほうにしましょう。") };
+  const confirmation: Step = { human: ["はい、新しいほうで決まりです。"], claims: [],
+    choose: agree(a, "帆船", "human"), generated: generation("「帆船」で決まりですね。") };
+  const [agreed, withdrawn, renamed] = await run([partnerName("小舟"), withdrawal, confirmation]);
+  assert.equal(agreed.memory.common.names.find(entry => entry.figureId === a)?.status, "agreed");
+  // The retraction applies, and the new verified proposal of the same turn stays the partner's pending proposal.
+  assert.deepEqual(withdrawn.memory.common.names.find(entry => entry.figureId === a),
+    { figureId: a, name: "帆船", status: "proposed_by_human", proposalTurn: 3, agreementTurn: null, mode: null, residualMismatch: null });
+  assert.notEqual(withdrawn.ledger?.[a]?.status, "agreed");
+  const entry = renamed.memory.common.names.find(name => name.figureId === a);
+  assert.equal(entry?.status, "agreed");
+  assert.equal(entry.name, "帆船");
+  assert.equal(entry.proposalTurn, 3);
+  assert.deepEqual(renamed.ledger?.[a], { status: "agreed", name: "帆船" });
+});
+
+test("a withdrawal without a new name revives no earlier proposal", async () => {
+  const withdraw = "やっぱり「小舟」は取り消します。";
+  const withdrawal: Step = { human: [withdraw], claims: [claim(withdraw, "name", [a], "name_reject", { answersPreviousAi: true })],
+    choose: () => ({ naming_0: "retract_3" }), generated: generation("わかりました、取り下げます。") };
+  const [, withdrawn] = await run([partnerName("小舟"), withdrawal]);
+  assert.equal(withdrawn.memory.common.names.find(entry => entry.figureId === a)?.status, "withdrawn");
+});
+
 test("v28 offers a revisit only after a turn away, with the recorded handling and open question or hold", async () => {
   const q = "先は細いですか。";
   const ask = { ...difficulty([a]), generated: generation(q), aiClaims: [claim(q, "question", [a], "ask")] };

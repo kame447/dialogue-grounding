@@ -181,6 +181,21 @@ function nameUpdates(memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutco
     const previous = names.get(figureId);
     if (move.move === "retract" && previous) {
       names.set(figureId, { ...previous, status: "withdrawn" });
+      // v28: the partner may withdraw the agreed name and propose another one in the same turn. The proposal loop above skipped
+      // that verified proposal (the figure was still agreed), so it stays the partner's pending proposal for the next plan.
+      // Proposals from before the agreement are not revived.
+      if (unified) {
+        const agreedName = previous.name.normalize("NFKC").trim();
+        let replacement: { name: string; turn: number } | null = null;
+        for (const claim of outcome.namingEvidence?.humanClaims ?? []) {
+          if (claim.speaker !== "human" || claim.verified === false || claim.act !== "name_propose" || claim.targets.length !== 1 ||
+              claim.targets[0] !== figureId || !nonempty(claim.name) || !claim.quote.includes(claim.name) || claim.turn >= aiTurn ||
+              claim.turn <= (previous.agreementTurn ?? 0) || !hasQuote(claim) || claim.name.normalize("NFKC").trim() === agreedName) continue;
+          if (!replacement || claim.turn >= replacement.turn) replacement = { name: claim.name, turn: claim.turn };
+        }
+        if (replacement) names.set(figureId, { figureId, name: replacement.name, status: "proposed_by_human",
+          proposalTurn: replacement.turn, agreementTurn: null, mode: null, residualMismatch: null });
+      }
       continue;
     }
     if (move.move === "may_propose" && proposalRecorded && proposal?.figure === figureId && nonempty(proposal.name) &&
