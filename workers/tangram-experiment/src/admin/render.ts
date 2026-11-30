@@ -428,7 +428,7 @@ const ORDER_CHOICES: [string, string, string][] = [['rf-be', 'repair-first,bypas
 const SETTING_CHOICES: [string, string, [string, string][]][] = [
   ['seedPolicy', 'seed', [['shared', '全試行で同じ'], ['per_trial', '試行ごとに別']]],
   ['referenceMemory', '参照メモリ', [['on', 'ON'], ['off', 'OFF']]],
-  ['betweenTrials', '試行の間', [['none', '指定なし'], ['questionnaire_required', 'アンケートの提出後に次へ（対象：provisional-v0、研究者未承認の仮項目）']]],
+  ['betweenTrials', '試行の間', [['none', '指定なし'], ['questionnaire_required', 'アンケートの提出後に次へ（対象：provisional-v1（旧版v0も有効）、研究者未承認の仮項目）']]],
   ['rotationMode', '回転', ROTATION_CHOICES.map(choice => [choice.value, choice.form])],
   ['receptionNumberFormat', '受付番号', [['daily_seq3', '日ごとの3桁の連番']]],
 ];

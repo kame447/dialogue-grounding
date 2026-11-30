@@ -11,7 +11,8 @@ import { createTrialV2, participantView, ROTATION_MODES } from "../stimuli/scatt
 import { validateResolvedFigureSelection } from "../stimuli/figure-bank.ts";
 import { NamingTaskError } from "../naming-error.mjs";
 
-export const QUESTIONNAIRE_VERSION = "provisional-v0";
+export const LEGACY_QUESTIONNAIRE_VERSION = "provisional-v0";
+export const QUESTIONNAIRE_VERSION = "provisional-v1";
 const SCALE = { min: 1, max: 7 } as const;
 export const COMMENT_MAX_LENGTH = 2000;
 
@@ -38,11 +39,22 @@ export const QUESTIONNAIRE_FORM: QuestionnaireForm = Object.freeze({
   items: [
     item("mental_effort", "この課題に取り組むあいだ、どの程度頭を使いましたか。", "ほとんど使わなかった", "非常に多く使った"),
     item("task_difficulty", "この課題はどの程度難しかったですか。", "とても易しかった", "とても難しかった"),
-    item("smoothness", "相手とのやり取りは、どの程度滞りなく進みましたか。", "とても滞った", "とても滞りなく進んだ"),
+    item("smoothness", "相手とのやり取りは、どの程度滞りなく進みましたか。", "とても滞りなく進んだ", "とても滞った"),
     item("bothersome", "相手とのやり取りを、どの程度煩わしく感じましたか。", "まったく感じなかった", "非常に強く感じた"),
   ],
   comment: { maxLength: COMMENT_MAX_LENGTH },
 }) as QuestionnaireForm;
+
+// Retain the original anchors for existing drafts and submitted responses.
+const LEGACY_QUESTIONNAIRE_FORM: QuestionnaireForm = Object.freeze({
+  ...QUESTIONNAIRE_FORM, version: LEGACY_QUESTIONNAIRE_VERSION,
+  items: QUESTIONNAIRE_FORM.items.map((entry) => entry.id === "smoothness"
+    ? { ...entry, minLabel: entry.maxLabel, maxLabel: entry.minLabel } : entry),
+});
+export function questionnaireFormFor(value: unknown): QuestionnaireForm {
+  return isPlain(value) && value.version === LEGACY_QUESTIONNAIRE_VERSION
+    ? LEGACY_QUESTIONNAIRE_FORM : QUESTIONNAIRE_FORM;
+}
 
 const ITEM_IDS = QUESTIONNAIRE_FORM.items.map((entry) => entry.id);
 const isPlain = (value: unknown): value is Record<string, unknown> =>
@@ -82,7 +94,7 @@ export function applyQuestionnaire(previous: Questionnaire | null, body: unknown
     throw new NamingTaskError("questionnaire_submitted");
   }
   return {
-    questionnaire: { version: QUESTIONNAIRE_VERSION, status: submit ? "submitted" : "draft", answers, comment,
+    questionnaire: { version: questionnaireFormFor(previous).version, status: submit ? "submitted" : "draft", answers, comment,
       createdAt: previous?.createdAt ?? now, updatedAt: now, submittedAt: submit ? now : null },
     changed: true,
   };

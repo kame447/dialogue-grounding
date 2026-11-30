@@ -21,7 +21,7 @@ import { participantStartTiming, summarizeLatency } from "./admin/latency.ts";
 import { ACTIVE_KEY, backfillActive, deleteArchived, ledgerIds, readArchived,
   readQuestionnaire, retentionDays, writeQuestionnaire } from "./admin/archive.ts";
 import { RECORD_ID } from "./admin/summary.ts";
-import { lockResult, participantReview, QUESTIONNAIRE_FORM, recordListEntry, sortRecordList,
+import { lockResult, participantReview, questionnaireFormFor, recordListEntry, sortRecordList,
   type Questionnaire } from "../../../dialogue-model/runtime/v2/participant-records.ts";
 
 import { createBaseAssignmentSession, BaseSessionError, needsAssignmentPreparation } from "../../../dialogue-model/runtime/v2/base-assignment-session.ts";
@@ -1377,7 +1377,8 @@ export class TangramSession extends DurableObject<Env> {
       return json(200, lockResult(participantReview(record), await readQuestionnaire(this.storage, recordId)));
     }
     if (request.method === "GET") {
-      return json(200, { recordId, form: QUESTIONNAIRE_FORM, questionnaire: await readQuestionnaire(this.storage, recordId) });
+      const questionnaire = await readQuestionnaire(this.storage, recordId);
+      return json(200, { recordId, form: questionnaireFormFor(questionnaire), questionnaire });
     }
     if (request.method !== "POST") throw new NamingTaskError("not_found");
     const update = questionnaireUpdate(await readBody(request));
@@ -1392,7 +1393,7 @@ export class TangramSession extends DurableObject<Env> {
     });
     await this.scheduleRecoveryAlarm();
     this.ctx.waitUntil(this.registerSummary(record));
-    return json(200, { recordId, form: QUESTIONNAIRE_FORM, questionnaire });
+    return json(200, { recordId, form: questionnaireFormFor(questionnaire), questionnaire });
   }
 
   /** Participant state; a completed trial's result stays withheld until its questionnaire is submitted. */
