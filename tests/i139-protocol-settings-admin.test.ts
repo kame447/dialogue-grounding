@@ -71,6 +71,25 @@ test('settings POSTs require same origin, and GET or HEAD never saves', async ()
   }
 });
 
+test('settings show the deployment dialogue version for new approvals without saving anything', async () => {
+  for (const [profile, expected] of [
+    ['participant_dialogue_v25_generation_cleanup', 'v25_generation_cleanup'],
+    ['participant_dialogue_v26_recognition_split', 'v26_recognition_split'],
+    ['participant_dialogue_v26_issue_independence', 'v26_issue_independence'],
+    [undefined, '未設定（旧方式）'],
+    ['<invalid-profile>', '不明（設定値不正）'],
+  ] as const) {
+    const f = fixture('unsaved');
+    f.deps.participantDialogueProfile = profile;
+    const response = await handleAdmin(get(), f.deps);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.ok(html.includes('新規受付の対話バージョン：' + expected));
+    assert.doesNotMatch(html, /<invalid-profile>|&lt;invalid-profile&gt;/);
+    assert.equal(writes(f).length, 0);
+  }
+});
+
 test('post-generation checking displays a default of OFF and saves only an explicit toggle', async () => {
   const first = fixture('unsaved');
   const page = await (await handleAdmin(get(), first.deps)).text();
