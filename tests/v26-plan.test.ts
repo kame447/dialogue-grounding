@@ -4,6 +4,7 @@ import {
   createJevChoiceTransport, JEV_LOCAL_TEST_MODEL,
 } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import type { JevLocalTestPayload } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { PlanTransport, RequestPlan, Strategy } from "../dialogue-model/runtime/v26/contract.ts";
 import { applyStrategy } from "../dialogue-model/runtime/v26/intervention.ts";
 import { requestPlan } from "../dialogue-model/runtime/v26/plan.ts";
@@ -131,6 +132,43 @@ test("the Jev human-lead answer is distinct from the AI closing question", async
     assert.equal(plan?.humanLead, lead);
     assert.equal(plan?.close, false);
   }
+});
+
+test("v2 adds one sourced human request per trouble and keeps the v1 request and plan shape", async () => {
+  const publicTurns = [
+    ...input.publicTurns.slice(0, 2),
+    { turn: 7, speaker: "human", text: "幅の話は置きませんか。" },
+    { turn: 8, speaker: "human", text: "長さの話からは別の形へ移りたいです。" },
+  ] as const;
+  async function capture(strategyPolicy?: Parameters<RequestPlan>[1]["strategyPolicy"],
+    selected: Readonly<Record<string, string>> = {}, history: Parameters<RequestPlan>[1]["publicTurns"] = publicTurns) {
+    const calls: Parameters<PlanTransport["choose"]>[0][] = [];
+    const mock = mockPlan(selected);
+    const { plan } = await requestPlan({ async choose(request, callOptions) {
+      calls.push(request);
+      return mock.choose(request, callOptions);
+    } }, { ...input, publicTurns: history, strategyPolicy }, options);
+    assert.ok(plan);
+    assert.equal(calls.length, 1);
+    return { request: calls[0], plan };
+  }
+  const v1 = await capture();
+  assert.equal(JSON.stringify(await capture(V26_STRATEGY_POLICY)), JSON.stringify(v1));
+  assert.ok(v1.plan.troubles.every(item => !Object.hasOwn(item, "humanRequest")));
+
+  const v2 = await capture(V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, { human_request_0: "hold_7", human_request_1: "move_on_8" });
+  assert.equal(v2.request.state, v1.request.state);
+  const { human_request_0: width, human_request_1: length, ...legacyQuestions } = v2.request.questions;
+  assert.equal(JSON.stringify(legacyQuestions), JSON.stringify(v1.request.questions));
+  assert.deepEqual(Object.keys(v2.request.questions).slice(0, 6), [
+    "handling_0", "alternative_0", "human_request_0", "handling_1", "alternative_1", "human_request_1",
+  ]);
+  for (const question of [width, length]) assert.deepEqual(question.choices, ["none", "hold_7", "move_on_7", "hold_8", "move_on_8"]);
+  assert.deepEqual(v2.plan.troubles.map(item => item.humanRequest), [{ kind: "hold", turn: 7 }, { kind: "move_on", turn: 8 }]);
+
+  const noRecentHuman = await capture(V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, {}, publicTurns.slice(0, 2));
+  assert.deepEqual(noRecentHuman.request.questions.human_request_0.choices, ["none"]);
+  assert.deepEqual(noRecentHuman.plan.troubles.map(item => item.humanRequest), [null, null]);
 });
 
 test("the participant transport keeps Jev's carry choice when none has the highest score", async () => {

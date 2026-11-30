@@ -1,5 +1,5 @@
 import type { LatencySummary } from "./latency.ts";
-import { V26_RUNTIME_VERSION, V26_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_RUNTIME_VERSION, V26_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
 
 type Data = Record<string, any>;
 type Entry = { label: string; value: Data };
@@ -7,7 +7,7 @@ type EventRow = { event: Data; entries: Entry[]; responseTo: number | null; resp
 const obj = (value: unknown): value is Data => !!value && typeof value === "object" && !Array.isArray(value);
 const records = (value: unknown): Data[] => Array.isArray(value) ? value.filter(obj) : [];
 const number = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
-const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION;
+const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION || value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
 function v26PrivateState(record: Data): Data | undefined {
   const state = record.queueState?.privateState;
   return obj(state) && state.schemaVersion === V26_STATE_VERSION ? state : undefined;
@@ -162,16 +162,26 @@ function renderV26Prestage(t: Data, line: Line) {
       values([figure.figureId, list(figure.supports), list(figure.contradicts), list(figure.unknown)]))).join("");
 }
 
+function humanRequestText(request: unknown): string {
+  if (request === null) return "なし";
+  if (!obj(request) || !number(request.turn)) return "";
+  const kind = request.kind === "hold" ? "保留" : request.kind === "move_on" ? "移行" : "";
+  return kind ? `${kind}（手番 ${request.turn}）` : "";
+}
+
 function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
   const { plan, planEvidence, intervention, generation } = t;
+  const issueScoped = t.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
   const leader = plan?.humanLead === "close" ? "人間" : plan?.close === true ? "AI" : "";
   return '<div class="turn-block">' + (unpublished ? line("AI応答試行", t.status) : "") + line("試行", t.attemptNumber) +
     records(t.troubles).map(candidate => line("トラブル源の候補", values([candidate.id, candidate.kind, candidate.point,
       list(candidate.figures), evidenceTurns(candidate.evidence)]))).join("") +
     line("Jevの計画", planEvidence?.status) + records(plan?.troubles).map(item => line("計画した扱い",
-      values([item.source, item.handling, item.ifRefused]))).join("") +
+      values([item.source, item.handling, item.ifRefused])) +
+      (issueScoped ? line("人の求め", humanRequestText(item.humanRequest)) : "")).join("") +
     line("計画の行き先", destinationText(plan?.destination)) + line("計画した再訪", plan?.revisitIssueId) +
-    line("人間の主導", plan?.humanLead) + line("計画の調整", list(planEvidence?.resolutions)) +
+    line(issueScoped ? "人間の主導（手番の判断・保留と移行は記録のみ）" : "人間の主導", plan?.humanLead) +
+    line("計画の調整", list(planEvidence?.resolutions)) +
     records(intervention?.replaced).map(item => line("方略介入・置き換え", values([item.source, item.from, item.to]))).join("") +
     line("方略介入・人の主導で維持", list(intervention?.humanLedKept)) +
     line("方略介入・行き先", intervention?.destinationDropped === true ? "取り消し" : "") +

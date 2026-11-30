@@ -53,7 +53,7 @@ export function createReplayTransport(strategy: Strategy) {
 
 export type ReplayTransport = ReturnType<typeof createReplayTransport>;
 
-function generationBodyWithoutHandlings(body: string): string {
+function generationBodyWithoutHandlings(body: string, mutableHandlingIndices?: ReadonlySet<number>): string {
   // S3 renders handling as numbered instruction messages and their data in
   // the user message. Only the instruction text and carry destination may
   // change. Replace exact string spans and preserve the rest of the wire bytes.
@@ -66,13 +66,17 @@ function generationBodyWithoutHandlings(body: string): string {
   const field = `"論点の扱い":${JSON.stringify(handlings)}`;
   const at = user.content.indexOf(field);
   assert.ok(at >= 0 && at === user.content.lastIndexOf(field), "locate one exact serialized 論点の扱い field");
-  const normalized = `"論点の扱い":${JSON.stringify(handlings.map(handling => ({ ...handling, 行き先: null })))}`;
+  const canChange = (index: number) => mutableHandlingIndices === undefined || mutableHandlingIndices.has(index);
+  const normalized = `"論点の扱い":${JSON.stringify(handlings.map((handling, index) => canChange(index) ? { ...handling, 行き先: null } : handling))}`;
   let masked = replaceWireString(body, user.content, user.content.replace(field, normalized));
   let count = 0;
   for (const message of messages) {
     if (message.role !== "system") continue;
-    const prefix = /^【論点の扱い】資料の [1-9][0-9]* 番目の論点への指示です。\n/u.exec(message.content)?.[0];
-    if (prefix) { count++; masked = replaceWireString(masked, message.content, prefix); }
+    const match = /^【論点の扱い】資料の ([1-9][0-9]*) 番目の論点への指示です。\n/u.exec(message.content);
+    if (match) {
+      count++;
+      if (canChange(Number(match[1]) - 1)) masked = replaceWireString(masked, message.content, match[0]);
+    }
   }
   assert.equal(count, handlings.length, "each handling has exactly one instruction");
   return masked;
@@ -85,7 +89,8 @@ function replaceWireString(body: string, original: string, replacement: string):
   return body.slice(0, at) + JSON.stringify(replacement) + body.slice(at + raw.length);
 }
 
-export function assertPairedRequests(bypass: readonly CapturedRequest[], repair: readonly CapturedRequest[], expectIntervention: boolean) {
+export function assertPairedRequests(bypass: readonly CapturedRequest[], repair: readonly CapturedRequest[], expectIntervention: boolean,
+  mutableHandlingIndices?: ReadonlySet<number>) {
   const group = (requests: readonly CapturedRequest[]) => {
     const phases = new Map<string, CapturedRequest[]>();
     for (const request of requests) {
@@ -110,8 +115,8 @@ export function assertPairedRequests(bypass: readonly CapturedRequest[], repair:
       const b = other[i].body;
       if (a === b) continue;
       assert.ok(expectIntervention && call.provider === "terra" && call.phase === "generation", `${stage} request ${i + 1} must be byte-identical`);
-      const maskedA = generationBodyWithoutHandlings(a);
-      const maskedB = generationBodyWithoutHandlings(b);
+      const maskedA = generationBodyWithoutHandlings(a, mutableHandlingIndices);
+      const maskedB = generationBodyWithoutHandlings(b, mutableHandlingIndices);
       assert.ok(Buffer.from(maskedA).equals(Buffer.from(maskedB)), `${stage} request ${i + 1} differs outside handling instructions and destination`);
       observedIntervention = true;
     }

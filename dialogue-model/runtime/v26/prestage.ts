@@ -1,6 +1,6 @@
 import { stageMemory } from "../judgment/memory.mjs";
 import { literalSpan } from "../judgment/public-evidence.mjs";
-import type { LocalGroundingOptions } from "../local-grounding/contract.ts";
+import type { LocalClaimView, LocalGroundingOptions } from "../local-grounding/contract.ts";
 import { priorClaimViews } from "../local-grounding/derive.ts";
 import { previewReferenceUpdate, REFERENCE_LIMITS } from "../memory/reference-graph.mjs";
 import { prepareLocalGroundingTurn, validateLocalGroundingOptions } from "../v2/local-grounding-turn.ts";
@@ -133,6 +133,22 @@ export const extractHumanBatch: ExtractHumanBatch = async (deps, input) => {
   return { status: completed === input.batch.length ? "ok" : completed ? "partial" : "failed",
     claims, graphUpdate: graph, research, latencyMs: Math.round(performance.now() - started) };
 };
+
+/** Attach verified response evidence only to the claims passed to trouble detection. */
+export function withVerifiedAnswerQuotes(claims: readonly PartnerClaimInput[], graphClaims: readonly LocalClaimView[]): PartnerClaimInput[] {
+  const byId = new Map(graphClaims.map(claim => [claim.id, claim]));
+  return claims.map(claim => {
+    if (claim.verified === false || claim.answersTurn === null) return claim;
+    const quotes = new Set(graphClaims.flatMap(row => {
+      if (row.speaker !== claim.speaker || row.sourceTurn !== claim.turn || row.quote !== claim.quote ||
+          row.act !== claim.act || row.aspect !== claim.aspect || row.targets.length !== claim.targets.length ||
+          !row.targets.every((target, index) => target === claim.targets[index]) || row.respondsTo === null) return [];
+      const antecedent = byId.get(row.respondsTo);
+      return antecedent?.sourceTurn === claim.answersTurn ? [antecedent.quote] : [];
+    }));
+    return quotes.size === 1 ? { ...claim, answersQuote: [...quotes][0] } : claim;
+  });
+}
 
 const REFERENT_KEY = "human_referent";
 const NONE = "none";

@@ -134,13 +134,16 @@ const scores = (choices: readonly string[], selected: string) => Object.fromEntr
 export function localChoice(payload: JevLocalTestPayload, key: string, claims: readonly ScriptedClaim[]) {
   const match = /^segment_(\d+)_(act|antecedent|answer)$/u.exec(key);
   assert.ok(match, `unexpected local question ${key}`);
-  const state = JSON.parse(payload.state) as { segments: LocalSegmentProposal[]; priorClaims: { sourceTurn: number }[] };
+  const state = JSON.parse(payload.state) as { segments: LocalSegmentProposal[]; priorClaims: { sourceTurn: number; proposition: string }[] };
   const segment = state.segments[Number(match[1])];
   const reply = claims.find(claim => claim.extraction.quote === segment.quote)?.classification;
   assert.ok(reply, `no scripted classification for ${segment.quote}`);
   if (match[2] === "act") return reply.act;
   if (match[2] === "answer") return reply.answersChecked === "yes" ? "answers_checked_point" : reply.answersChecked === "no" ? "not_an_answer" : "unknown";
-  const prior = state.priorClaims.findIndex(claim => claim.sourceTurn === segment.respondsToTurn);
+  const matches = state.priorClaims.flatMap((claim, index) => claim.sourceTurn === segment.respondsToTurn &&
+    (reply.antecedentProposition === undefined || claim.proposition === reply.antecedentProposition) ? [index] : []);
+  if (reply.antecedentProposition !== undefined) assert.equal(matches.length, 1, `one antecedent matches ${reply.antecedentProposition}`);
+  const [prior = -1] = matches;
   return prior >= 0 ? `claim_${prior}` : "none";
 }
 
@@ -153,12 +156,29 @@ export function scriptedPlan(transport: ReplayTransport): PlanTransport {
       const selected = plan?.trouble;
       const target = selected ? state.troubles.findIndex(t => t.kind === selected.kind && JSON.stringify(t.figures) === JSON.stringify(selected.figures)) : -1;
       if (selected) assert.ok(target >= 0, "the expected scoped trouble is a candidate");
+      const issueLeads = new Map(plan?.issueLeads?.map(issue => {
+        const matches = state.troubles.flatMap((trouble, index) => trouble.kind === issue.kind &&
+          trouble.figures.length === issue.figures.length && trouble.figures.every(figure => issue.figures.includes(figure)) &&
+          trouble.evidence.some(evidence => evidence.quote === issue.quote) ? [index] : []);
+        assert.equal(matches.length, 1, `one plan candidate matches ${issue.quote}`);
+        return [matches[0], issue] as const;
+      }));
+      assert.equal(issueLeads.size, plan?.issueLeads?.length ?? 0, "scripted issues select distinct candidates");
+      const destination = plan?.destinationFigure ?? selected?.destinationFigure;
       const name = plan?.naming;
       const namingIndex = name ? state.slots.indexOf(name.figureId) : -1;
       function choose(key: string) {
+        const issueQuestion = /^(handling|alternative|human_request)_(\d+)$/u.exec(key);
+        const issue = issueQuestion ? issueLeads.get(Number(issueQuestion[2])) : undefined;
+        if (issue && issueQuestion?.[1] === "handling") return issue.handling;
+        if (issue && issueQuestion?.[1] === "alternative") return issue.ifRefused;
+        if (issueQuestion?.[1] === "human_request") {
+          const request = issue?.humanRequest;
+          return request ? `${request.kind}_${request.turn}` : "none";
+        }
         if (key === `handling_${target}`) return selected!.handling;
         if (key.startsWith("alternative_")) return key === `alternative_${target}` ? selected!.ifRefused : "repair_now";
-        if (key === "destination" && selected?.destinationFigure) return `figure_${state.slots.indexOf(selected.destinationFigure)}`;
+        if (key === "destination" && destination) return `figure_${state.slots.indexOf(destination)}`;
         if (key === `naming_${namingIndex}` && name) {
           if (name.move !== "agree") return name.move;
           const index = state.namingCandidates.findIndex(candidate => candidate.figureId === name.figureId && candidate.name === name.name);
