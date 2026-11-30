@@ -53,10 +53,19 @@ export function buildShards(files: readonly string[], count: number): string[][]
   return shards;
 }
 
+export function selectedTestFiles(all: readonly string[], raw?: string): string[] {
+  if (raw === undefined) return [...all];
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed) || !parsed.length || parsed.some(file => typeof file !== "string" || !all.includes(file)) ||
+      new Set(parsed).size !== parsed.length) throw new Error("Invalid selected test files");
+  return [...parsed].sort();
+}
+
 function main(): void {
   const [command, argument] = process.argv.slice(2);
   const count = Number(process.env.SHARD_COUNT);
-  const files = discoverTestFiles(process.cwd());
+  const all = discoverTestFiles(process.cwd());
+  const files = selectedTestFiles(all, process.env.TEST_FILES);
   if (command === "plan") {
     const shards = buildShards(files, count);
     console.log("matrix=" + JSON.stringify(shards.map((_, index) => index + 1)));
@@ -69,7 +78,7 @@ function main(): void {
   const shards: unknown = JSON.parse(process.env.TEST_SHARDS ?? "null");
   validateShards(files, shards, count);
   const shard = shards[index - 1];
-  console.log(`Test shard ${index}/${count}: ${shard.length} of ${files.length} files`);
+  console.log(`Test shard ${index}/${count}: ${shard.length} of ${files.length} selected files (${all.length} total)`);
   const result = spawnSync(process.execPath, ["--test", ...shard], { stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.status === null) throw new Error(`Test process terminated with signal ${result.signal}`);

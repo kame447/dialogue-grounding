@@ -5,17 +5,6 @@ on:
     branches:
       - main
   pull_request:
-    paths:
-      - "dialogue-model/runtime/**"
-      - "tests/**"
-      - "package.json"
-      - "package-lock.json"
-      - "tsconfig.runtime.json"
-      - "workers/research-ai-proxy/**"
-      - "workers/tangram-experiment/**"
-      - ".github/workflows/dialogue-runtime-tests.yml"
-      - ".github/workflows/deploy-tangram.yml"
-      - ".github/scripts/test-shards*.ts"
   workflow_dispatch:
     inputs:
       shard_count:
@@ -23,6 +12,10 @@ on:
         type: choice
         options: ["4", "2"]
         default: "4"
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: dialogue-runtime-tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -37,18 +30,31 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       shards: ${{ steps.plan.outputs.shards }}
+      files: ${{ steps.plan.outputs.files }}
+      count: ${{ steps.plan.outputs.count }}
+      mode: ${{ steps.plan.outputs.mode }}
+      has_checks: ${{ steps.plan.outputs.has_checks }}
+      runtime: ${{ steps.plan.outputs.runtime }}
+      worker: ${{ steps.plan.outputs.worker }}
+      proxy: ${{ steps.plan.outputs.proxy }}
+      assets: ${{ steps.plan.outputs.assets }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node --test .github/scripts/test-shards.test.ts
-      - name: Verify test coverage and plan the matrix
+      - run: node --test .github/scripts/test-shards.test.ts .github/scripts/test-scope.test.ts
+      - name: Select tests and verify the shard plan
         id: plan
-        run: node .github/scripts/test-shards.ts plan >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/test-scope.ts >> "$GITHUB_OUTPUT"
 
   test-shard:
     needs: test-plan
+    if: needs.test-plan.outputs.count != '0'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -63,10 +69,14 @@ jobs:
       - name: Test shard ${{ matrix.shard }}
         env:
           SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ needs.test-plan.outputs.count }}
+          TEST_FILES: ${{ needs.test-plan.outputs.files }}
           TEST_SHARDS: ${{ needs.test-plan.outputs.shards }}
         run: node .github/scripts/test-shards.ts run "$SHARD"
 
   typecheck-and-dry-run:
+    needs: test-plan
+    if: needs.test-plan.outputs.has_checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,10 +84,16 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
-      - run: npx tsc -p workers/tangram-experiment/tsconfig.json
-      - run: npm run typecheck:runtime
-      - run: npm run deploy:tangram:dry
-      - run: npm run deploy:research-proxy:dry
+      - if: needs.test-plan.outputs.worker == 'true'
+        run: npx tsc -p workers/tangram-experiment/tsconfig.json
+      - if: needs.test-plan.outputs.runtime == 'true'
+        run: npm run typecheck:runtime
+      - if: needs.test-plan.outputs.worker == 'true'
+        run: npm run deploy:tangram:dry
+      - if: needs.test-plan.outputs.assets == 'true' && needs.test-plan.outputs.worker != 'true'
+        run: npm run build:tangram
+      - if: needs.test-plan.outputs.proxy == 'true'
+        run: npm run deploy:research-proxy:dry
 
   # Keep the existing required check name for the whole workflow.
   test:
@@ -85,13 +101,33 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require all checks to pass
+      - name: Require every selected check to pass
         env:
           PLAN: ${{ needs.test-plan.result }}
           SHARDS: ${{ needs.test-shard.result }}
           TYPECHECK_AND_DRY_RUN: ${{ needs.typecheck-and-dry-run.result }}
+          COUNT: ${{ needs.test-plan.outputs.count }}
+          HAS_CHECKS: ${{ needs.test-plan.outputs.has_checks }}
+          MODE: ${{ needs.test-plan.outputs.mode }}
         run: |
-          if [ "$PLAN" != success ] || [ "$SHARDS" != success ] || [ "$TYPECHECK_AND_DRY_RUN" != success ]; then
-            echo "::error::Plan: $PLAN; shards: $SHARDS; typecheck and dry-run: $TYPECHECK_AND_DRY_RUN"
+          set -euo pipefail
+          test "$PLAN" = success
+          case "$MODE" in
+            full|focused) [[ "$COUNT" =~ ^[1-9][0-9]*$ ]] ;;
+            docs) test "$COUNT" = 0 ;;
+            *) exit 1 ;;
+          esac
+          case "$HAS_CHECKS" in
+            true) expected_checks=success ;;
+            false) expected_checks=skipped ;;
+            *) exit 1 ;;
+          esac
+          if [ "$MODE" = full ]; then test "$HAS_CHECKS" = true; fi
+          if [ "$MODE" = docs ]; then test "$HAS_CHECKS" = false; fi
+          expected_shards=success
+          if [ "$COUNT" = 0 ]; then expected_shards=skipped; fi
+          if [ "$SHARDS" != "$expected_shards" ] || [ "$TYPECHECK_AND_DRY_RUN" != "$expected_checks" ]; then
+            echo "::error::Mode: $MODE; shards: $SHARDS (expected $expected_shards); checks: $TYPECHECK_AND_DRY_RUN (expected $expected_checks)"
             exit 1
           fi
+          echo "Verified $MODE plan ($COUNT shard(s))."
