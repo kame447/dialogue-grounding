@@ -45,6 +45,8 @@ export type AdminDeps = {
   receptions?: ReceptionAdminPort;
   /** Researcher reception settings (protocol and reception mode). */
   receptionSettings?: ReceptionSettingsPort;
+  /** Deployment profile for new approvals; display only. */
+  participantDialogueProfile?: string;
   preparedObservations?: {
     status(): Promise<PreparedObservationPoolStatus>;
     prepare(input: { expectedProtocolRevision: number }): Promise<{ ok: true } | { ok: false; error: 'conflict' | 'unconfigured' | 'unavailable' }>;
@@ -466,7 +468,7 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
       const [view, observations, presets] = await Promise.all([deps.receptionSettings.read(),
         deps.preparedObservations ? deps.preparedObservations.status().then(preparedObservationStatus).catch(() => null) : undefined,
         deps.receptionSettings.figurePresets?.list()]);
-      return respond(200, renderSettings(view, observations, presets));
+      return respond(200, renderSettings(view, observations, presets, deps.participantDialogueProfile));
     }
     catch { return respond(503, renderMessage('受付の設定', '設定を読み込めませんでした。')); }
   }
