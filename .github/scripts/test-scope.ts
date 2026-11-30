@@ -34,7 +34,7 @@ const scopes: readonly Scope[] = [
   {
     name: "v26-generation",
     paths: /^dialogue-model\/runtime\/v26\/generation\.ts$/u,
-    tests: /^tests\/(v2[67]-|v25-(generation-cleanup|profile)|participant-terra-worker-integration|participant-terra-worker-boundaries|participant-privacy-ablation|parity-failure-fixture|i184-no-cost-stop-acceptance|i209-independent-boundaries)/u,
+    tests: /^tests\/(v2[678]-|v25-(generation-cleanup|profile)|participant-terra-worker-integration|participant-terra-worker-boundaries|participant-privacy-ablation|parity-failure-fixture|i184-no-cost-stop-acceptance|i209-independent-boundaries)/u,
     checks: ["runtime", "worker"],
   },
 ];

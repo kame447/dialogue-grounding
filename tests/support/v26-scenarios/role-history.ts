@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createJevLocalTestClassifier } from "../../../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { createLunaObserver } from "../../../dialogue-model/runtime/observation/observe.ts";
-import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
-import type { V26Runtime, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION, V28_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
+import type { V26Runtime, V26RuntimeVersion, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26AiPublicResearch } from "../../../dialogue-model/runtime/v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../../../dialogue-model/runtime/v26/state.ts";
 import type { V26PrivateState } from "../../../dialogue-model/runtime/v26/state.ts";
@@ -35,20 +35,21 @@ function roleHistoryChat(transport: ReplayTransport) {
   };
 }
 
-function publicationTrace(runtime: V26Runtime, state: V26PrivateState): V26TurnRecord {
+function publicationTrace(runtime: V26Runtime, state: V26PrivateState, runtimeVersion: V26RuntimeVersion): V26TurnRecord {
   const record = (runtime as IntegratedRuntime).getAttempts().at(-1);
   const committed = state.judgments.at(-1);
   assert.ok(record && committed);
-  assert.equal(record.version, V27_RUNTIME_VERSION);
-  assert.equal(committed.jevTurn.version, V27_RUNTIME_VERSION);
+  assert.equal(record.version, runtimeVersion);
+  assert.equal(committed.jevTurn.version, runtimeVersion);
   assert.equal(record.status, "staged");
   assert.equal(record.turnIndex, committed.turnIndex);
   assert.equal(record.attemptNumber, committed.jevTurn.attemptNumber);
   return record;
 }
 
-/** The same scripted dependencies as the 2.0 adapter, with the v27 runtime and its per-question Q classification. */
-export const roleHistoryAdapter: ReplayAdapter = {
+/** The same scripted dependencies as the 2.0 adapter, with the v27 (or v28) runtime and its per-question Q classification. Every
+ * claim comes from the production path: no AI claim is added by the adapter (v28 records the AI's name proposal itself). */
+const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION): ReplayAdapter => ({
   createRuntime({ strategy, transport }) {
     const client = roleHistoryChat(transport);
     const observer = createLunaObserver(scriptedChat(transport), { timeoutMs, now: () => new Date(observationMemo.observedAt) });
@@ -69,7 +70,7 @@ export const roleHistoryAdapter: ReplayAdapter = {
     const prestage = scriptedPrestage(transport);
     const runtime = createV26TurnRuntime({
       own: { ownImage, ownAnchors: anchors }, strategy, profileSha256: replayProfileSha256, client, classifier,
-      strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, runtimeVersion: V27_RUNTIME_VERSION,
+      strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, runtimeVersion,
       observer: { ...observer, async observeAll() { return structuredClone(observationMemo); } },
       planTransport: { choose(input, options) {
         const destination = Object.hasOwn(input.questions, "human_referent") ? prestage : plan;
@@ -96,7 +97,7 @@ export const roleHistoryAdapter: ReplayAdapter = {
     const state = structuredClone(raw) as V26PrivateState;
     const job = state.deferredAiExtraction;
     assert.ok(job && job.state === "queued" && job.eventId === events.at(-1)?.id);
-    const research = publicationTrace(runtime, state).aiPublic as V26AiPublicResearch | undefined;
+    const research = publicationTrace(runtime, state, runtimeVersion).aiPublic as V26AiPublicResearch | undefined;
     assert.ok(research, "a committed v27 turn has research input for deferred extraction");
     job.state = "running";
     const pending = await (runtime as IntegratedRuntime).completeDeferredAiExtraction(state, events, research);
@@ -112,6 +113,10 @@ export const roleHistoryAdapter: ReplayAdapter = {
     assert.ok(plan);
     const { state: material } = JSON.parse(plan.body) as { state: string };
     const { eliminationIdentified } = JSON.parse(material) as { eliminationIdentified: string | null };
-    return { record: publicationTrace(runtime, state), memory: state.memory, ledger: state.ledger, eliminationIdentified };
+    return { record: publicationTrace(runtime, state, runtimeVersion), memory: state.memory, ledger: state.ledger, eliminationIdentified };
   },
-};
+});
+
+export const roleHistoryAdapter = roleHistoryAdapterFor(V27_RUNTIME_VERSION);
+/** v28 (unified judgment) on the same scripted dependencies. */
+export const unifiedJudgmentAdapter = roleHistoryAdapterFor(V28_RUNTIME_VERSION);

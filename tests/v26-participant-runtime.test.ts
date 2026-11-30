@@ -7,12 +7,13 @@ import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scat
 import { rotationMemoryPin } from '../dialogue-model/runtime/stimuli/rotation-memory.ts';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
 import { approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V25_PARTICIPANT_PROFILE, PILOT012_V26_PARTICIPANT_PROFILE,
-  PILOT012_V27_PARTICIPANT_PROFILE, receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
+  PILOT012_V27_PARTICIPANT_PROFILE, PILOT012_V28_PARTICIPANT_PROFILE, receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
 import { SCRIPTED_OPENING_MODE } from '../dialogue-model/runtime/v2/opening-mode.ts';
 import { researchTrialProfileV3 } from '../dialogue-model/runtime/v2/research-profile.ts';
 import { V26_PARTICIPANT_PROFILE, V27_PARTICIPANT_PROFILE as roleHistoryProfile,
-  V26_STATE_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
+  V26_STATE_VERSION, V27_GENERATION_VERSION, V28_MEMORY_VERSION, V28_PARTICIPANT_PROFILE, V28_RUNTIME_VERSION,
+  V28_STATE_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
 import type { V26ParticipantProfileId } from '../dialogue-model/runtime/v26/contract.ts';
 import { validateV26Record } from '../dialogue-model/runtime/v26/state.ts';
 import { ParticipantUsageLedger } from '../dialogue-model/runtime/web/participant-usage.ts';
@@ -46,7 +47,7 @@ function gate() {
 }
 
 async function setup(participantDialogueProfile: V26ParticipantProfileId = V26_PARTICIPANT_PROFILE, localMs?: number) {
-  const { plan: approved } = await approveReception(pending, approval);
+  const { plan: approved } = await approveReception(pending, { ...approval, participantDialogueProfile });
   if (approved?.schemaVersion !== 'reception_plan_v2') throw new Error('expected a reception_plan_v2');
   const plan = approved;
   const { seed, strategy } = plan.trials[0];
@@ -121,9 +122,9 @@ async function setup(participantDialogueProfile: V26ParticipantProfileId = V26_P
   const assignmentId = '98c8c7e9-289a-4699-b1a0-469241401016';
   async function create(restore: any = null) {
     const usage = await ParticipantUsageLedger.open(usageStore, assignmentId, pin, restore?.jevLedger);
-    const runtime = createWorkerParticipantRuntime({ pin, own, proxy, usage, ...profileOptions,
+    const runtime = createWorkerParticipantRuntime({ pin, own, proxy, usage, ...profileOptions, participantDialogueProfile,
       cache: { read: unexpected, putIfAbsent: unexpected } });
-    const { profile, localGrounding, v26 } = runtime.jevResearch;
+    const { profile, localGrounding } = runtime.jevResearch;
     const runtimeConfig = localMs === undefined ? {} : {
       profile: researchTrialProfileV3(profile.lunaRequest, { ...profile.timeouts, localMs }, profile.questionLayout,
         profile.dialoguePolicy ?? null, profile.interventionPolicy.version, profile.judgmentMaterialVersion),
@@ -133,7 +134,7 @@ async function setup(participantDialogueProfile: V26ParticipantProfileId = V26_P
       project: () => projectOwnFigures(trial, own.ownAnchors, rotationMemorySource()!) });
     const task = await createNamingTaskV2({ client: runtime.client, seed, strategy, openingMode: plan.openingMode,
       referenceMemory: true, memoryPruneVersion: plan.memoryPruneVersion, rotationMode: protocol.rotationMode, runDir: null,
-      jevResearch: { ...runtime.jevResearch, ...runtimeConfig, observer, v26: { ...v26, participantDialogueProfile } }, restore,
+      jevResearch: { ...runtime.jevResearch, ...runtimeConfig, observer }, restore,
       recoveryTimers: { set(callback: () => void) { return setTimeout(callback, 0) as never; }, clear: clearTimeout },
       onPersist(record: any) {
         saved = structuredClone({ ...record, options: { ...record.options, ...profileOptions, participantDialogueProfile,
@@ -341,4 +342,30 @@ test('v27 restores a dispatched extraction with unknown delivery without sending
 test('the reception module and the v26 contract name the same profile', () => {
   assert.equal(PILOT012_V26_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE);
   assert.equal(PILOT012_V27_PARTICIPANT_PROFILE, roleHistoryProfile);
+  assert.equal(PILOT012_V28_PARTICIPANT_PROFILE, V28_PARTICIPANT_PROFILE);
+});
+
+test('v28 approval pins rotation memory and the Worker initializes and restores the v28 state', async t => {
+  const fixture = await setup(V28_PARTICIPANT_PROFILE);
+  const { rotationMemory, ...unpinned } = fixture.plan;
+  assert.equal(fixture.plan.participantDialogueProfile, V28_PARTICIPANT_PROFILE);
+  assert.deepEqual(rotationMemory, rotationMemoryPin());
+  assert.throws(() => validateReceptionPlan(unpinned));
+
+  const task = await fixture.create();
+  t.after(() => task.stopForAdmin());
+  const initial = fixture.read();
+  assert.equal(initial.options.runtimeVersion, V28_RUNTIME_VERSION);
+  assert.equal(initial.options.generationVersion, V27_GENERATION_VERSION);
+  assert.equal(initial.queueState.privateState.schemaVersion, V28_STATE_VERSION);
+  assert.equal(initial.queueState.privateState.memory.version, V28_MEMORY_VERSION);
+  assert.equal(matchesWorkerDialogueProfile(V28_PARTICIPANT_PROFILE, initial), true);
+  assert.equal(matchesWorkerDialogueProfile(roleHistoryProfile, initial), false);
+  validateV26Record(initial, 'repair-first', initial.options.profileSha256, V28_PARTICIPANT_PROFILE);
+  task.stopForAdmin();
+
+  const restored = await fixture.create(initial);
+  t.after(() => restored.stopForAdmin());
+  assert.deepEqual(fixture.read().queueState.privateState, initial.queueState.privateState);
+  assert.deepEqual(fixture.calls, []);
 });

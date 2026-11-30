@@ -1,6 +1,6 @@
 import type { LatencySummary } from "./latency.ts";
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION,
-  V26_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
+  V26_STATE_VERSION, V28_RUNTIME_VERSION, V28_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
 
 type Data = Record<string, any>;
 type Entry = { label: string; value: Data };
@@ -9,10 +9,12 @@ const obj = (value: unknown): value is Data => !!value && typeof value === "obje
 const records = (value: unknown): Data[] => Array.isArray(value) ? value.filter(obj) : [];
 const number = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION ||
-  value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || value?.version === V27_RUNTIME_VERSION;
+  value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || value?.version === V27_RUNTIME_VERSION ||
+  value?.version === V28_RUNTIME_VERSION;
 function v26PrivateState(record: Data): Data | undefined {
   const state = record.queueState?.privateState;
-  return obj(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V27_STATE_VERSION) ? state : undefined;
+  return obj(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V27_STATE_VERSION ||
+    state.schemaVersion === V28_STATE_VERSION) ? state : undefined;
 }
 
 /** Turn index is the triggering HUMAN seq, not the AI reply seq or requestSeq.
@@ -171,16 +173,24 @@ function humanRequestText(request: unknown): string {
   return kind ? `${kind}（手番 ${request.turn}）` : "";
 }
 
-/** v27: the private naming declaration when it is not a recorded proposal (a declared name already shows as 生成の名前の提案). */
+/** Role history: the private naming declaration when it is not a recorded proposal. */
 function privateProposalText(record: Data | undefined): string {
   const proposal = record?.proposal;
   return proposal === "none" ? "なし" : proposal === "missing" ? "欠落（記録しない）" : proposal === "malformed" ? "形式の崩れ（記録しない）" : "";
 }
 
+function renderV28Diagnostics(t: Data, line: Line) {
+  return records(t.namingGate).filter(move => move.result === "dropped").map(move => line("命名判断の除外",
+    values([move.figureId, move.move, number(move.evidenceTurn) ? `根拠の手番 ${move.evidenceTurn}` : "", move.reason]))).join("") +
+    (Array.isArray(t.unresolvedClaims) ? line("未確定の分類", `${records(t.unresolvedClaims).length}件`) : "") +
+    records(t.plan?.parentCoverage).map(({ issueId, decision }) => line("上位課題の判断",
+      values([issueId, decision === "covered" ? "追及不要" : decision === "keep" ? "維持" : ""]))).join("");
+}
+
 function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
   const { plan, planEvidence, intervention, generation } = t;
-  // v27 keeps 2.0's per-trouble human request.
-  const issueScoped = t.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || t.version === V27_RUNTIME_VERSION;
+  const unifiedJudgment = t.version === V28_RUNTIME_VERSION;
+  const issueScoped = t.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || t.version === V27_RUNTIME_VERSION || unifiedJudgment;
   const leader = plan?.humanLead === "close" ? "人間" : plan?.close === true ? "AI" : "";
   return '<div class="turn-block">' + (unpublished ? line("AI応答試行", t.status) : "") + line("試行", t.attemptNumber) +
     records(t.troubles).map(candidate => line("トラブル源の候補", values([candidate.id, candidate.kind, candidate.point,
@@ -197,6 +207,7 @@ function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
     records(t.executed).map(item => line("実行した扱い", values([item.source, item.handling, list(item.figures),
       item.humanLed === true ? "人間が主導" : "", item.name, destinationText(item.destination)]))).join("") +
     records(plan?.naming).map(move => line("命名の判断", values([move.figureId, move.move, move.name, move.mode, move.evidenceTurn]))).join("") +
+    (unifiedJudgment ? renderV28Diagnostics(t, line) : "") +
     (obj(generation?.proposedName) ? line("生成の名前の提案", values([generation.proposedName.figure, generation.proposedName.name,
       generation.proposalRecorded ? "記録済み" : "記録なし"])) : "") +
     line("命名の申告", privateProposalText(generation?.privateRecord)) +

@@ -21,7 +21,8 @@ import { DEFERRED_AI_EXTRACTION_GENERATION, GENERATION_RETRY_V22, GENERATION_RET
   ISSUE_HANDLING_GENERATION, isPostGenerationCheck, type PostGenerationCheck } from '../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
 
 import type { BaseRecord } from '../../../dialogue-model/runtime/v2/base-assignment.ts';
-import { V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, V27_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/v26/contract.ts';
+import { V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, V27_PARTICIPANT_PROFILE,
+  V28_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/v26/contract.ts';
 import { hasV26RecordOptions, isV26ParticipantProfile, v26ParticipantProfile, v26ProfileVersions, v26RecordOptions } from '../../../dialogue-model/runtime/v26/profile.ts';
 import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
 import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
@@ -141,6 +142,7 @@ const workerDialogue = {
   [V26_PARTICIPANT_PROFILE]: { profile },
   [V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE]: { profile },
   [V27_PARTICIPANT_PROFILE]: { profile },
+  [V28_PARTICIPANT_PROFILE]: { profile },
 } as const;
 
 export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord) {
