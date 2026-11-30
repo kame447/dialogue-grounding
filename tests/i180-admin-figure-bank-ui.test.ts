@@ -6,7 +6,7 @@ import { handleAdmin } from '../workers/tangram-experiment/src/admin/routes.ts';
 import type { AdminDeps } from '../workers/tangram-experiment/src/admin/routes.ts';
 import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
 import { renderSettings, renderReceptions, renderDetail, renderExperimentPreview, renderFigures, escapeHtml } from '../workers/tangram-experiment/src/admin/render.ts';
-import { readSettings, saveProtocol, protocolHistory } from '../workers/tangram-experiment/src/admin/reception-settings.ts';
+import { readSettings, saveProtocol, saveProtocolFromForm, protocolHistory } from '../workers/tangram-experiment/src/admin/reception-settings.ts';
 import type { SettingsStorage } from '../workers/tangram-experiment/src/admin/reception-settings.ts';
 import type { FigurePreset, FigurePresetPort } from '../workers/tangram-experiment/src/admin/figure-presets.ts';
 import { validateReceptionProtocolV2, receptionProtocolSha256 } from '../dialogue-model/runtime/v2/reception.ts';
@@ -154,6 +154,41 @@ test('protocol form: each figure mode and policy is explicit, and the saved fiel
   // Inputs that belong to another mode are ignored.
   const ignored = await saved([['figureMode', 'preset'], ['figureSetId', 'legacy-v1'], ['selectionSeed', 'abc'], ['figureIds', 'F1'], ['figureSetPolicy', 'shared']]);
   assert.equal(ignored.status, 303); assert.deepEqual(ignored.fields.figureSelection, { mode: 'preset', setId: 'legacy-v1' });
+});
+
+test('the researcher can choose a different trio for each trial and save it without overlap', async () => {
+  const first = ['F9', 'F1', 'F4'], second = ['F30', 'F2', 'F11'];
+  const pair = (a: string[], b: string[]) => [
+    ['figureMode', 'custom'], ['figureSetPolicy', 'per_trial'],
+    ...a.map(id => ['figureIds', id]), ...b.map(id => ['secondFigureIds', id]),
+  ];
+  const result = await saved(pair(first, second));
+  assert.equal(result.status, 303);
+  assert.equal(result.writes, 1);
+  assert.deepEqual(result.fields.figureSelection, {
+    mode: 'custom_per_trial', trialFigureIds: [['F1', 'F4', 'F9'], ['F2', 'F11', 'F30']],
+  });
+  const storage = memory();
+  assert.deepEqual(await saveProtocolFromForm(storage, { expectedRevision: 0, fields: result.fields }, 0, () => ID), { ok: true, revision: 1 });
+  const entry = (await readSettings(storage)).protocol!;
+  assert.equal(entry.protocol.schemaVersion, 'reception_protocol_v3');
+  assert.deepEqual(entry.protocol.figureSelection, result.fields.figureSelection);
+  const page = renderSettings(settingsView(entry.protocol));
+  assert.match(page, /1回目（3図形）/u);
+  assert.match(page, /2回目（3図形）/u);
+  assert.match(page, /name="figureSetPolicy" value="per_trial" required checked/u);
+  assert.match(page, /name="figureMode" value="custom" required checked/u);
+  assert.deepEqual([...page.matchAll(/name="figureIds" value="(F\d+)" checked/gu)].map(m => m[1]), ['F1', 'F4', 'F9']);
+  assert.deepEqual([...page.matchAll(/name="secondFigureIds" value="(F\d+)" checked/gu)].map(m => m[1]), ['F2', 'F11', 'F30']);
+  assert.equal((page.match(/type="checkbox" name="secondFigureIds"/gu) ?? []).length, 30);
+  for (const [a, b] of [[first, []], [first, ['F1', 'F2', 'F3']], [first, ['F2', 'F2', 'F3']],
+    [first, ['F2', 'F3', 'F31']], [first, ['F2', 'F3', 'F5', 'F6']], [['F1', 'F4'], second]]) {
+    const bad = await saved(pair(a, b));
+    assert.equal(bad.status, 400); assert.equal(bad.writes, 0);
+  }
+  const invalid = fixture();
+  const response = await handleAdmin(post(pair(first, ['F1', 'F2', 'F3'])), invalid.deps);
+  assert.match(await response.text(), /重複しない図形/u);
 });
 
 test('protocol form fails closed without writing for missing, unknown or contradictory figure fields', async () => {

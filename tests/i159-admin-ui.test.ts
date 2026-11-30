@@ -34,7 +34,15 @@ test('settings: every input sits inside its label and fieldset, the two history 
   for (const input of form.matchAll(/<input type="(radio|checkbox)"[^>]*>/g)) {
     const before = form.slice(0, input.index); assert.ok(before.lastIndexOf('<label>') > before.lastIndexOf('</label>'), input[0]);
   }
-  assert.equal((form.match(/<fieldset[ >]/g) ?? []).length, 8); assert.equal((form.match(/<legend>/g) ?? []).length, 8);
+  // The original eight setting groups now contain two nested figure-selection groups.
+  assert.equal((form.match(/<fieldset[ >]/g) ?? []).length, 10);
+  assert.equal((form.match(/<legend>/g) ?? []).length, 10);
+  for (const [legend, name] of [['1回目（3図形）', 'figureIds'], ['2回目（3図形）', 'secondFigureIds']]) {
+    const group: string | undefined = form.split(`<legend>${legend}</legend>`)[1]?.split('</fieldset>')[0];
+    assert.ok(group, legend);
+    assert.equal((group.match(new RegExp(`name="${name}"`, 'g')) ?? []).length, 30);
+    assert.equal((group.match(/<input type="checkbox"/g) ?? []).length, 30);
+  }
   assert.match(html, /<h2>履歴<\/h2><div class="history"><h3>プロトコル<\/h3>[\s\S]*<h3>受付モード<\/h3>/);
 });
 

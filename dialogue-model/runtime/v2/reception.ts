@@ -105,7 +105,8 @@ export type FigureSetPolicy = 'shared' | 'per_trial';
 export type ProtocolFigureSelection =
   | { mode: 'preset'; setId: string }
   | { mode: 'seeded_random'; selectionSeed: number | null; figureCount?: FigureCount }
-  | { mode: 'custom'; figureIds: readonly string[] };
+  | { mode: 'custom'; figureIds: readonly string[] }
+  | { mode: 'custom_per_trial'; trialFigureIds: readonly [readonly string[], readonly string[]] };
 export type ReceptionProtocolV3 = { schemaVersion: 'reception_protocol_v3'; protocolId: string; revision: number;
   allowedOrders: Strategy[][]; seedPolicy: 'shared' | 'per_trial'; referenceMemory: boolean;
   betweenTrials: BetweenTrials; receptionNumberFormat: 'daily_seq3'; rotationMode: RotationMode;
@@ -182,6 +183,18 @@ export function validateReceptionProtocolV2(value: unknown): ReceptionProtocolV2
 }
 export function canonicalReceptionProtocolV2(value: unknown): string { return JSON.stringify(validateReceptionProtocolV2(value)); }
 function protocolFigureSelection(value: unknown): ProtocolFigureSelection {
+  if (value && typeof value === 'object' && (value as { mode?: unknown }).mode === 'custom_per_trial') {
+    const pair = object(value, ['mode', 'trialFigureIds']).trialFigureIds;
+    if (!Array.isArray(pair) || pair.length !== 2) return fail();
+    const trio = (ids: unknown) => {
+      const resolved = [...resolveFigureSelection({ mode: 'custom', figureIds: ids }).figureIds];
+      if (resolved.length !== 3) return fail();
+      return resolved.sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+    };
+    const first = trio(pair[0]), second = trio(pair[1]);
+    if (first.some(id => second.includes(id))) return fail();
+    return { mode: 'custom_per_trial', trialFigureIds: [first, second] };
+  }
   const head = object(value, Array.isArray((value as { figureIds?: unknown } | null)?.figureIds) ? ['mode','figureIds']
     : value && typeof value === 'object' && 'setId' in value ? ['mode','setId']
       : ['mode','selectionSeed', ...(value && typeof value === 'object' && Object.hasOwn(value, 'figureCount') ? ['figureCount'] : [])]);
@@ -216,8 +229,9 @@ export function validateReceptionProtocolV3(value: unknown): ReceptionProtocolV3
     const allowedOrders = p.allowedOrders.map(order);
     if (new Set(allowedOrders.map(o => o.join(','))).size !== allowedOrders.length) return fail();
     const figureSelection = protocolFigureSelection(p.figureSelection);
-    // A preset or custom set is one fixed set, so it cannot be redrawn per trial.
-    if (figureSelection.mode !== 'seeded_random' && p.figureSetPolicy !== 'shared') return fail();
+    // The explicitly selected pair belongs to trial positions, not conditions.
+    if (figureSelection.mode === 'custom_per_trial' ? p.figureSetPolicy !== 'per_trial'
+      : figureSelection.mode !== 'seeded_random' && p.figureSetPolicy !== 'shared') return fail();
     return { schemaVersion: 'reception_protocol_v3', protocolId: p.protocolId, revision: p.revision, allowedOrders,
       seedPolicy: p.seedPolicy, referenceMemory: p.referenceMemory, betweenTrials: p.betweenTrials,
       receptionNumberFormat: p.receptionNumberFormat, rotationMode: p.rotationMode, figureSelection, figureSetPolicy: p.figureSetPolicy };
@@ -442,7 +456,10 @@ export async function approveReception(value: unknown, options: ParticipantPlanS
     // Figure seeds are drawn after the trial seeds, so the trial seed sequence equals v2's.
     const figures: ResolvedFigureSelection[] = [];
     try {
-      if (p.figureSetPolicy === 'shared') {
+      if (p.figureSelection.mode === 'custom_per_trial') {
+        const { trialFigureIds } = p.figureSelection;
+        selected.forEach((_, index) => figures.push(resolveFigureSelection({ mode: 'custom', figureIds: trialFigureIds[index] })));
+      } else if (p.figureSetPolicy === 'shared') {
         const one = p.figureSelection.mode === 'seeded_random'
           ? resolveFigureSelection({ ...p.figureSelection, selectionSeed: p.figureSelection.selectionSeed ?? options.randomSeed() })
           : resolveFigureSelection(p.figureSelection);
