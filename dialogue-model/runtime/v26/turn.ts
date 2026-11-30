@@ -143,8 +143,11 @@ function namingCandidates(memory: V26Memory, claims: readonly PartnerClaimInput[
       const figureId = targets.length === 1 ? targets[0]
         : eliminationIdentified !== null && matchesEliminationScope(targets, eliminationIdentified, agreed)
           ? eliminationIdentified : null;
+      // Only an identical candidate (same figure, name, proposer and turn) is a duplicate: the partner's earlier unresolved proposal
+      // stays a separate option beside the AI's later proposal of the same name, so Jev, not the classification, picks the source.
       if (figureId === null || !slots.includes(figureId) || agreed.has(figureId) ||
-          offered.some(candidate => candidate.figureId === figureId && candidate.name === name)) continue;
+          offered.some(candidate => candidate.figureId === figureId && candidate.name === name && candidate.proposedBy === 'human' &&
+            candidate.proposalTurn === turn)) continue;
       offered.push({ figureId, name, proposalTurn: turn, proposedBy: 'human' });
     }
   }

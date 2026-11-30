@@ -209,6 +209,24 @@ function difficulty(targets: string[], point = "上の端が分かりにくい�
     choose: () => ({ handling_0: "repair_now" }), generated: generation("横から見ると端が細いです。") };
 }
 
+test("an unresolved partner proposal stays a separate source beside the AI's later proposal of the same name", async () => {
+  // The partner proposes the name for A, but the local classification alone is unknown, so the reading is only unresolved evidence.
+  // The AI then proposes the same name and the partner accepts. Jev must still be able to choose the partner's proposal as the source.
+  const text = "「小舟」と呼びたいです。";
+  const unresolvedProposal: Step = { human: [text], claims: [claim(text, "name", [a], "unknown", { name: "小舟" })],
+    choose: () => ({ naming_0: "may_propose" }), generated: generation("「小舟」はどうですか。", { figure: a, name: "小舟" }) };
+  const acceptance: Step = { human: ["それでいいです。"], claims: [claim("それでいいです。", "name", [a], "name_accept", { answersPreviousAi: true })],
+    choose: agree(a, "小舟", "human"), generated: generation("「小舟」で決まりですね。") };
+  const [first, second] = await run([unresolvedProposal, acceptance]);
+  assert.ok(first.memory.unresolvedClaims?.some(entry => entry.quote === text && entry.name === "小舟" && entry.reason === "unknown_act"));
+  const offered = planWire(second).state.namingCandidates.filter(candidate => candidate.figureId === a && candidate.name === "小舟");
+  assert.deepEqual(offered.map(({ proposedBy, proposalTurn }) => ({ proposedBy, proposalTurn })).sort((x, y) => x.proposalTurn - y.proposalTurn),
+    [{ proposedBy: "human", proposalTurn: 1 }, { proposedBy: "ai", proposalTurn: 2 }]);
+  const entry = second.memory.common.names.find(name => name.figureId === a);
+  assert.equal(entry?.status, "agreed");
+  assert.equal(entry.proposalTurn, 1, "Jev chose the partner's proposal as the source");
+});
+
 test("v28 offers a revisit only after a turn away, with the recorded handling and open question or hold", async () => {
   const q = "先は細いですか。";
   const ask = { ...difficulty([a]), generated: generation(q), aiClaims: [claim(q, "question", [a], "ask")] };
