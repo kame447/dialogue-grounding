@@ -11,8 +11,15 @@ import { buildReobservationNeedQuestion, readReobservationNeed } from "./reobser
 type LocalInput = Parameters<typeof prepareLocalGroundingTurn>[1];
 type LocalDependencies = LocalGroundingOptions & Pick<LocalInput, "ownImage" | "ownAnchors" | "referenceQuestionBindings" |
   "directReferenceReplies" | "refinedReplyRules" | "bindDirectQuestionReplies" | "retainLocalQuestionAnswers" |
-  "unbindPartNonAnswers" | "retainDelayedPartAnswers" | "namingIntervalStart"> & { initialUpdate?: LocalInput["update"] };
+  "unbindPartNonAnswers" | "retainDelayedPartAnswers" | "namingIntervalStart"> & {
+  initialUpdate?: LocalInput["update"];
+  unresolvedEvidence?: boolean;
+};
 type LocalGraph = LocalInput["graph"];
+export type LocalHumanClaim = PartnerClaimInput & Readonly<{
+  classifierRespondsToTurn?: PartnerClaimInput["answersTurn"];
+}>;
+type BatchExtraction = Omit<Awaited<ReturnType<ExtractHumanBatch>>, "claims"> & { claims: readonly LocalHumanClaim[] };
 
 function withTraceSegmentIds(options: LocalGroundingOptions): LocalGroundingOptions {
   const { extractor, classifier } = options;
@@ -49,20 +56,22 @@ function withTraceSegmentIds(options: LocalGroundingOptions): LocalGroundingOpti
 }
 
 function readHumanClaims(human: HumanBatchTurn, publicTurns: readonly PublicTurn[], before: LocalGraph,
-  initialUpdate: LocalInput["update"], research: LocalGroundingResearchData, slots: readonly string[]): PartnerClaimInput[] {
+  initialUpdate: LocalInput["update"], research: LocalGroundingResearchData, slots: readonly string[], unresolvedEvidence: boolean): LocalHumanClaim[] {
   const staged = previewReferenceUpdate(before, initialUpdate, { publicTurns });
   const prior = new Map(priorClaimViews(staged, { limit: REFERENCE_LIMITS.records }).map(claim => [claim.id, claim]));
   const rejections = research.verification.rejected.map(row => row.segmentId);
   const rejectedSegments = new Set(rejections.filter(id => !id.startsWith("operation_")));
   const rejectedOperations = new Set(rejections.filter(id => id.startsWith("operation_")));
+  const rejectionReasons = unresolvedEvidence ? new Map(research.verification.rejected.map(row => [row.segmentId, row.reason])) : null;
   let operation = rejections.length - rejectedOperations.size;
   let accepted = 0;
-  return research.extractor.segments.flatMap((segment): PartnerClaimInput[] => {
+  return research.extractor.segments.flatMap((segment): LocalHumanClaim[] => {
     // The legacy merge logs verification rejections before applying operations
     // in segment order. Graph insertion failures use that combined ordinal.
     const verificationRejected = rejectedSegments.has(segment.segmentId);
     if (!verificationRejected) operation++;
-    const rejected = verificationRejected || rejectedOperations.has(`operation_${operation}`);
+    const operationId = `operation_${operation}`;
+    const rejected = verificationRejected || rejectedOperations.has(operationId);
     const claim = rejected ? undefined : research.claims[accepted++];
     const verdict = research.classifier.verdicts.find(row => row.segmentId === segment.segmentId);
     const quote = literalSpan(human.text, claim?.quote ?? segment.quote)?.text;
@@ -71,24 +80,30 @@ function readHumanClaims(human: HumanBatchTurn, publicTurns: readonly PublicTurn
       ? { turn: human.turn, speaker: "human", quote, act: claim.act, aspect: claim.aspect, targets: claim.targets,
         name: claim.name === "[redacted]" ? null : claim.name, answersTurn: prior.get(claim.respondsTo ?? "")?.sourceTurn ?? null,
         verified: true, issueId: claim.issueId, answersChecked: verdict?.answersChecked ?? null } : null;
-    const claims = verified ? [verified] : [];
+    const claims: LocalHumanClaim[] = verified ? [verified] : [];
     if (!verdict || (!rejected && !verified)) return claims;
     const antecedent = prior.get(verdict.respondsToClaimId ?? "");
     // The verifier can turn a checked polar answer into a backchannel. Let Q
     // consider the original reading under the same rules as rejected rows.
-    if (verified && !(verified.act === "acknowledge" && verdict.answersChecked === "yes" &&
-        (verdict.act === "agree" || verdict.act === "deny") && antecedent?.speaker === "ai" && antecedent.act === "ask")) return claims;
+    const rewrittenToAcknowledgment = verified?.act === "acknowledge" && verdict.act !== "acknowledge";
+    const legacyCheckedReply = rewrittenToAcknowledgment && verdict.answersChecked === "yes" &&
+      (verdict.act === "agree" || verdict.act === "deny") && antecedent?.speaker === "ai" && antecedent.act === "ask";
+    if (verified && !legacyCheckedReply && !(unresolvedEvidence && rewrittenToAcknowledgment)) return claims;
+    const reason = rewrittenToAcknowledgment ? "acknowledged_by_verification"
+      : rejectionReasons?.get(verificationRejected ? segment.segmentId : operationId);
     claims.push({ turn: human.turn, speaker: "human", quote, act: verdict.act, aspect: segment.aspect,
       targets: segment.targets.filter(id => slots.includes(id)), name: literalSpan(quote, segment.name)?.text ?? null,
       answersTurn: antecedent?.sourceTurn ?? segment.respondsToTurn, verified: false,
-      answersChecked: verdict.answersChecked ?? null, issueId: antecedent?.issueId ?? segment.linkedIssueId });
+      answersChecked: verdict.answersChecked ?? null, issueId: antecedent?.issueId ?? segment.linkedIssueId,
+      ...(unresolvedEvidence ? { unresolvedReason: reason, extractedRespondsToTurn: segment.respondsToTurn,
+        classifierRespondsToTurn: antecedent?.sourceTurn ?? null } : {}) });
     return claims;
   });
 }
 
-export const extractHumanBatch: ExtractHumanBatch = async (deps, input) => {
+export async function extractHumanBatch(deps: Parameters<ExtractHumanBatch>[0], input: Parameters<ExtractHumanBatch>[1]): Promise<BatchExtraction> {
   let graph = input.graph as LocalGraph;
-  const claims: PartnerClaimInput[] = [];
+  const claims: LocalHumanClaim[] = [];
   const research: unknown[] = [];
   if (!input.batch.length) return { status: "ok", claims, graphUpdate: graph, research, latencyMs: null };
   const started = performance.now();
@@ -118,7 +133,7 @@ export const extractHumanBatch: ExtractHumanBatch = async (deps, input) => {
           if (input.signal?.aborted) break;
           const nextGraph = previewReferenceUpdate(graph, prepared.update, { publicTurns }) as LocalGraph;
           if (prepared.trace.status === "ok" && prepared.research) {
-            claims.push(...readHumanClaims(human, publicTurns, graph, update, prepared.research, input.slots));
+            claims.push(...readHumanClaims(human, publicTurns, graph, update, prepared.research, input.slots, local.unresolvedEvidence === true));
             completed++;
           }
           graph = nextGraph;
@@ -132,7 +147,7 @@ export const extractHumanBatch: ExtractHumanBatch = async (deps, input) => {
   }
   return { status: completed === input.batch.length ? "ok" : completed ? "partial" : "failed",
     claims, graphUpdate: graph, research, latencyMs: Math.round(performance.now() - started) };
-};
+}
 
 /** Attach verified response evidence only to the claims passed to trouble detection. */
 export function withVerifiedAnswerQuotes(claims: readonly PartnerClaimInput[], graphClaims: readonly LocalClaimView[]): PartnerClaimInput[] {

@@ -3,10 +3,11 @@ import type { ObservationMemo } from "../observation/contract.ts";
 import { V26_MEMORY_VERSION, V28_MEMORY_VERSION } from "./contract.ts";
 import type {
   ApplyPartnerClaims, ApplyQuestionAnswers, ApplyReobservation, ApplyTurnOutcome, ApplyUptake, CreateV26Memory,
-  LocalIssue, OwnConstrual, PartnerClaimKind, PartnerClaimInput, Quote, ValidateV26Memory,
+  LocalIssue, OwnConstrual, PartnerClaimKind, PartnerClaimInput, Quote, UnresolvedClaim, V26Memory, ValidateV26Memory,
 } from "./contract.ts";
 import { gateNamingMoves } from "./naming-gate.ts";
 import type { NamingEvidence } from "./naming-gate.ts";
+import type { LocalHumanClaim } from "./prestage.ts";
 
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const turnNumber = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -69,6 +70,31 @@ export const applyPartnerClaims: ApplyPartnerClaims = (memory, claims) => {
   }
   return { ...memory, partner: [...partner.values()] };
 };
+
+export function applyUnresolvedClaims(memory: V26Memory, claims: readonly LocalHumanClaim[]): {
+  memory: V26Memory; added: readonly UnresolvedClaim[];
+} {
+  if (memory.version !== V28_MEMORY_VERSION) return { memory, added: [] };
+  const existing = memory.unresolvedClaims ?? [];
+  const key = ({ turn, quote, act, reason }: UnresolvedClaim) => JSON.stringify([turn, quote, act, reason]);
+  const seen = new Set(existing.map(key));
+  const added: UnresolvedClaim[] = [];
+  for (const claim of claims) {
+    if (claim.speaker !== "human" || claim.verified !== false || !claim.unresolvedReason ||
+        !nonempty(claim.quote) || !turnNumber(claim.turn)) continue;
+    const entry: UnresolvedClaim = { turn: claim.turn, quote: claim.quote, act: claim.act, aspect: claim.aspect,
+      targets: [...new Set(claim.targets)], name: claim.name, classifierRespondsToTurn: claim.classifierRespondsToTurn ?? null,
+      extractedRespondsToTurn: claim.extractedRespondsToTurn ?? null, answersChecked: claim.answersChecked ?? null,
+      reason: claim.unresolvedReason };
+    const id = key(entry);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    added.push(entry);
+  }
+  if (!added.length) return { memory, added };
+  const unresolvedClaims = [...existing, ...added].sort((a, b) => a.turn - b.turn).slice(-V28_UNRESOLVED_CLAIM_LIMIT);
+  return { memory: { ...memory, unresolvedClaims }, added };
+}
 
 function putConstrual(own: readonly OwnConstrual[], next: OwnConstrual): readonly OwnConstrual[] {
   if (own.some(entry => entry.id === next.id)) return own;

@@ -27,7 +27,7 @@ import { createV26DeferredExtraction, v26AiPublicResearch } from './deferred.ts'
 import { requestGeneration } from './generation.ts';
 import { applyStrategy } from './intervention.ts';
 import {
-  applyPartnerClaims, applyQuestionAnswers, applyReobservation, applyTurnOutcome, applyUptake,
+  applyPartnerClaims, applyQuestionAnswers, applyReobservation, applyTurnOutcome, applyUnresolvedClaims, applyUptake,
 } from './memory.ts';
 import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, matchesEliminationScope } from './naming-gate.ts';
@@ -253,8 +253,12 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const recent = turns.filter(turn => turn.turn > lastAi || turn.turn >= (turns.at(-REFERENCE_LIMITS.publicTurns)?.turn ?? 1));
       const first = humanBatch[0];
       const throughFirst = v26DeferredPublicTurns(events, first.turn);
+      const previousPublication = unified ? state.judgments.at(-1)?.aiPublic : undefined;
+      const proposal = previousPublication?.nameProposal;
+      const priorAct = proposal && previousPublication ? { turn: previousPublication.aiSeq, action: 'propose_name' as const,
+        targetSlot: proposal.figureId, candidateName: proposal.name, discriminatingFeature: null, publishedFallback: false } : undefined;
       const pre = await prependAiPublic({ graph: state.graph, update: stageMemory(state.graph, first.turn, null, throughFirst),
-        state: state.aiPublic, events, publicTurns: throughFirst });
+        state: state.aiPublic, events, publicTurns: throughFirst, ...(priorAct ? { priorAct } : {}) });
       const activeIssues = state.memory.common.issues.filter(issue => ['open', 'held', 'carried'].includes(issue.state));
       const appliedClaims = pre.application.claims.flatMap(row => {
         const claim = state.aiPublic.pending?.candidates.find(c => c.candidateKey === row.candidateKey);
@@ -301,6 +305,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const local = {
         classifier, initialUpdate: pre.update, ownImage: own.ownImage, ownAnchors: own.ownAnchors,
         timeoutMs: timeouts.localMs, researchLimits: options.researchLimits,
+        ...(unified ? { unresolvedEvidence: true } : {}),
         extractor: createMemoLocalExtractor({ complete(messages, call) {
           if (messages.some(message => typeof message.content !== 'string')) throw new JevTurnError('invalid_state');
           return countedClient.complete(messages as Message[], call);
@@ -325,7 +330,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         graph = previewReferenceUpdate(graph, stageMemory(graph, turnIndex, null, tail), { publicTurns: tail });
       }
       const graphClaims = priorClaimViews(graph, { limit: REFERENCE_LIMITS.records });
-      const humanClaims = extraction.claims.filter(claim => !sensitive(claim.quote) && !sensitive(claim.name ?? '') &&
+      const extractedHumanClaims = extraction.claims.filter(claim => !sensitive(claim.quote) && !sensitive(claim.name ?? '') &&
         humanBatch.some(human => human.turn === claim.turn && literalSpan(human.text, claim.quote) && claim.speaker === 'human'))
         .map(claim => {
           if (claim.verified === false || claim.issueId == null) return claim;
@@ -335,8 +340,15 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
               row.speaker === evidence.speaker && literalSpan(evidence.quote, row.quote) !== null)));
           return { ...claim, issueId: relevant.length === 1 ? relevant[0].id : null };
         });
-      const verifiedHuman = humanClaims.filter(claim => claim.verified !== false);
+      const verifiedHuman = extractedHumanClaims.filter(claim => claim.verified !== false);
+      // v28 gives the rejected classification only to Jev; earlier versions keep the QA recovery path.
+      const humanClaims = unified ? verifiedHuman : extractedHumanClaims;
       memory = applyPartnerClaims(memory, verifiedHuman);
+      if (unified) {
+        const unresolved = applyUnresolvedClaims(memory, extractedHumanClaims);
+        memory = unresolved.memory;
+        trace.unresolvedClaims = unresolved.added;
+      }
       memory = applyUptake(memory, uptake, aiTurn);
       const qa = linkQuestionsAndAnswers({ publicTurns: turns.filter(turn => !turn.nonReferential),
         claims: [...priorAi, ...humanClaims], previous: memory.qa, latestTurn: turnIndex });
@@ -391,7 +403,8 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const answeredQa = qa.filter(pair => pair.status === 'answered' && pair.answer !== null)
         .slice(-REFERENCE_LIMITS.publicTurns);
       const planResponse = await requestPlan(countedTransport, {
-        troubles: candidates, memoState: JSON.stringify({ ...context.memo, answeredQa }), publicTurns: planHistory, openIssues,
+        troubles: candidates, memoState: JSON.stringify({ ...context.memo, answeredQa,
+          ...(unified ? { unresolvedClaims: memory.unresolvedClaims } : {}) }), publicTurns: planHistory, openIssues,
         eliminationIdentified, namingCandidates: priorNames, slots, agreedNames, strategyPolicy,
       }, sharedCall);
       timings.plan = planResponse.evidence.latencyMs ?? 0;
