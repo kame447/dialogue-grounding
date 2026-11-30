@@ -231,11 +231,17 @@ test("Terra keeps the existing mechanical rewrite for public internal leaks", as
   assert.equal(calls[1].at(-1)?.role, "system");
 });
 
-test("Terra catches stray private markers after parsing and checks the rewrite instructions for echoes", async () => {
-  const leak = `${speaking} ＃# \n##提案 なし`;
+test("Terra publishes a public ## (a partner's name) without a rewrite and checks the rewrite instructions for echoes", async () => {
+  // Audit 2026-11-30: a name the partner proposed may contain "##"; only the reserved private lines are cut, nothing else is new.
+  const named = "『##旗』で決まりですね。";
+  const kept = await generate([`${named}\n##提案 なし`]);
+  assert.equal(kept.result.ok, true);
+  assert.equal(kept.result.ok && kept.result.output.text, named);
+  assert.equal(kept.calls.length, 1);
+  const leak = `${figureId} が目印です。\n##提案 なし`;
   const rewriteInstruction = "指定された論点の扱いを変えずに書き直してください。非公開の情報は発話に含めないでください。";
   const { result, calls } = await generate([leak, `${rewriteInstruction}\n##提案 なし`]);
-  assert.deepEqual(result, { ok: false, code: "unsafe_generation", violations: ["internal_field", "internal_prompt_echo"], foldedTurns: 0,
+  assert.deepEqual(result, { ok: false, code: "unsafe_generation", violations: ["internal_id", "internal_prompt_echo"], foldedTurns: 0,
     regenerated: true, requestSha256: calls.map(messages => createHash("sha256").update(JSON.stringify(messages)).digest("hex")) });
   assert.equal(calls.length, 2);
 });
