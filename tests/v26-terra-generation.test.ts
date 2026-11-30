@@ -48,6 +48,32 @@ test("Terra receives the chronological public original in chat roles, outside th
   assert.match(material.content, /^【非公開メモ】/u);
   assert.ok(!material.content.includes(input.publicTurns[2].text));
   assert.ok(!material.content.includes("initial_memo"));
+  assert.match(directives.content, /^名前を提案してよい図形：s-1a2b$/mu);
+  assert.doesNotMatch(material.content, /提案許可|名前を提案してよい図形/u);
+});
+
+test("Terra renders the private memo and issue details as short Japanese lines", () => {
+  const otherFigure = "s-2b3c";
+  const originalFigure = input.memo.figures[0];
+  const memo = {
+    topicFigureCandidate: otherFigure,
+    figures: [{ ...originalFigure, shape: ["短い角", "輪郭にくぼみ"], construals: [{ ...originalFigure.construals[0],
+      status: "partner_lens" as const, fits: ["三角", "丸み"], misfits: ["突起"] }] }, {
+      figureId: otherFigure, shape: [], construals: [], name: { name: "段", status: "agreed" as const }, canPropose: false,
+    }],
+  };
+  const messages = buildTerraGenerationMessages({ ...input, memo,
+    agreements: [{ figureId: otherFigure, name: "段", mode: "elimination" }], retractions: [{ figureId, name: "角" }],
+    handlings: [{ ...handling, handling: "carry", point: "見え方\nが合うか", name: "短い角", destination: {
+      kind: "other_figure", figureId: otherFigure, issueId: null, issuePoint: null,
+    } }],
+  });
+  const [material, directives] = messages.slice(-2).map(message => message.content);
+  assert.match(material, /^■ s-1a2b（名前：未定）\n形：短い角。輪郭にくぼみ\n見立て：短い角（くぼみがある）［相手の見方］［今回更新］［未伝達 s-1a2b-1］\n　合う点：三角、丸み／合わない点：突起$/mu);
+  assert.match(material, /^■ s-2b3c（名前：「段」合意済み）\n話題の候補：s-2b3c\n今回の合意：s-2b3c「段」（消去法での合意）\n今回の撤回：s-1a2b「角」$/mu);
+  assert.match(directives, /^この話がまだ決まっていないこと[^\n]+\n対象：s-1a2b／要点：「見え方 が合うか」／行き先：別の図形 s-2b3c／話に出ている名前：「短い角」$/mu);
+  assert.match(directives, /^名前を提案してよい図形：s-1a2b$/mu);
+  assert.doesNotMatch(material + directives, /\{"/u);
 });
 
 test("Terra only adds directives for the actual turn and ignores experimental condition labels", () => {
@@ -69,7 +95,7 @@ test("Terra only adds directives for the actual turn and ignores experimental co
   assert.ok(!repair.at(-1)!.content.includes(handling.evidence[0].quote));
 });
 
-test("Terra's history fits the proxy limits, retaining originals if the message count requires packing", () => {
+test("Terra's history fits the proxy limits, retaining originals and counting folded turns in either result", async () => {
   const turns: PublicTurn[] = Array.from({ length: 270 }, (_, index) => ({
     turn: index + 1, speaker: index % 2 === 0 ? "ai" : "human", text: `記録 ${index}\n🟦`,
   }));
@@ -89,6 +115,31 @@ test("Terra's history fits the proxy limits, retaining originals if the message 
     .map(turn => `【${turn.speaker === "ai" ? "自分" : "相手"}】\n${turn.text}\n`).join(""));
   assert.deepEqual(native, turns.slice(-native.length).map(turn => ({ role: turn.speaker === "ai" ? "assistant" : "user", content: turn.text })));
   assert.deepEqual(native.slice(-latestHuman.length), latestHuman.map(turn => ({ role: "user", content: turn.text })));
+  const foldedTurns = turns.length - native.length;
+  const accepted = await generate([`${speaking}\n##提案 なし`], { ...input, publicTurns: turns });
+  const leak = `${figureId} が目印です。\n##提案 なし`;
+  const rejected = await generate([leak, leak], { ...input, publicTurns: turns });
+  assert.equal(accepted.result.ok, true);
+  assert.equal(rejected.result.ok, false);
+  assert.equal(accepted.result.foldedTurns, foldedTurns);
+  assert.equal(rejected.result.foldedTurns, foldedTurns);
+});
+
+test("Terra counts turns omitted after applying the request byte limit", async () => {
+  // JSON escaping makes this short enough per message and too large for the complete request.
+  const escaped = "\u0000".repeat(9_600);
+  const turns: PublicTurn[] = Array.from({ length: 400 }, (_, index) => ({ turn: index + 1, speaker: "ai", text: escaped }));
+  turns.push({ turn: 401, speaker: "human", text: "聞こえますか？" });
+  const { result, calls } = await generate(["聞こえます。"], { ...noNaming, publicTurns: turns });
+  const sent = calls[0];
+  const separate = sent.filter(message => message.role !== "system");
+  const archived = sent.filter(message => message.content.startsWith("【これより前のやり取り（原文）】"))
+    .reduce((count, message) => count + (message.content.match(/【自分】\n/gu)?.length ?? 0), 0);
+  const omitted = turns.length - separate.length - archived;
+  assert.ok(archived > 0);
+  assert.ok(omitted > 0);
+  assert.equal(result.foldedTurns, archived + omitted);
+  assert.deepEqual(separate.at(-1), { role: "user", content: turns.at(-1)?.text });
 });
 
 test("Terra splits oversized private material without clipping its content or splitting an emoji", () => {
@@ -102,7 +153,7 @@ test("Terra splits oversized private material without clipping its content or sp
     !/^[\udc00-\udfff]|[\ud800-\udbff]$/u.test(message.content)));
   const contents = material.map(message => message.content).join("");
   assert.equal(contents.match(/🟦/gu)?.length, 11_000);
-  assert.doesNotThrow(() => JSON.parse(contents.slice(contents.indexOf("{"))));
+  assert.ok(contents.includes(`見立て：短い角（${description}）［今回更新］［未伝達 ${figureId}-1］`));
 });
 
 async function generate(replies: readonly string[], generationInput = input) {
@@ -119,12 +170,13 @@ async function generate(replies: readonly string[], generationInput = input) {
 }
 
 test("Terra separates the public speech and records only permitted metadata from the same response", async () => {
-  const { result, calls } = await generate([`${speaking} ＃＃ 見立て ${figureId}-1 ${figureId}-1 ${figureId}-99\r\n少し短いほうです。＃＃提案 ${figureId} 「短い角」`]);
+  const { result, calls } = await generate([`${speaking} ＃＃ 見立て:${figureId}-1 ${figureId}-1 ${figureId}-99\r\n少し短いほうです。＃＃提案：${figureId} 「短い角」`]);
   assert.ok(result.ok);
   assert.deepEqual(result.output, { text: `${speaking}\r\n少し短いほうです。`, proposedName: { figure: figureId, name: "短い角" },
     proposalRecorded: true, statedConstrualIds: [statedId],
     privateRecord: { proposal: "named", proposedRaw: { figure: figureId, name: "短い角" }, construalLabels: [`${figureId}-1`] } });
   assert.equal(calls.length, 1);
+  assert.equal(result.foldedTurns, 0);
   assert.deepEqual(result.requestSha256, [createHash("sha256").update(JSON.stringify(calls[0])).digest("hex")]);
 });
 
@@ -132,9 +184,9 @@ test("Terra records syntactically valid declarations without retry, and only uns
   const memo = { figures: input.memo.figures.map(figure => ({ ...figure,
     construals: figure.construals.map(view => ({ ...view, stated: true })) })) };
   const withStated = { ...input, memo };
-  assert.doesNotMatch(JSON.stringify(buildTerraGenerationMessages(withStated)), /##見立て|見立てID/u);
+  assert.doesNotMatch(JSON.stringify(buildTerraGenerationMessages(withStated)), /##見立て|未伝達 s-/u);
   for (const [raw, generationInput, status, proposedRaw] of [
-    [`${speaking}\n##提案 なし`, withStated, "none", null],
+    [`${speaking}\n##提案:なし`, withStated, "none", null],
     [`${speaking}\n##提案 s-ffff 『短い角』`, withStated, "named", { figure: "s-ffff", name: "短い角" }],
     [`${speaking}\n##提案 ${figureId} 違う名前`, withStated, "named", { figure: figureId, name: "違う名前" }],
     [`${speaking}\n##提案 ${figureId} 短い角`, { ...withStated, memo: {
@@ -183,7 +235,7 @@ test("Terra catches stray private markers after parsing and checks the rewrite i
   const leak = `${speaking} ＃# \n##提案 なし`;
   const rewriteInstruction = "指定された論点の扱いを変えずに書き直してください。非公開の情報は発話に含めないでください。";
   const { result, calls } = await generate([leak, `${rewriteInstruction}\n##提案 なし`]);
-  assert.deepEqual(result, { ok: false, code: "unsafe_generation", violations: ["internal_field", "internal_prompt_echo"],
+  assert.deepEqual(result, { ok: false, code: "unsafe_generation", violations: ["internal_field", "internal_prompt_echo"], foldedTurns: 0,
     regenerated: true, requestSha256: calls.map(messages => createHash("sha256").update(JSON.stringify(messages)).digest("hex")) });
   assert.equal(calls.length, 2);
 });

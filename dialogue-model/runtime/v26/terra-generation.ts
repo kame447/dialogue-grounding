@@ -39,18 +39,25 @@ function handlingInstruction({ handling, humanLed, figures }: ExecutedHandling, 
 }
 
 function directivesForTurn(input: TerraGenerationInput, hasConstruals: boolean): string {
-  const directives = input.handlings.map(handling => ["【論点の扱い】", handlingInstruction(handling, input), JSON.stringify({
-    図形: handling.figures.length ? handling.figures : undefined,
-    要点: handling.point,
-    行き先: handling.destination === null ? undefined : { 種類: DESTINATIONS[handling.destination.kind],
-      図形: handling.destination.figureId ?? undefined, 戻る論点: handling.destination.issuePoint ?? undefined },
-    話に出ている名前: handling.name ?? undefined,
-  })].join("\n"));
+  const directives = input.handlings.map(handling => {
+    const { figures, destination } = handling;
+    const point = oneLine(handling.point);
+    const name = oneLine(handling.name ?? "");
+    const destinationPoint = oneLine(destination?.issuePoint ?? "");
+    const details = [
+      figures.length ? `対象：${figures.join("、")}` : "",
+      point ? `要点：「${point}」` : "",
+      destination ? `行き先：${[DESTINATIONS[destination.kind], destination.figureId, destinationPoint && `「${destinationPoint}」`].filter(Boolean).join(" ")}` : "",
+      name ? `話に出ている名前：「${name}」` : "",
+    ].filter(Boolean).join("／");
+    return [handlingInstruction(handling, input), details].filter(Boolean).join("\n");
+  });
   if (hasConstruals) {
     directives.push(`未伝達の見立てを実際に伝えた場合だけ、発話の後（提案の私用行を出すならその前）に「${CONSTRUAL_REPORT} ラベル」の形式で記してください。複数のラベルは空白で区切ってください。`);
   }
-  if (input.memo.figures.some(figure => figure.canPropose)) {
-    directives.push(`名前は提案許可のある図形だけに提案できます。提案するなら発話でその名前を「」で示し、最後の私用行に「${NAME_REPORT} 図形ID 名前」と記してください。提案しなければ「${NAME_REPORT} なし」と記してください。`);
+  const permittedFigures = input.memo.figures.filter(figure => figure.canPropose).map(figure => figure.figureId);
+  if (permittedFigures.length) {
+    directives.push(`名前を提案してよい図形：${permittedFigures.join("、")}\n提案するなら発話でその名前を「」で示し、最後の私用行に「${NAME_REPORT} 図形ID 名前」と記してください。提案しなければ「${NAME_REPORT} なし」と記してください。`);
   }
   if (input.agreements.length) directives.push("今回の合意に記された名前に決まったことを自然に伝えてください。");
   if (input.retractions.length) directives.push("今回の撤回に記された名前を取り下げることを自然に伝えてください。");
@@ -58,31 +65,38 @@ function directivesForTurn(input: TerraGenerationInput, hasConstruals: boolean):
   return directives.join("\n");
 }
 
-const CONSTRUAL_STATUS = { current: "今の見立て", previous: "前の見立て", partner_lens: "相手の見方", rejected: "退けた見立て" } as const;
+const CONSTRUAL_STATUS = { current: "", previous: "前の見立て", partner_lens: "相手の見方", rejected: "退けた見立て" } as const;
 const NAME_STATUS = { agreed: "合意済み", proposed_by_ai: "自分が提案中", proposed_by_human: "相手が提案中", withdrawn: "撤回済み" } as const;
 const DESTINATIONS = { partner_choice: "相手が次の話を選ぶ", other_figure: "別の図形", old_issue: "前の論点" } as const;
+const AGREEMENT_MODE = { full: "合意", practical: "食い違いが残る実用上の合意", elimination: "消去法での合意" } as const;
+const oneLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/gu, " ").trim();
 
 function privateContext(input: TerraGenerationInput) {
   const construalIds = new Map<string, string>();
-  const figures = input.memo.figures.map(figure => ({
-    図形ID: figure.figureId,
-    形: figure.shape,
-    見立て: figure.construals.map((view, index) => {
-      const label = view.stated ? undefined : `${figure.figureId}-${index + 1}`;
+  const lines = [MEMO_INTRO];
+  for (const { figureId, name, shape, construals } of input.memo.figures) {
+    const nameStatus = name === null ? "未定" : `「${oneLine(name.name)}」${NAME_STATUS[name.status]}`;
+    lines.push(`■ ${figureId}（名前：${nameStatus}）`);
+    if (shape.length) lines.push(`形：${shape.map(oneLine).join("。")}`);
+    for (const [index, view] of construals.entries()) {
+      const label = view.stated ? undefined : `${figureId}-${index + 1}`;
       if (label !== undefined) construalIds.set(label, view.id);
-      return { 見立てID: label, 名詞: view.noun, 説明: view.description, 状態: CONSTRUAL_STATUS[view.status],
-        合う点: view.fits, 合わない点: view.misfits, 今回更新: view.updatedThisTurn, 伝達済み: view.stated };
-    }),
-    名前: figure.name === null ? undefined : { 呼び名: figure.name.name, 状態: NAME_STATUS[figure.name.status] },
-    提案許可: figure.canPropose || undefined,
-  }));
-  const context = {
-    自分側の図形: figures,
-    今の話題の候補: input.memo.topicFigureCandidate,
-    今回の合意: input.agreements.length ? input.agreements.map(({ figureId, name }) => ({ 図形: figureId, 呼び名: name })) : undefined,
-    今回の撤回: input.retractions.length ? input.retractions.map(({ figureId, name }) => ({ 図形: figureId, 呼び名: name })) : undefined,
-  };
-  return { context, construalIds };
+      const description = oneLine(view.description);
+      const construal = view.noun === null ? description : `${oneLine(view.noun)}（${description}）`;
+      const notes = [CONSTRUAL_STATUS[view.status], view.updatedThisTurn && "今回更新", label && `未伝達 ${label}`]
+        .filter(Boolean).map(note => `［${note}］`).join("");
+      lines.push(`見立て：${construal}${notes}`);
+      const evidence = [
+        view.fits.length ? `合う点：${view.fits.map(oneLine).join("、")}` : "",
+        view.misfits.length ? `合わない点：${view.misfits.map(oneLine).join("、")}` : "",
+      ].filter(Boolean).join("／");
+      if (evidence) lines.push(`　${evidence}`);
+    }
+  }
+  if (input.memo.topicFigureCandidate) lines.push(`話題の候補：${input.memo.topicFigureCandidate}`);
+  for (const { figureId, name, mode } of input.agreements) lines.push(`今回の合意：${figureId}「${oneLine(name)}」（${AGREEMENT_MODE[mode]}）`);
+  for (const { figureId, name } of input.retractions) lines.push(`今回の撤回：${figureId}「${oneLine(name)}」`);
+  return { content: lines.join("\n"), construalIds };
 }
 
 // The participant Service binding goes through the same chat validation as the research proxy HTTP route.
@@ -114,11 +128,11 @@ function addHistoryPage(pages: string[], content: string, limit: number) {
   else pages.push(content);
 }
 
-function publicHistory(turns: readonly PublicTurn[], capacity: number): Message[] {
+function publicHistory(turns: readonly PublicTurn[], capacity: number): { messages: Message[]; nativeCount: number } {
   // Committed v26 events have at most 12,000 UTF-16 units per turn.
   const native = turns.map(({ speaker, text }): Message => ({ role: publicRole[speaker], content: text }));
-  if (native.length <= capacity) return native;
-  if (capacity <= 0) return [];
+  if (native.length <= capacity) return { messages: native, nativeCount: native.length };
+  if (capacity <= 0) return { messages: [], nativeCount: 0 };
 
   const prefix = "【これより前のやり取り（原文）】\n";
   const pageLimit = MAX_MESSAGE_CHARS - prefix.length;
@@ -138,11 +152,13 @@ function publicHistory(turns: readonly PublicTurn[], capacity: number): Message[
     while (combined.length + recent.length - index > capacity && index < recent.length - 1) {
       addHistoryPage(combined, `${recent[index++].content}\n`, MAX_MESSAGE_CHARS);
     }
-    return [...combined.map((content): Message => ({ role: "user", content })), ...recent.slice(index)].slice(-capacity);
+    const messages = [...combined.map((content): Message => ({ role: "user", content })), ...recent.slice(index)].slice(-capacity);
+    return { messages, nativeCount: Math.min(recent.length - index, capacity) };
   }
   const archiveCapacity = capacity - recent.length;
   const firstRetained = Math.max(0, archives.length - archiveCapacity);
-  return [...archives.slice(firstRetained).map((page): Message => ({ role: "system", content: prefix + page })), ...recent];
+  const archiveMessages = archives.slice(firstRetained).map((page): Message => ({ role: "system", content: prefix + page }));
+  return { messages: [...archiveMessages, ...recent], nativeCount: recent.length };
 }
 
 function wireBytes(messages: readonly Message[]): number {
@@ -150,9 +166,9 @@ function wireBytes(messages: readonly Message[]): number {
 }
 
 function prepareRequest(input: TerraGenerationInput) {
-  const { context, construalIds } = privateContext(input);
+  const { content, construalIds } = privateContext(input);
   const common: Message = { role: "system", content: commonInstructions(input.figureCount) };
-  const memo = messagesWithText("system", `${MEMO_INTRO}\n${JSON.stringify(context)}`);
+  const memo = messagesWithText("system", content);
   const directives = messagesWithText("system", directivesForTurn(input, construalIds.size > 0));
   const guardMessages: Message[] = [common, { role: "system", content: `${MEMO_INTRO}\n${REPLY_INSTRUCTION}` }, ...directives];
   const trailing = [...memo, ...directives];
@@ -161,7 +177,7 @@ function prepareRequest(input: TerraGenerationInput) {
   if (ending.length > MAX_MESSAGE_CHARS) trailing.push({ role: "system", content: REPLY_INSTRUCTION });
   else trailing[trailing.length - 1] = { ...last, content: ending };
   const fixed = [common, ...trailing];
-  const history = publicHistory(input.publicTurns, MAX_FIRST_REQUEST_MESSAGES - fixed.length);
+  const { messages: history, nativeCount } = publicHistory(input.publicTurns, MAX_FIRST_REQUEST_MESSAGES - fixed.length);
   // Count encoded JSON bytes too, since escapes and multibyte characters do not follow string length.
   let remainingBytes = MAX_MESSAGE_WIRE_BYTES - wireBytes(fixed);
   let retainedStart = history.length;
@@ -171,7 +187,8 @@ function prepareRequest(input: TerraGenerationInput) {
     remainingBytes -= bytes;
     retainedStart--;
   }
-  return { messages: [common, ...history.slice(retainedStart), ...trailing], guardMessages, construalIds };
+  const foldedTurns = input.publicTurns.length - Math.min(nativeCount, history.length - retainedStart);
+  return { messages: [common, ...history.slice(retainedStart), ...trailing], guardMessages, construalIds, foldedTurns };
 }
 
 export function buildTerraGenerationMessages(input: TerraGenerationInput): Message[] {
@@ -184,8 +201,8 @@ type PrivateGenerationRecord = {
   construalLabels: string[];
 };
 type TerraGenerationOutput = GenerationOutput & { privateRecord: PrivateGenerationRecord };
-type TerraGenerationResult = Exclude<GenerationResult, { ok: true }> |
-  (Omit<Extract<GenerationResult, { ok: true }>, "output"> & { output: TerraGenerationOutput });
+type TerraGenerationResult = (Exclude<GenerationResult, { ok: true }> |
+  (Omit<Extract<GenerationResult, { ok: true }>, "output"> & { output: TerraGenerationOutput })) & { foldedTurns: number };
 
 const malformed = Symbol("malformed proposal");
 // These hashes all normalize to #. Locate them in the original so normalization does not change the speech or proposed name.
@@ -215,7 +232,7 @@ function readOutput(raw: string, memo: TerraGenerationMemo, construalIds: Readon
     }
     const publicPrefix = line.slice(0, marker.index).trimEnd();
     if (publicPrefix) publicParts.push(publicPrefix, delimiter);
-    const payload = line.slice(marker.index + marker[0].length);
+    const payload = line.slice(marker.index + marker[0].length).replace(/^[:：]/u, " ");
     if (marker[1] === "提案") {
       nameReports.push(parseProposal(payload));
     } else if (/^\s/u.test(payload)) {
@@ -243,7 +260,7 @@ function readOutput(raw: string, memo: TerraGenerationMemo, construalIds: Readon
 
 export async function requestTerraGeneration(client: ChatClientLike, input: TerraGenerationInput,
   { timeoutMs, signal }: Readonly<{ timeoutMs: number; signal?: AbortSignal }>): Promise<TerraGenerationResult> {
-  const { messages, guardMessages, construalIds } = prepareRequest(input);
+  const { messages, guardMessages, construalIds, foldedTurns } = prepareRequest(input);
   const requestSha256: string[] = [];
   const send = async (request: Message[], guards: readonly Message[]) => {
     requestSha256.push(await aiHash(JSON.stringify(request)));
@@ -260,7 +277,7 @@ export async function requestTerraGeneration(client: ChatClientLike, input: Terr
 
   const first = await send(messages, guardMessages);
   if (!first.violations.length && !first.structureMismatch) {
-    return { ok: true, output: first.output, violations: [], regenerated: false, requestSha256 };
+    return { ok: true, output: first.output, violations: [], regenerated: false, requestSha256, foldedTurns };
   }
 
   // Use the existing single rewrite budget for both structure and mechanical leaks.
@@ -272,7 +289,7 @@ export async function requestTerraGeneration(client: ChatClientLike, input: Terr
   const violations = [...new Set([...first.violations, ...second.violations,
     ...(first.structureMismatch || second.structureMismatch ? ["draft_structure_mismatch"] : [])])];
   if (second.output.text && !second.violations.length) {
-    return { ok: true, output: second.output, violations, regenerated: true, requestSha256 };
+    return { ok: true, output: second.output, violations, regenerated: true, requestSha256, foldedTurns };
   }
-  return { ok: false, code: "unsafe_generation", violations, regenerated: true, requestSha256 };
+  return { ok: false, code: "unsafe_generation", violations, regenerated: true, requestSha256, foldedTurns };
 }
