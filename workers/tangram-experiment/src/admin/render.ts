@@ -72,7 +72,8 @@ details.danger>summary{color:#9b2c1f}
 .figure-art svg{max-width:96px;height:auto;fill:#24476b;stroke:#24476b;stroke-width:1;stroke-linejoin:round}.figure-grid figcaption{font-weight:600}
 .preset-editor .figure-grid label{display:grid;justify-items:center;gap:4px;cursor:pointer}
 .preset-editor .figure-grid label:has(input:checked) .figure-art{border-color:var(--accent);background:var(--tint)}
-fieldset.figure-source{display:grid;gap:8px}.figure-source>div>label{display:block}.figure-source .sub{margin:4px 0 0 20px;display:flex;flex-wrap:wrap;gap:4px 12px}.figure-source input[type=text]{width:12em}
+fieldset.figure-source{display:grid;gap:8px;grid-column:1/-1}.figure-source>div>label{display:block}.figure-source .sub{margin:4px 0 0 20px;display:flex;flex-wrap:wrap;gap:4px 12px}.figure-source input[type=text]{width:12em}
+.trial-figure-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:10px}.figure-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:2px 6px}.figure-options label{align-items:center;gap:5px;padding:3px 0}.second-figures{display:none}form:has(input[name=figureMode][value=custom]:checked):has(input[name=figureSetPolicy][value=per_trial]:checked) .second-figures{display:block}
 @media (max-width:699px){ol.chat li,ol.chat li.human{max-width:none;margin-left:0}dl.summary{grid-template-columns:1fr 1fr}}`;
 
 const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" };
@@ -338,7 +339,8 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
     const choices = action === 'approve' && protocol.configured
       ? `<input type="hidden" name="protocolId" value="${escapeHtml(protocol.protocolId)}"><input type="hidden" name="protocolRevision" value="${escapeHtml(protocol.revision)}"><input type="hidden" name="protocolSha256" value="${escapeHtml(protocol.sha256)}">
 <label>条件順序 <select name="order" required><option value="">選んでください</option>${protocol.allowedOrders.map((order, index) =>
-        `<option value="${index}">${escapeHtml(order.join(' → '))}</option>`).join('')}</select></label>` : '';
+        `<option value="${index}">${escapeHtml(order.join(' → '))}</option>`).join('')}</select></label>${protocol.figureSelection?.mode === 'custom_per_trial'
+          ? `<div class="state">1回目：${escapeHtml(protocol.figureSelection.trialFigureIds[0].join('、'))}<br>2回目：${escapeHtml(protocol.figureSelection.trialFigureIds[1].join('、'))} <a href="/admin/reception-settings">変更</a></div>` : ''}` : '';
     return `<form method="post" action="/admin/reception/${escapeHtml(entry.receptionId)}/${action}">
 <input type="hidden" name="expectedRevision" value="${escapeHtml(entry.revision)}">${choices}
 <label>確認（${escapeHtml(entry.number ?? entry.receptionId.slice(0, 8))} を入力） <input name="confirm" autocomplete="off" required></label>
@@ -457,22 +459,27 @@ export function renderSettings(view: SettingsView, observations?: PreparedObserv
   // New settings are three figures only (#268). A saved four- or six-figure setting (or a v2 one) is shown as a notice
   // and never preselected: the researcher chooses the three figures to keep, and nothing is chosen on their behalf.
   const selection = p && usesThreeFigures(p) ? p.figureSelection : undefined;
-  const customIds = new Set(selection?.mode === 'custom' ? selection.figureIds : []);
+  const customIds = new Set(selection?.mode === 'custom' ? selection.figureIds : selection?.mode === 'custom_per_trial' ? selection.trialFigureIds[0] : []);
+  const secondIds = new Set(selection?.mode === 'custom_per_trial' ? selection.trialFigureIds[1] : []);
+  const figureChoices = (name: string, selected: ReadonlySet<string>) => FIGURE_BANK.map(f =>
+    `<label><input type="checkbox" name="${name}" value="${escapeHtml(f.id)}"${selected.has(f.id) ? ' checked' : ''}> ${escapeHtml(f.id)}</label>`).join('');
   const presetChoices = (presets ?? []).map(preset =>
     `<label><input type="radio" name="figureSetId" value="${escapeHtml(`${preset.id}:${preset.revision}`)}"> ${escapeHtml(preset.name)} ・ ${escapeHtml(preset.figureIds.join('、'))}</label>`).join('');
   const presetSource = presetChoices ? `<div><label><input type="radio" name="figureMode" value="preset" required> プリセット</label>
 <div class="sub">${presetChoices}</div></div>` : '';
   const saved = p?.figureSelection;
   const savedCount = !saved ? FIGURE_SET_SIZE : saved.mode === 'custom' ? saved.figureIds.length
-    : saved.mode === 'seeded_random' ? saved.figureCount ?? FIGURE_SET_SIZE : FIGURE_SETS[saved.setId]?.length;
+    : saved.mode === 'custom_per_trial' ? 3 : saved.mode === 'seeded_random' ? saved.figureCount ?? FIGURE_SET_SIZE : FIGURE_SETS[saved.setId]?.length;
   const legacyNotice = p && !usesThreeFigures(p)
     ? `<p class="bad">現在の設定は${savedCount ? savedCount + '図形' : '3図形以外'}のため、新しい受付を許可できません。図形セットで3図形を選んで保存してください。</p>` : '';
   const figureSource = `<fieldset class="figure-source"><legend>図形セット</legend>
 ${presets === undefined ? '' : '<p><a href="/admin/figure-presets">図形プリセットを管理</a></p>'}${presetSource}
 <div><label><input type="radio" name="figureMode" value="seeded_random" required${selection?.mode === 'seeded_random' ? ' checked' : ''}> シード乱数</label>
 <div class="sub"><label>図形数 <select name="figureCount"><option value="3">3</option></select></label><label>シード <input type="text" name="selectionSeed" inputmode="numeric" autocomplete="off" placeholder="空欄で自動"${selection?.mode === 'seeded_random' && selection.selectionSeed !== null ? ` value="${escapeHtml(selection.selectionSeed)}"` : ''}></label></div></div>
-<div><label><input type="radio" name="figureMode" value="custom" required${selection?.mode === 'custom' ? ' checked' : ''}> 図形を選ぶ（3個）</label>
-<div class="sub">${FIGURE_BANK.map(f => `<label><input type="checkbox" name="figureIds" value="${escapeHtml(f.id)}"${customIds.has(f.id) ? ' checked' : ''}> ${escapeHtml(f.id)}</label>`).join('')}</div></div></fieldset>`;
+<div><label><input type="radio" name="figureMode" value="custom" required${selection?.mode === 'custom' || selection?.mode === 'custom_per_trial' ? ' checked' : ''}> 図形を選ぶ（3個）</label>
+<div class="trial-figure-pair"><fieldset><legend>1回目（3図形）</legend><div class="figure-options">${figureChoices('figureIds', customIds)}</div></fieldset>
+<fieldset class="second-figures"><legend>2回目（3図形）</legend><div class="figure-options">${figureChoices('secondFigureIds', secondIds)}</div></fieldset></div>
+<p class="muted">試行ごとに別を選ぶ場合は、各回3図形ずつ、重複しないように選択してください。</p></div></fieldset>`;
   const mark = (on: boolean) => on ? ' checked' : '';
   const fieldset = (name: string, legend: string, choices: [string, string][]) => `<fieldset><legend>${escapeHtml(legend)}</legend>${choices.map(([value, label]) =>
     `<label><input type="radio" name="${name}" value="${escapeHtml(value)}" required${mark(current[name] === value)}> ${escapeHtml(label)}</label>`).join('')}</fieldset>`;
@@ -491,8 +498,8 @@ ${presets === undefined ? '' : '<p><a href="/admin/figure-presets">図形プリ�
 <div class="fields"><fieldset><legend>条件順序</legend>${ORDER_CHOICES.map(([token, key, label]) =>
     `<label><input type="checkbox" name="orders" value="${token}"${mark(orders.has(key))}> ${escapeHtml(label)}</label>`).join('')}</fieldset>
 ${SETTING_CHOICES.map(([name, legend, choices]) => fieldset(name, legend, choices)).join('\n')}
-${figureSource}
-${fieldset('figureSetPolicy', '図形セットの割付', [['shared', '全試行で同じ'], ['per_trial', '試行ごとに別（シード乱数のみ）']])}</div>
+${fieldset('figureSetPolicy', '図形セットの割付', [['shared', '全試行で同じ'], ['per_trial', '試行ごとに別']])}
+${figureSource}</div>
 <p>保存しても、許可済みの受付の計画は変わりません。</p><button class="primary">保存</button></form>
 ${renderPreparedObservations(view, observations)}
 <h2>履歴</h2><div class="history"><h3>プロトコル</h3>${table(['revision', '保存日時', '内容', 'SHA-256'], view.protocolHistory.map(h => [h.revision, h.savedAt, h.protocol, h.sha256]))}
