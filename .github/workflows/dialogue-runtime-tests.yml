@@ -33,6 +33,8 @@ jobs:
       files: ${{ steps.plan.outputs.files }}
       count: ${{ steps.plan.outputs.count }}
       mode: ${{ steps.plan.outputs.mode }}
+      reused_run: ${{ steps.plan.outputs.reused_run }}
+      proof: ${{ steps.plan.outputs.proof }}
       has_checks: ${{ steps.plan.outputs.has_checks }}
       runtime: ${{ steps.plan.outputs.runtime }}
       worker: ${{ steps.plan.outputs.worker }}
@@ -109,12 +111,13 @@ jobs:
           COUNT: ${{ needs.test-plan.outputs.count }}
           HAS_CHECKS: ${{ needs.test-plan.outputs.has_checks }}
           MODE: ${{ needs.test-plan.outputs.mode }}
+          REUSED_RUN: ${{ needs.test-plan.outputs.reused_run }}
         run: |
           set -euo pipefail
           test "$PLAN" = success
           case "$MODE" in
             full|focused) [[ "$COUNT" =~ ^[1-9][0-9]*$ ]] ;;
-            docs) test "$COUNT" = 0 ;;
+            docs|reused) test "$COUNT" = 0 ;;
             *) exit 1 ;;
           esac
           case "$HAS_CHECKS" in
@@ -123,7 +126,13 @@ jobs:
             *) exit 1 ;;
           esac
           if [ "$MODE" = full ]; then test "$HAS_CHECKS" = true; fi
-          if [ "$MODE" = docs ]; then test "$HAS_CHECKS" = false; fi
+          if [ "$MODE" = docs ] || [ "$MODE" = reused ]; then test "$HAS_CHECKS" = false; fi
+          if [ "$MODE" = reused ]; then
+            [[ "$REUSED_RUN" =~ ^[1-9][0-9]*$ ]]
+            echo "Reusing successful PR CI run $REUSED_RUN for the identical merge tree."
+          else
+            test -z "$REUSED_RUN"
+          fi
           expected_shards=success
           if [ "$COUNT" = 0 ]; then expected_shards=skipped; fi
           if [ "$SHARDS" != "$expected_shards" ] || [ "$TYPECHECK_AND_DRY_RUN" != "$expected_checks" ]; then
@@ -131,3 +140,18 @@ jobs:
             exit 1
           fi
           echo "Verified $MODE plan ($COUNT shard(s))."
+
+      - name: Record the tested PR merge tree
+        if: github.event_name == 'pull_request' && needs.test-plan.outputs.proof != ''
+        env:
+          PROOF: ${{ needs.test-plan.outputs.proof }}
+        run: printf '%s\n' "$PROOF" > "$RUNNER_TEMP/ci-proof.json"
+      - name: Store the verified PR tree
+        continue-on-error: true
+        if: github.event_name == 'pull_request' && needs.test-plan.outputs.proof != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-proof.json
+          if-no-files-found: error
+          retention-days: 7

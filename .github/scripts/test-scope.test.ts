@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { chooseBaseline, parseChanges, selectTests } from "./test-scope.ts";
+import { chooseBaseline, parseChanges, selectTests, stateProjectionOnly, reusableRun } from "./test-scope.ts";
 import { discoverTestFiles, selectedTestFiles, buildShards, validateShards } from "./test-shards.ts";
 
 const files = discoverTestFiles(fileURLToPath(new URL("../../", import.meta.url)));
@@ -86,4 +86,58 @@ test("git parsing and shard subset checks reject malformed or silently omitted t
   for (const raw of ["[]", '["not-a-test"]', '["tests/config.test.mjs","tests/config.test.mjs"]']) {
     assert.throws(() => selectedTestFiles(files, raw));
   }
+});
+
+
+test("only reply-waiting display metadata can use the narrow server scope", () => {
+  const path = "dialogue-model/runtime/v2/naming-task-v2.mjs";
+  const before = `    getState() {
+      scheduleRecovery();
+      const thinking = true;
+      const visibleResult = null;
+      return clone({
+        events: [],
+        busy: thinking,
+      });
+    },
+    async submitHuman({ names }) {
+      await persist();
+    },`;
+  const after = before.replace("      const visibleResult", "      // Presentation only.\n      const replyPending = !closedDurable && (openingUnavailable || pendingPublicationId !== null || snapshot.pendingHumanEventIds.length > 0);\n      const visibleResult")
+    .replace("busy: thinking,", "busy: thinking, replyPending,");
+  assert.equal(stateProjectionOnly(before, after), true);
+  assert.equal(stateProjectionOnly(after, after.replace("!closedDurable", "!thinking")), true);
+  for (const changed of [after.replace("events: []", "events: secret"), after.replace("await persist();", "return;"),
+    after.replace("scheduleRecovery();", "stopRecovery();"), after.replace("const thinking = true", "const thinking = false"),
+    after.replace("!closedDurable", "secret"), after.replace("!closedDurable", "thinking()"),
+    after.replace("!closedDurable", "pendingPublicationId"), after.replace("!closedDurable", "cutoff"), after + "\nextra",
+    after.replace("busy: thinking, replyPending,", "busy: thinking,")]) assert.equal(stateProjectionOnly(before, changed), false, changed);
+  const plan = selectTests([change(path), change(ui)], files, false, true);
+  assert.equal(plan.mode, "focused");
+  for (const file of ["tests/web-chat-follow.test.ts", "tests/participant-terra-worker-integration.test.ts", "tests/v26-participant-runtime.test.ts",
+    "tests/participant-privacy-ablation.test.mjs", "tests/v2-durable-restore.test.mjs", "tests/i206-stall-server-confirmed.test.mjs",
+    "tests/human-message-queue.test.mjs", "tests/parity-failure-fixture.test.ts"]) assert.ok(plan.files.includes(file), file);
+  assert.deepEqual(plan.checks, ["assets", "runtime", "worker"]);
+  assert.ok(plan.files.length < files.length / 2);
+  assert.equal(selectTests([change(path), change("package-lock.json")], files, false, true).mode, "full");
+});
+
+test("reuse requires the exact merge tree, successful same-repository PR run and validated base", () => {
+  const repo = "owner/repo", base = "a".repeat(40), head = "b".repeat(40), tree = "c".repeat(40);
+  const expected = { base, baseline: base, head, tree };
+  const run = { id: 123, run_attempt: 2, event: "pull_request", status: "completed", conclusion: "success",
+    path: ".github/workflows/dialogue-runtime-tests.yml", head_sha: head, head_repository: { full_name: repo }, repository: { full_name: repo } };
+  const proof = { schema: 1, ...expected, runId: "123", attempt: "2" };
+  assert.equal(reusableRun([run], expected, repo, (id, attempt) => { assert.equal(id, "123"); assert.equal(attempt, "2"); return proof; }), "123");
+  for (const bad of [{ ...run, conclusion: "failure" }, { ...run, status: "in_progress" }, { ...run, event: "push" },
+    { ...run, path: "other.yml" }, { ...run, head_sha: base }, { ...run, head_repository: { full_name: "fork/repo" } },
+    { ...run, repository: { full_name: "fork/repo" } }, { ...run, run_attempt: 1 }]) {
+    assert.equal(reusableRun([bad], expected, repo, () => proof), undefined);
+  }
+  for (const bad of [null, {}, { ...proof, schema: 2 }, { ...proof, tree: head }, { ...proof, base: tree },
+    { ...proof, head: base }, { ...proof, baseline: tree }, { ...proof, runId: "456" }, { ...proof, attempt: "1" }]) {
+    assert.equal(reusableRun([run], expected, repo, () => bad), undefined);
+  }
+  assert.equal(reusableRun([run], { ...expected, baseline: tree }, repo, () => proof), undefined);
+  assert.equal(reusableRun([run], expected, repo, () => { throw Error("missing artifact"); }), undefined);
 });
