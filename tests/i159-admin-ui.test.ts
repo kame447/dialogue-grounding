@@ -38,7 +38,7 @@ test('settings: every input sits inside its label and fieldset, the two history 
   assert.equal((form.match(/<fieldset[ >]/g) ?? []).length, 10);
   assert.equal((form.match(/<legend>/g) ?? []).length, 10);
   for (const [legend, name] of [['1回目（3図形）', 'figureIds'], ['2回目（3図形）', 'secondFigureIds']]) {
-    const group = form.split(`<legend>${legend}</legend>`)[1]?.split('</fieldset>')[0];
+    const group: string | undefined = form.split(`<legend>${legend}</legend>`)[1]?.split('</fieldset>')[0];
     assert.ok(group, legend);
     assert.equal((group.match(new RegExp(`name="${name}"`, 'g')) ?? []).length, 30);
     assert.equal((group.match(/<input type="checkbox"/g) ?? []).length, 30);
