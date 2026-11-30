@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { OwnLedger } from "../../../dialogue-model/runtime/judgment/schema.mjs";
 import { createHumanMessageSequencer } from "../../../dialogue-model/runtime/web/human-message-queue.mjs";
-import type { Strategy, V26Memory, V26Runtime, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
+import type { Strategy, V26Memory, V26Runtime, V26StrategyPolicy, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { Scenario } from "./fixtures.ts";
 import { assertPairedRequests, createReplayTransport } from "./transport.ts";
 import type { CapturedRequest, ReplayTransport } from "./transport.ts";
@@ -25,7 +25,7 @@ export type RecordedTurn = Readonly<{
 // Keep the runtime's published interface here. An integrated adapter only supplies
 // its dependencies, state/trace projection, and the existing deferred publication hook.
 export type ReplayAdapter = Readonly<{
-  createRuntime(input: { strategy: Strategy; scenario: Scenario; transport: ReplayTransport }): V26Runtime;
+  createRuntime(input: { strategy: Strategy; scenario: Scenario; transport: ReplayTransport; strategyPolicy?: V26StrategyPolicy }): V26Runtime;
   stateForStrategy?(state: unknown, strategy: Strategy): unknown;
   readPublishedTurn(runtime: V26Runtime, state: unknown, requests: readonly CapturedRequest[]): RecordedTurn;
   afterPublication?(runtime: V26Runtime, state: unknown, events: readonly ReplayEvent[]): Promise<unknown>;
@@ -44,6 +44,7 @@ export type ReplayedTurn = TurnBase & (
   | { status: "decision_failed" }
 );
 export type PairedTurn = Readonly<Record<Strategy, ReplayedTurn>>;
+type ReplayOptions = Readonly<{ strategyPolicy?: V26StrategyPolicy; assertPair?: (pair: PairedTurn) => void }>;
 
 type ReplaySide = { runtime: V26Runtime; transport: ReplayTransport; strategy: Strategy };
 const now = () => Date.parse("2000-01-01T00:00:00.000Z");
@@ -102,10 +103,10 @@ async function runTurn(adapter: ReplayAdapter, side: ReplaySide, before: Durable
   return { after, outcome: { ...base(elapsedMs, deferredMs, beforePublicationRequests), ...observed, status: "published", publication: { text: event.text, turn: event.seq } } };
 }
 
-export async function replayScenario(scenario: Scenario, adapter: ReplayAdapter): Promise<readonly PairedTurn[]> {
+export async function replayScenario(scenario: Scenario, adapter: ReplayAdapter, options: ReplayOptions = {}): Promise<readonly PairedTurn[]> {
   const sides = STRATEGIES.map(strategy => {
     const transport = createReplayTransport(strategy);
-    return { strategy, transport, runtime: adapter.createRuntime({ strategy, scenario, transport }) };
+    return { strategy, transport, runtime: adapter.createRuntime({ strategy, scenario, transport, strategyPolicy: options.strategyPolicy }) };
   });
   const [bypass, repair] = sides;
   const [bypassStart, repairStart] = await Promise.all(sides.map(initialize));
@@ -119,14 +120,17 @@ export async function replayScenario(scenario: Scenario, adapter: ReplayAdapter)
     // bypass-enabled branch so a previous intervention cannot taint parity inputs.
     const { after, outcome: a } = await runTurn(adapter, bypass, before, script);
     const { outcome: b } = await runTurn(adapter, repair, forRepair(before), script);
-    const { trouble, humanLead } = script.plan ?? {};
-    const isBypass = trouble?.handling === "hold" || trouble?.handling === "carry";
-    const intervene = isBypass && humanLead !== "move_on" && humanLead !== "hold";
-    assertPairedRequests(a.requests.slice(0, a.beforePublicationRequests), b.requests.slice(0, b.beforePublicationRequests), intervene);
-    // The newly published speech becomes input to deferred extraction. Compare
-    // that tail too whenever the trial still has identical material.
-    if (!intervene) assertPairedRequests(a.requests.slice(a.beforePublicationRequests), b.requests.slice(b.beforePublicationRequests), false);
     const pair = { "bypass-enabled": a, "repair-first": b };
+    if (options.assertPair) options.assertPair(pair);
+    else {
+      const { trouble, humanLead } = script.plan ?? {};
+      const isBypass = trouble?.handling === "hold" || trouble?.handling === "carry";
+      const intervene = isBypass && humanLead !== "move_on" && humanLead !== "hold";
+      assertPairedRequests(a.requests.slice(0, a.beforePublicationRequests), b.requests.slice(0, b.beforePublicationRequests), intervene);
+      // The newly published speech is input to deferred extraction. Compare
+      // that tail too when the trial still has identical material.
+      if (!intervene) assertPairedRequests(a.requests.slice(a.beforePublicationRequests), b.requests.slice(b.beforePublicationRequests), false);
+    }
     for (const strategy of STRATEGIES) script.check?.(pair[strategy]);
     paired.push(pair);
     before = after;

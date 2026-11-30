@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { aggregate, aggregateReport, dialogueMetrics, outcomeMetrics } from "../dialogue-model/runtime/diagnostics/grounding-metrics.mjs";
 import { aggregateRepairRuns, repairRunSummary } from "../dialogue-model/runtime/diagnostics/repair-runs.ts";
-import { V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION } from "../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
+  V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION } from "../dialogue-model/runtime/v26/contract.ts";
 import { summarizeLatency } from "../workers/tangram-experiment/src/admin/latency.ts";
 import { escapeHtml } from "../workers/tangram-experiment/src/admin/render.ts";
 import { buildTurnSheet, renderTurnSheet } from "../workers/tangram-experiment/src/admin/turn-sheet.ts";
@@ -123,4 +124,25 @@ test("legacy repair runs count v26 exclusions separately from other input skippe
   assert.equal(result.excludedV26, 4);
   assert.deepEqual(result.groups, aggregateRepairRuns([legacy]).groups);
   assert.equal(Object.values(result.groups)[0].clarificationSteps, 1);
+});
+
+test("each v26 issue-scoped marker excludes a run from the legacy action and repair counts", () => {
+  const v2Records = [
+    { ...legacy, options: { participantDialogueProfile: V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE } },
+    { ...legacy, options: { runtimeVersion: V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION } },
+    { ...legacy, options: { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } },
+    { ...legacy, queueState: { privateState: { strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } } },
+    { ...legacy, jevTraces: [{ version: V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION }] },
+    { ...legacy, judgments: [{ jevTurn: { version: V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION } }] },
+  ];
+  for (const record of v2Records) {
+    assert.throws(() => dialogueMetrics(record), { message: "v26_excluded_from_legacy_action_metrics" });
+    assert.equal(repairRunSummary(record), null);
+  }
+  assert.deepEqual(aggregateReport([legacy, ...v2Records]), {
+    records: 1, excludedV26: v2Records.length, conditions: aggregate([legacy]),
+  });
+  const repairRuns = aggregateRepairRuns([legacy, ...v2Records]);
+  assert.equal(repairRuns.excludedV26, v2Records.length);
+  assert.deepEqual(repairRuns.groups, aggregateRepairRuns([legacy]).groups);
 });

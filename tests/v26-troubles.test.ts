@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY } from "../dialogue-model/runtime/v26/contract.ts";
 import type { BuildTroubleCandidates, HumanSignal, HumanSignalKind, PartnerClaimInput, PublicTurn, V26Memory } from "../dialogue-model/runtime/v26/contract.ts";
 import { linkQuestionsAndAnswers } from "../dialogue-model/runtime/v26/qa-link.ts";
 import { buildTroubleCandidates } from "../dialogue-model/runtime/v26/troubles.ts";
@@ -136,4 +137,38 @@ test("elimination suppresses an extra identity check when the reply remains inco
   ];
   assert.deepEqual(evaluate([question, answer], claims, { agreedNames: { f1: "標識", f2: "定規" } }),
     { candidates: [], eliminationIdentified: "f3" });
+});
+
+test("v2 preserves issue evidence with a matching or unavailable antecedent quote or an explicit issue link", () => {
+  const original = { turn: 1, speaker: "human", text: "細い切れ込みの位置が分かりません。" } as const;
+  const question = "切れ込みは上側にありますか？";
+  const description = "こちらでは横向きです。";
+  const ai = { turn: 2, speaker: "ai", text: description + question } as const;
+  const reply = { turn: 3, speaker: "human", text: "上側の細部はまだ見分けられません。" } as const;
+  const issue: V26Memory["common"]["issues"][number] = {
+    id: "notch", kind: "understanding_difficulty", point: original.text, figures: ["f2"], state: "open", sourceTurn: 1,
+    evidence: [{ turn: 1, speaker: "human", quote: original.text }],
+    tried: [{ turn: 2, what: "repair_now", answered: false }],
+  };
+  const previous = { ...memory, common: { ...memory.common, issues: [issue] } };
+  const ask = claim(ai, { act: "ask", quote: question, issueId: issue.id, targets: ["f2"] });
+  for (const antecedent of [
+    {},
+    { answersQuote: null },
+    { answersQuote: "切れ込みは上側にありますか?" },
+    { answersQuote: description, issueId: issue.id },
+  ]) {
+    const response = claim(reply, { ...antecedent, targets: ["f2"], answersTurn: 2, answersChecked: "no" });
+    const result = evaluate([original, ai, reply], [ask, response], {
+      memory: previous, strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
+    });
+    assert.deepEqual(result.candidates.map(candidate => [candidate.issueId, candidate.evidence.at(-1)?.quote]), [[issue.id, reply.text]]);
+  }
+
+  const partial = claim(reply, { targets: ["f2"], answersTurn: 2, answersChecked: "unknown", answersQuote: question });
+  const result = evaluate([original, ai, reply], [ask, partial], {
+    memory: previous, strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
+  });
+  assert.deepEqual(result.candidates.map(candidate => [candidate.issueId, candidate.evidence.map(quote => quote.quote)]),
+    [[issue.id, [original.text, question, reply.text]]]);
 });

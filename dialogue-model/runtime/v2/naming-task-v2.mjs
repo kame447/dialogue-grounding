@@ -26,8 +26,7 @@ import { isDeferredAiExtractionGeneration } from "./deferred-ai-extraction.ts";
 import { CLAIM_PRUNE_V3, isClaimPruneVersion } from "../memory/reference-graph.mjs";
 import { agreedNamesFromLedger, memoryCapacityRejectedClaims, settleJevTurnTraces, settleAiPublicClaims } from "./jev-turn.ts";
 
-import { V26_PARTICIPANT_PROFILE } from "../v26/contract.ts";
-import { v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
+import { isV26ParticipantProfile, v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
 
@@ -201,7 +200,8 @@ export async function createNamingTaskV2({
   let aiPublicSettlement = jev && restore ? clone(restore.aiPublicSettlement) : null;
   let initialObservation = jev && restore ? clone(restore.initialObservation) : null;
   const usage = jev?.ledger instanceof ParticipantUsageLedger ? jev.ledger : null;
-  const v26 = jev?.v26;
+  const v26Profile = jev?.v26?.participantDialogueProfile;
+  const v26 = isV26ParticipantProfile(v26Profile) ? jev.v26 : null;
   const deferredExtraction = Boolean(v26) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
   const deferredTimings = deferredExtraction && Array.isArray(restore?.deferredAiExtractionTimings)
     ? clone(restore.deferredAiExtractionTimings) : [];
@@ -252,7 +252,8 @@ export async function createNamingTaskV2({
     own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
       ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })),
       ...(model.parts ? { ownParts: model.parts } : {}) },
-    strategy, profileSha256: jev.v26ProfileSha256, client: trackingClient, observer: jev.observer,
+    strategy, strategyPolicy: v26RecordOptions(v26Profile).strategyPolicy,
+    profileSha256: jev.v26ProfileSha256, client: trackingClient, observer: jev.observer,
     classifier: jev.localGrounding.classifier, planTransport: v26.planTransport, aiPublicTransport: jev.localGrounding.aiPublicTransport,
     timeouts: jev.profile.timeouts, ...(jev.localGrounding.researchLimits === undefined ? {} : { researchLimits: jev.localGrounding.researchLimits }),
     finalInstructions: v26FinalInstructions(model.anchors.length),
@@ -604,8 +605,8 @@ export async function createNamingTaskV2({
         // Present only when on, so default-off records keep their previous shape.
         ...(grounding ? { groundingShadow: true } : {}), ...(local ? { localGrounding: true } : {}),
         ...(!jev && restore?.options?.jevResearch === false ? { jevResearch: false } : {}),
-        ...(v26 ? { jevResearch: true, participantDialogueProfile: V26_PARTICIPANT_PROFILE,
-          profileSha256: jev.v26ProfileSha256, ...v26RecordOptions,
+        ...(v26 ? { jevResearch: true, participantDialogueProfile: v26Profile,
+          profileSha256: jev.v26ProfileSha256, ...v26RecordOptions(v26Profile),
         } : jev ? { jevResearch: true, profileSha256: researchHash(jev.profile), interventionPolicy: clone(jev.profile.interventionPolicy), ...(jev.technicalTrial ? { technicalTrial: clone(jev.technicalTrial) } : {}),
           // two_stage_v2 records name their layout; two_stage_v1 records keep their previous shape.
           ...(jev.profile.questionLayout !== "two_stage_v1" ? { questionLayout: jev.profile.questionLayout } : {}),
