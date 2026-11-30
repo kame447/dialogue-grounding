@@ -235,6 +235,11 @@ test('the figure catalogue lists the presets the settings form offers, through c
     const html = await (await h.request('/admin/figures')).text();
     const current = html.split(/(?=<h2>)/u).find(part => part.startsWith('<h2>新しい受付のプリセット（3図形）</h2>'));
     assert.ok(current, 'the new-reception presets have a heading of their own');
+    for (const chunk of current.split('<h3>').slice(1)) {
+      const labels = [...chunk.matchAll(/aria-label="(F\d+)"/gu)].map(match => match[1]);
+      const links = [...chunk.matchAll(/href="\/admin\/figures\/(F\d+)"/gu)].map(match => match[1]);
+      assert.deepEqual(links, labels, 'every current preset figure links to its own observation memo');
+    }
     return { html, presets: current.split('<h3>').slice(1).map(chunk => [chunk.slice(0, chunk.indexOf('</h3>')), [...chunk.matchAll(/aria-label="(F\d+)"/gu)].map(match => match[1])]) };
   };
   const initial = await catalogue();
