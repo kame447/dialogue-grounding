@@ -162,7 +162,7 @@ test('unsaved page preselects only the default rotation; saved page preselects t
   assert.match(unsaved, /受付は既定で使います。試行の開始には、プロトコルの保存と研究者の許可が必要です。/); assert.doesNotMatch(unsaved, /未設定（使わない）/);
   assert.match(unsaved, /name="expectedRevision" value="0"/);
   for (const name of ['orders', 'seedPolicy', 'referenceMemory', 'betweenTrials', 'rotationMode', 'receptionNumberFormat']) assert.match(unsaved, new RegExp(`name="${name}"`));
-  assert.match(unsaved, /provisional-v0/);
+  assert.match(unsaved, /provisional-v1/);
   const html = await (await handleAdmin(get(), fixture().deps)).text();
   const checked = [...html.matchAll(/<input\b[^>]*name="(\w+)"[^>]*value="([^"]*)"[^>]*\bchecked\b/g)].map(m => m[1] + '=' + m[2]).sort();
   assert.deepEqual(checked, ['betweenTrials=questionnaire_required', 'orders=be-rf', 'orders=rf', 'receptionNumberFormat=daily_seq3', 'referenceMemory=off', 'rotationMode=relative_0', 'seedPolicy=per_trial']);

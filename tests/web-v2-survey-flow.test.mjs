@@ -111,7 +111,7 @@ async function ui({ initial = trial(), storage = new Map(), local = new Map(), s
           return reply(200, review);
         }
         const stored = backend.questionnaires.get(id) ?? null;
-        if (!body) return reply(200, { recordId: id, form: FORM, questionnaire: stored });
+        if (!body) return reply(200, { recordId: id, form: backend.form ?? FORM, questionnaire: stored });
         if (stored?.status === "submitted") return reply(409, { error: "questionnaire_submitted" });
         if (!body.submit && backend.failDraft) return reply(503, { error: "unavailable" });
         if (body.submit && Object.values(body.answers).some((value) => value === null)) return reply(400, { error: "invalid_questionnaire" });
@@ -261,6 +261,22 @@ test("reload restores the unsynced browser draft over the server draft and resen
   const sent = calls.filter((call) => call.body && call.path.endsWith("/questionnaire"));
   assert.deepEqual(sent.at(-1).body, { answers: { q_one: 2, q_two: null }, comment: "未送信", submit: false }, "unknown ids dropped");
   assert.equal(local.has("joint-naming-survey:rec-active"), false, "the browser copy is dropped once the server has it");
+});
+
+test("a browser-only draft keeps its meaning across the smoothness scale reversal", async () => {
+  const form = { ...FORM, version: "provisional-v1", items: [
+    { ...FORM.items[0], id: "smoothness", text: "相手とのやり取りは、どの程度滞りなく進みましたか。", minLabel: "とても滞りなく進んだ", maxLabel: "とても滞った" },
+    FORM.items[1],
+  ] };
+  for (const [version, oldValue, expected] of [[undefined, 7, 1], ["provisional-v0", 2, 6], ["provisional-v1", 2, 2]]) {
+    const local = new Map([["joint-naming-survey:rec-active", JSON.stringify({ version, answers: { smoothness: oldValue, q_two: 5 }, comment: "", synced: false })]]);
+    const app = await ui({ initial: completed(), local, server: { form } });
+    assert.equal(radios(app.e, 0)[expected - 1].checked, true);
+    assert.equal(radios(app.e, 1)[4].checked, true);
+    assert.match(app.e["questionnaire-items"].children[0].textContent, /1：とても滞りなく進んだ.*7：とても滞った/u);
+    await app.flushSave();
+    assert.equal(app.backend.questionnaires.get("rec-active").answers.smoothness, expected);
+  }
 });
 
 // Issue #161: the participant hears that the answers are kept, not why saving failed.

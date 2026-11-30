@@ -8,7 +8,8 @@ import { once } from "node:events";
 import { writeFile, readFile } from "node:fs/promises";
 import { startNamingServer } from "../dialogue-model/runtime/web/server.mjs";
 import { createChatClient } from "../dialogue-model/runtime/client.mjs";
-import { applyQuestionnaire, lockResult, participantReview, QUESTIONNAIRE_FORM, questionnaireStatus } from "../dialogue-model/runtime/v2/participant-records.ts";
+import { applyQuestionnaire, lockResult, participantReview, QUESTIONNAIRE_FORM, questionnaireFormFor, questionnaireStatus } from "../dialogue-model/runtime/v2/participant-records.ts";
+import { isSubmittedQuestionnaire } from "../dialogue-model/runtime/v2/questionnaire-gate.ts";
 import { archiveSnapshot, backfillActive, deleteArchived, readArchived, readQuestionnaire,
   writeQuestionnaire } from "../workers/tangram-experiment/src/admin/archive.ts";
 import { summarizeRecord } from "../workers/tangram-experiment/src/admin/summary.ts";
@@ -46,6 +47,25 @@ test("the questionnaire form is labelled provisional and has four independent 1-
   for (const item of QUESTIONNAIRE_FORM.items) assert.deepEqual([item.type, item.min, item.max, item.required], ["likert", 1, 7, true]);
   assert.equal(QUESTIONNAIRE_FORM.comment.maxLength, 2000);
   assert.ok(!JSON.stringify(QUESTIONNAIRE_FORM).match(/NASA|Paas|total|score/i));
+});
+
+test("smoothness anchors are reversed only for new questionnaires, and old responses remain valid", () => {
+  const current = applyQuestionnaire(null, { answers: { ...full(), smoothness: 2 }, submit: true }, NOW).questionnaire;
+  const legacy = { ...current, version: "provisional-v0", answers: { ...current.answers, smoothness: 6 } };
+  const anchors = (form: typeof QUESTIONNAIRE_FORM) => form.items.find(item => item.id === "smoothness");
+  assert.equal(current.version, "provisional-v1");
+  assert.deepEqual([anchors(QUESTIONNAIRE_FORM)?.minLabel, anchors(QUESTIONNAIRE_FORM)?.maxLabel],
+    ["とても滞りなく進んだ", "とても滞った"]);
+  assert.deepEqual([anchors(questionnaireFormFor(legacy))?.minLabel, anchors(questionnaireFormFor(legacy))?.maxLabel],
+    ["とても滞った", "とても滞りなく進んだ"]);
+  assert.deepEqual(QUESTIONNAIRE_FORM.items.filter(i => i.id !== "smoothness"), questionnaireFormFor(legacy).items.filter(i => i.id !== "smoothness"));
+  assert.ok(isSubmittedQuestionnaire(current));
+  assert.ok(isSubmittedQuestionnaire(legacy));
+  const draft = { ...legacy, status: "draft" as const, submittedAt: null };
+  const finished = applyQuestionnaire(draft, { answers: legacy.answers, submit: true }, LATER).questionnaire;
+  assert.equal(finished.version, "provisional-v0");
+  assert.equal(finished.answers.smoothness, 6);
+  assert.equal(applyQuestionnaire(legacy, { answers: legacy.answers, submit: true }, LATER).changed, false);
 });
 
 test("drafts may be partial and overwritten; a submission needs every item; only an identical re-submit is accepted afterwards", () => {

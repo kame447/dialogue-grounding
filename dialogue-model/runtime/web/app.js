@@ -922,7 +922,7 @@ function normalizeSurveyForm(form) {
       minLabel: String(item.minLabel ?? item.lowLabel ?? ""), maxLabel: String(item.maxLabel ?? item.highLabel ?? "") });
   }
   const maxLength = form.comment?.maxLength ?? form.commentMaxLength ?? 2000;
-  return { items, notice: typeof form.notice === "string" ? form.notice : "", commentMaxLength: Number.isInteger(maxLength) && maxLength > 0 ? maxLength : 2000 };
+  return { version: form.version, items, notice: typeof form.notice === "string" ? form.notice : "", commentMaxLength: Number.isInteger(maxLength) && maxLength > 0 ? maxLength : 2000 };
 }
 function sanitizeSurveyAnswers(form, values) {
   const clean = {};
@@ -953,7 +953,7 @@ function readLocalSurvey(recordId) {
 }
 function writeLocalSurvey(recordId, synced) {
   if (!recordId) return;
-  try { localStorage.setItem(surveyKey(recordId), JSON.stringify({ answers: surveyAnswers, comment: surveyComment, synced, baseUpdatedAt: surveyBaseUpdatedAt })); } catch { /* Storage may be disabled. */ }
+  try { localStorage.setItem(surveyKey(recordId), JSON.stringify({ version: survey.form?.version, answers: surveyAnswers, comment: surveyComment, synced, baseUpdatedAt: surveyBaseUpdatedAt })); } catch { /* Storage may be disabled. */ }
 }
 function removeLocalSurvey(recordId) {
   try { localStorage.removeItem(surveyKey(recordId)); } catch { /* Storage may be disabled. */ }
@@ -1029,6 +1029,16 @@ function applySurvey(recordId, form, questionnaire) {
     ? (Object.hasOwn(local, "baseUpdatedAt") ? local.baseUpdatedAt : null)
     : (survey.questionnaire?.updatedAt ?? null);
   surveyAnswers = sanitizeSurveyAnswers(form, chosen?.answers);
+  // A browser-only draft may predate the reversal; keep its meaning when
+  // restoring it against the new anchors. Server drafts retain their own form.
+  if (chosen && chosen === local) {
+    const previousVersion = local.version ?? "provisional-v0";
+    if (((previousVersion === "provisional-v0" && form.version === "provisional-v1") ||
+      (previousVersion === "provisional-v1" && form.version === "provisional-v0")) &&
+      Number.isInteger(surveyAnswers.smoothness)) {
+      surveyAnswers.smoothness = 8 - surveyAnswers.smoothness;
+    }
+  }
   surveyComment = String(chosen?.comment ?? "").slice(0, form.commentMaxLength);
   surveySyncedRevision = surveyRevision;
   // Edits that never reached the server (closed tab, offline) are sent now.

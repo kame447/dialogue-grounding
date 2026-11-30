@@ -404,13 +404,13 @@ test('D3: questionnaire_required is frozen in the plan and needs this predecesso
   await blocked('none saved');
   const draft = await h.edge(req(`/api/records/${first}/questionnaire`, { answers: { mental_effort: 4 }, comment: '', submit: false }, cookie)); assert.equal(draft.status, 200);
   await blocked('draft');
-  const qKey = Object.keys(store.snapshot()).find(k => k !== 'record:' + first && k.endsWith(first) && JSON.stringify(store.snapshot()[k]).includes('provisional-v0'))!;
+  const qKey = Object.keys(store.snapshot()).find(k => k !== 'record:' + first && k.endsWith(first) && JSON.stringify(store.snapshot()[k]).includes('provisional-v1'))!;
   assert.ok(qKey, 'questionnaire storage key');
   const without = (name: string) => { const v: any = clone(valid); delete v[name]; return v; };
   for (const [label, value] of [['missing comment', without('comment')], ['numeric comment', { ...valid, comment: 1 }], ['bad submittedAt', { ...valid, submittedAt: 'yesterday' }],
     ['null submittedAt', { ...valid, submittedAt: null }], ['bad createdAt', { ...valid, createdAt: '2026-10-28' }], ['missing answer', { ...valid, answers: { ...answers, bothersome: null } }],
     ['extra answer', { ...valid, answers: { ...answers, extra: 4 } }], ['out of range', { ...valid, answers: { ...answers, smoothness: 8 } }],
-    ['other version', { ...valid, version: 'provisional-v1' }], ['extra field', { ...valid, recordId: first }], ['draft status', { ...valid, status: 'draft' }]] as const) {
+    ['other version', { ...valid, version: 'provisional-v999' }], ['extra field', { ...valid, recordId: first }], ['draft status', { ...valid, status: 'draft' }]] as const) {
     store.set(qKey, value); await blocked(label);
   }
   // A valid submitted answer stored under another record's key does not count for this predecessor.

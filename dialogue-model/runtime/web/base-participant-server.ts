@@ -15,7 +15,7 @@ import { createBaseAssignmentSession, BaseSessionError } from '../v2/base-assign
 import { openBaseFileStore, privateDirectory, registerBaseOwner, readPrivateAssignment, listBaseOwners } from './base-assignment-store.ts';
 import type { LocalStore } from './base-assignment-store.ts';
 import type { BaseSession, BaseTask, StartIntent } from '../v2/base-assignment.ts';
-import { lockResult, participantReview, recordListEntry, sortRecordList, QUESTIONNAIRE_FORM } from '../v2/participant-records.ts';
+import { lockResult, participantReview, recordListEntry, sortRecordList, questionnaireFormFor } from '../v2/participant-records.ts';
 import type { Questionnaire } from '../v2/participant-records.ts';
 import { handleAdmin, isAdminPath, ADMIN_HEADERS } from '../../../workers/tangram-experiment/src/admin/routes.ts';
 import { summarizeRecord } from '../../../workers/tangram-experiment/src/admin/summary.ts';
@@ -330,7 +330,7 @@ export function createBaseParticipantServer(options: Record<string, any> = {}) {
         if(path==='/api/records')return json(200,{records:sortRecordList(Object.keys(c.archives).filter(id=>!c.tombstones.includes(id)).map(id=>recordListEntry(c.archives[id],c.owner.admissions[c.owner.activeKey!]?.record?.recordId===id,c.questionnaires[id]??null)))});
         const [,id,view]=recordPath!;const r=ID.test(id)?await e.store.readRecord(id):null;if(!r)return json(404,{error:'not_found'});
         if(view==='review')return req.method==='GET'?json(200,lockResult(participantReview(r),c.questionnaires[id]??null)):json(404,{error:'not_found'});
-        if(req.method==='GET')return json(200,{recordId:id,form:QUESTIONNAIRE_FORM,questionnaire:c.questionnaires[id]??null});
+        if(req.method==='GET'){const questionnaire=c.questionnaires[id]??null;return json(200,{recordId:id,form:questionnaireFormFor(questionnaire),questionnaire});}
         if(r.status!=='completed')throw new NamingTaskError('trial_not_completed');
         const update=questionnaireUpdate(input), store=e.store;
         const questionnaire=await e.serial(async()=>{
@@ -339,7 +339,7 @@ export function createBaseParticipantServer(options: Record<string, any> = {}) {
           if(next.changed)await store.saveQuestionnaire(id,next.questionnaire);
           return next.questionnaire;
         });
-        return json(200,{recordId:id,form:QUESTIONNAIRE_FORM,questionnaire});
+        return json(200,{recordId:id,form:questionnaireFormFor(questionnaire),questionnaire});
       }
       let task: BaseTask|null, starting=false, startIntentId: string|undefined;
       if(path==='/api/start'){
