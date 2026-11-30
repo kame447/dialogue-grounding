@@ -5,7 +5,7 @@
 import { checkAdmin, presentedToken } from "./auth.ts";
 import { RECEPTIONS_LIVE_JS } from './receptions-live.ts';
 import { LOG_LIVE_JS } from './log-live.ts';
-import { ADMIN_CSS, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
+import { ADMIN_CSS, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigureMemo, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
 import { FIGURE_SETS, FIGURE_BANK, isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { OBJECT_ID, RECORD_ID } from "./summary.ts";
 import type { AdminSummary } from "./summary.ts";
@@ -588,6 +588,11 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
   if (url.pathname === "/admin/figures") {
     try { return respond(200, renderFigures(await deps.receptionSettings?.figurePresets?.list())); }
     catch { return respond(503, renderMessage('図形一覧', '図形プリセットを読み込めませんでした。')); }
+  }
+  const figureMemo = url.pathname.match(/^\/admin\/figures\/(F[1-9][0-9]?)$/u);
+  if (figureMemo) {
+    const html = renderFigureMemo(figureMemo[1]);
+    return html === null ? notFound() : respond(200, html);
   }
   if (url.pathname === "/admin" || url.pathname === "/admin/") {
     const filter = parseFilter(url.searchParams);
