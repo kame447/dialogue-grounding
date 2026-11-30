@@ -18,6 +18,7 @@ import { FIGURE_BANK, FIGURE_BANK_VERSION, FIGURE_SETS, FIGURE_SET_SIZE, validat
 import type { FigurePreset } from './figure-presets.ts';
 import { DEFAULT_ROTATION_MODE, ROTATION_CHOICES } from './rotation-choices.ts';
 import { usesThreeFigures } from './reception-settings.ts';
+import { isParticipantDialogueProfile } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { BankFigure } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 
 export const ADMIN_CSS = `:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP",sans-serif;font-size:14px;line-height:1.5;color:#222;background:#f7f7f4;--line:#d8d8d2;--accent:#2a5d8f;--tint:#eaf1f8}
@@ -451,7 +452,10 @@ function renderPreparedObservations(view: SettingsView, status: PreparedObservat
 }
 
 /** Researcher settings form. Unsaved settings preselect only the default rotation; saved settings preselect the current values. */
-export function renderSettings(view: SettingsView, observations?: PreparedObservationPoolStatus | null, presets?: readonly FigurePreset[]): string {
+export function renderSettings(view: SettingsView, observations?: PreparedObservationPoolStatus | null, presets?: readonly FigurePreset[], participantDialogueProfile?: string): string {
+  const dialogueVersion = isParticipantDialogueProfile(participantDialogueProfile)
+    ? participantDialogueProfile.replace(/^participant_dialogue_/, '')
+    : participantDialogueProfile === undefined ? '未設定（旧方式）' : '不明（設定値不正）';
   const p = view.protocol?.protocol;
   const current: Record<string, string> = p ? { figureSetPolicy: p.figureSetPolicy ?? '', seedPolicy: p.seedPolicy, referenceMemory: p.referenceMemory ? 'on' : 'off', betweenTrials: p.betweenTrials,
     rotationMode: p.rotationMode, receptionNumberFormat: p.receptionNumberFormat } : { rotationMode: DEFAULT_ROTATION_MODE };
@@ -485,6 +489,7 @@ ${presets === undefined ? '' : '<p><a href="/admin/figure-presets">図形プリ�
     `<label><input type="radio" name="${name}" value="${escapeHtml(value)}" required${mark(current[name] === value)}> ${escapeHtml(label)}</label>`).join('')}</fieldset>`;
   const status = view.protocol ? `<p class="state">revision ${escapeHtml(view.protocol.revision)}（${escapeHtml(view.protocol.savedAt)} に保存）</p>` : '<p class="bad">未設定のため、受付を許可できません</p>';
   return page('受付の設定', `${adminNav('/admin/reception-settings')}<h1>受付の設定</h1>
+<p class="muted">新規受付の対話バージョン：${escapeHtml(dialogueVersion)}</p>
 <h2>受付モード</h2><p class="state">${escapeHtml(MODE_LABELS[view.mode.value])}</p>
 <p>受付は既定で使います。試行の開始には、プロトコルの保存と研究者の許可が必要です。</p>
 <form method="post" action="/admin/reception-settings/mode" class="actions"><input type="hidden" name="expectedRevision" value="${escapeHtml(view.mode.revision)}">
