@@ -39,6 +39,8 @@ test("greeting and generation scopes include persistence, parity and participant
     assert.deepEqual(plan.checks, ["runtime", "worker"]);
     assert.ok(plan.files.length < files.length / 4);
   }
+  // v27's Terra request reuses the v26 handling wording.
+  assert.ok(selectTests([change(gen)], files).files.includes("tests/v27-role-history-replay.test.ts"));
 });
 test("scopes are unioned, and changed or new tests always run", () => {
   const added = "tests/synthetic-new.test.ts";

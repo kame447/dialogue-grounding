@@ -15,10 +15,13 @@ import { extractionDigest } from '../v2/deferred-ai-extraction.ts';
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { agreedNamesFromLedger, JevTurnError, normalizeGenerationErrorCode } from '../v2/jev-turn.ts';
-import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_RUNTIME_VERSION, V26_STRATEGY_POLICY } from './contract.ts';
+import {
+  V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_STATE_VERSION, V26_RUNTIME_VERSION,
+  V26_STATE_VERSION, V26_STRATEGY_POLICY,
+} from './contract.ts';
 import type {
-  ChatClientLike, ExecutedHandling, GenerationInput, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
-  Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26StrategyPolicy, V26TurnRecord,
+  ChatClientLike, ExecutedHandling, GenerationInput, GenerationResult, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
+  Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26RuntimeVersion, V26StateVersion, V26StrategyPolicy, V26TurnRecord,
 } from './contract.ts';
 import { createV26DeferredExtraction, v26AiPublicResearch } from './deferred.ts';
 import { requestGeneration } from './generation.ts';
@@ -30,9 +33,12 @@ import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
+import { isV27Runtime } from './profile.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
 import { createV26PrivateState, v26DeferredPublicTurns, v26Events, v26Ledger, v26PublicTurns, validateV26PrivateState } from './state.ts';
 import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './state.ts';
+import { requestTerraGeneration } from './terra-generation.ts';
+import { buildTerraMemo } from './terra-memo.ts';
 import { buildTroubleCandidates } from './troubles.ts';
 import { runUptake } from './uptake.ts';
 
@@ -51,6 +57,9 @@ export type V26TurnOptions = {
   onJevTurnTrace?: ((trace: V26TurnRecord) => unknown) | null;
   /** v2.0: the reception's v26-family spec (from its pinned profile). Absent = V26_STRATEGY_POLICY (v1, turn-wide human lead). */
   strategyPolicy?: V26StrategyPolicy;
+  /** v27: the pinned runtime version (from the profile). Absent = the 1.x / 2.0 runtime named by strategyPolicy, as before.
+   * V27_RUNTIME_VERSION (with 2.0's policy) selects the role-history Terra request; Jev's requests do not change. */
+  runtimeVersion?: V26RuntimeVersion;
 };
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -154,21 +163,28 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   const { client, strategy, profileSha256, observer, timeouts } = options;
   const strategyPolicy = options.strategyPolicy ?? V26_STRATEGY_POLICY;
   const issueScoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
-  const runtimeVersion = issueScoped ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
+  const policyRuntime = issueScoped ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
+  const roleHistory = isV27Runtime(options.runtimeVersion);
+  // v27 is 2.0's Jev questions and intervention with the role-history Terra request; any other runtime must match its policy.
+  if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
+    throw new JevTurnError('invalid_state');
+  }
+  const runtimeVersion: V26RuntimeVersion = roleHistory ? options.runtimeVersion! : policyRuntime;
+  const stateVersion: V26StateVersion = roleHistory ? V27_STATE_VERSION : V26_STATE_VERSION;
   const own = structuredClone(options.own);
   const slots = Object.freeze(own.ownAnchors.map(anchor => anchor.id));
-  const binding = { slots, strategy, profileSha256, own, strategyPolicy };
+  const binding = { slots, strategy, profileSha256, own, strategyPolicy, ...(roleHistory ? { runtimeVersion, stateVersion } : {}) };
   const attempts: V26TurnRecord[] = [];
-  const completeExtraction = createV26DeferredExtraction(client, options.aiPublicTransport, own, timeouts.localMs);
+  const completeExtraction = createV26DeferredExtraction(client, options.aiPublicTransport, own, timeouts.localMs, { roleHistory });
   let initialized: Promise<V26PrivateState> | null = null;
 
-  function initialPrivateState() { return createV26PrivateState(slots, strategy, null, strategyPolicy); }
+  function initialPrivateState() { return createV26PrivateState(slots, strategy, null, strategyPolicy, stateVersion); }
   async function initializePrivateState({ signal }: { signal?: AbortSignal } = {}) {
     abortIf(signal);
     initialized ??= (async () => {
       try {
         const memo = validateObservationMemo(await observer.observeAll(own, { signal }), own);
-        return createV26PrivateState(slots, strategy, memo, strategyPolicy);
+        return createV26PrivateState(slots, strategy, memo, strategyPolicy, stateVersion);
       } catch (error) {
         initialized = null;
         abortIf(signal);
@@ -386,40 +402,52 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const { executed, record, close } = applyStrategy({ ...withRevisit.plan, naming }, withRevisit.troubles, strategy, strategyPolicy);
       trace.intervention = record;
       trace.executed = executed;
-      const restrictions = buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, aiTurn,
-        canPropose: naming.filter(move => move.move === 'may_propose').map(move => move.figureId) });
+      const canPropose = naming.filter(move => move.move === 'may_propose').map(move => move.figureId);
       const humanClose = planResponse.plan.humanLead === 'close';
       const namingByFigure = new Map(naming.map(move => [move.figureId, move.move]));
-      const generationInput: GenerationInput = { ...restrictions, figureCount: slots.length, handlings: executed,
-        matchPartnerTone: issueScoped,
+      const turnDirective = {
+        figureCount: slots.length, handlings: executed,
         agreements: naming.flatMap(move => move.move === 'agree' && move.name && move.mode
           ? [{ figureId: move.figureId, name: move.name, mode: move.mode }] : []),
         retractions: naming.flatMap(move => move.move === 'retract' && move.name
           ? [{ figureId: move.figureId, name: move.name }] : []),
-        close: close || humanClose ? { initiator: humanClose ? 'human' : 'ai',
+        close: close || humanClose ? { initiator: humanClose ? 'human' as const : 'ai' as const,
           unresolvedFigures: slots.filter(slot => {
             const move = namingByFigure.get(slot);
             return move === 'retract' || move !== 'agree' && !Object.hasOwn(agreedNames, slot);
           }) } : null,
       };
       const generationStarted = performance.now();
-      let generation;
-      try { generation = await requestGeneration(countedClient, generationInput, { timeoutMs: timeouts.generationMs, signal }); }
-      catch (error) {
+      let generation: GenerationResult;
+      try {
+        if (roleHistory) {
+          // v27: Terra's own projection (the whole public history in roles and the latest compact memo). Jev's materials above are
+          // the shared buildGenerationContext, unchanged; the topic cue reflects this turn's verified partner claims.
+          const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn });
+          generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo },
+            { timeoutMs: timeouts.generationMs, signal });
+        } else {
+          const restrictions = buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, aiTurn, canPropose });
+          const generationInput: GenerationInput = { ...restrictions, ...turnDirective, matchPartnerTone: issueScoped };
+          generation = await requestGeneration(countedClient, generationInput, { timeoutMs: timeouts.generationMs, signal });
+        }
+      } catch (error) {
         abortIf(signal);
         throw new JevTurnError('generation_failed', undefined, { generationErrorCode: normalizeGenerationErrorCode(error) });
       } finally { timings.generation = elapsed(generationStarted); }
       abortIf(signal);
       trace.generationGuard = { violations: generation.violations, regenerated: generation.regenerated, fallback: false };
       trace.generation = { ...trace.generation, violations: generation.violations, regenerated: generation.regenerated,
-        requestSha256: generation.requestSha256.at(-1) ?? null };
+        requestSha256: generation.requestSha256.at(-1) ?? null,
+        ...(roleHistory ? { foldedTurns: generation.foldedTurns ?? 0 } : {}) };
       if (!generation.ok) {
         if (generation.code === 'unsafe_generation') throw new JevTurnError('unsafe_generation');
         throw new JevTurnError('generation_failed', undefined, { generationErrorCode: 'invalid_response' });
       }
-      const { text, proposedName, proposalRecorded, statedConstrualIds } = generation.output;
+      const { text, proposedName, proposalRecorded, statedConstrualIds, privateRecord } = generation.output;
       if (sensitive(text)) throw new JevTurnError('unsafe_generation');
-      trace.generation = { ...trace.generation, proposedName, proposalRecorded };
+      trace.generation = { ...trace.generation, proposedName, proposalRecorded,
+        ...(roleHistory && privateRecord ? { privateRecord } : {}) };
       trace.statedConstrualIds = statedConstrualIds;
       const publication: V26Event = { id: `event-${aiTurn}`, seq: aiTurn, speaker: 'ai', text };
       const resolvedIssueIds = candidates.flatMap(candidate => candidate.issueId !== null && planResponse.plan!.troubles.some(item =>

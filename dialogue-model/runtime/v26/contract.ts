@@ -19,9 +19,25 @@ export const V26_STRATEGY_POLICY = "v26_hold_carry_intervention_v1";
 export const V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE = "participant_dialogue_v26_issue_independence";
 export const V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION = "dialogue_v26_recognition_split_v2";
 export const V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY = "v26_hold_carry_intervention_v2";
-export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE;
-export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
+/** v27 (2026-11-30, role history, decision 0007): Terra receives the public utterances as user / assistant messages in their own
+ * words (in principle the whole history), the latest compact private memo, and this turn's handlings only on the turns that have them;
+ * it answers in plain text, and a private trailing line (never published) declares a name proposal on a turn that permits one, and the
+ * memo construals it voiced for the first time. Jev's materials, questions and the intervention are those of 2.0 (the same strategy
+ * policy V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY). A failed post-publication extraction is settled as failed instead of blocking the
+ * next turn, and one AI utterance may answer several open partner questions. Separate profile, runtime, generation and state versions,
+ * so 1.x / 2.0 receptions, requests and records keep their bytes. v27 runs on this v26 runtime (only Terra's input and output change),
+ * so its versions live here and the v26-runtime types and checks (V26ParticipantProfileId, isV26ParticipantProfile, ...) include it. */
+export const V27_PARTICIPANT_PROFILE = "participant_dialogue_v27_role_history";
+export const V27_RUNTIME_VERSION = "dialogue_v27_role_history_v1";
+export const V27_GENERATION_VERSION = "terra_generation_v27_role_history_v1";
+export const V27_STATE_VERSION = "dialogue_v27_state_v1";
+export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE |
+  typeof V27_PARTICIPANT_PROFILE;
+export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION |
+  typeof V27_RUNTIME_VERSION;
 export type V26StrategyPolicy = typeof V26_STRATEGY_POLICY | typeof V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
+export type V26GenerationVersion = typeof V26_GENERATION_VERSION | typeof V27_GENERATION_VERSION;
+export type V26StateVersion = typeof V26_STATE_VERSION | typeof V27_STATE_VERSION;
 
 /** Opaque own-figure id (the existing slot id). Never shown to the partner. */
 export type FigureId = string;
@@ -271,6 +287,18 @@ export type GenerationOutput = Readonly<{
   /** v1.7: memo construal ids Terra declares it voiced in this utterance (record only: unknown ids are dropped, it never gates or
    * rewrites anything). Feeds OwnConstrual.publiclyStated. Optional in Terra's JSON; [] when absent. */
   statedConstrualIds: readonly string[];
+  /** v27 only: what Terra's private trailing lines declared (absent on the v26 JSON path). */
+  privateRecord?: TerraPrivateRecord;
+}>;
+/** v27 (record only): Terra's private trailing lines, removed from the published text before any check. `proposal`:
+ * not_requested = no proposal was permitted this turn; none = "##提案 なし"; named = a figure and a name were declared (recorded in C
+ * only under the v26 rule: a permitted figure and the name literally in the published text); missing / malformed = a permitted turn
+ * without one valid line after the one shared rewrite (a recorded gap: never read as "no proposal", nothing enters C). */
+export type TerraPrivateRecord = Readonly<{
+  proposal: "not_requested" | "none" | "named" | "missing" | "malformed";
+  proposedRaw: Readonly<{ figure: string; name: string }> | null;
+  /** Construal labels declared on "##見立て" (as written; GenerationOutput.statedConstrualIds holds the known ones mapped back). */
+  construalLabels: readonly string[];
 }>;
 
 // ---------------------------------------------------------------- per-turn record
@@ -300,7 +328,12 @@ export type V26TurnRecord = Readonly<{
   intervention: InterventionRecord;
   executed: readonly ExecutedHandling[];
   generation: Readonly<{ proposedName: GenerationOutput["proposedName"]; proposalRecorded: boolean; violations: readonly string[];
-    regenerated: boolean; requestSha256: string | null }>;
+    regenerated: boolean; requestSha256: string | null;
+    /** v27 only (record only). */
+    privateRecord?: TerraPrivateRecord;
+    /** v27 only: public turns moved, verbatim with their speakers, out of the role messages into one earlier-history system
+     * message because the request would pass the proxy's 256-message limit (0 when every public turn kept its role). */
+    foldedTurns?: number }>;
   timings: Readonly<Record<string, number>>;
   requestCounts: Readonly<{ terra: number; jev: number }>;
 }>;
@@ -451,8 +484,11 @@ export type GenerationViolations = (text: string, messages: readonly Message[]) 
  * propagate unchanged for the runtime to map with the existing normalizeGenerationErrorCode. An unknown/unlisted proposedName never
  * triggers a rewrite; it is only not recorded. */
 export type GenerationResult =
-  | Readonly<{ ok: true; output: GenerationOutput; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[] }>
-  | Readonly<{ ok: false; code: "unsafe_generation" | "empty_response"; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[] }>;
+  | Readonly<{ ok: true; output: GenerationOutput; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[];
+    /** v27 only (see V26TurnRecord.generation.foldedTurns). */
+    foldedTurns?: number }>
+  | Readonly<{ ok: false; code: "unsafe_generation" | "empty_response"; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[];
+    foldedTurns?: number }>;
 export type RequestGeneration = (client: ChatClientLike, input: GenerationInput,
   options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<GenerationResult>;
 

@@ -76,6 +76,7 @@ test('settings show the deployment dialogue version for new approvals without sa
     ['participant_dialogue_v25_generation_cleanup', 'v25_generation_cleanup'],
     ['participant_dialogue_v26_recognition_split', 'v26_recognition_split'],
     ['participant_dialogue_v26_issue_independence', 'v26_issue_independence'],
+    ['participant_dialogue_v27_role_history', 'v27_role_history'],
     [undefined, '未設定（旧方式）'],
     ['<invalid-profile>', '不明（設定値不正）'],
   ] as const) {
