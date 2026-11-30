@@ -12,8 +12,25 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+import { V26_GENERATION_VERSION, V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION,
+  V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_PARTICIPANT_PROFILE, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY } from "../v26/contract.ts";
 
 const ACTIONS = Object.freeze(["accept", "propose_name", "confirm", "repair", "defer", "revisit", "agree", "move_on", "close"]);
+const isV26Runtime = (version) => version === V26_RUNTIME_VERSION || version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
+const isV26Policy = (policy) => policy === V26_STRATEGY_POLICY || policy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
+
+/** Version markers are sufficient even for a run with no completed turns. */
+export function hasV26ActionRecord(record) {
+  const options = record?.options;
+  const state = record?.queueState?.privateState;
+  const hasTrace = (rows) => Array.isArray(rows) && rows.some((row) => isV26Runtime(row?.version));
+  const hasJudgment = (rows) => Array.isArray(rows) && rows.some((row) => isV26Runtime(row?.jevTurn?.version));
+  return options?.participantDialogueProfile === V26_PARTICIPANT_PROFILE ||
+    options?.participantDialogueProfile === V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE || isV26Runtime(options?.runtimeVersion) ||
+    options?.generationVersion === V26_GENERATION_VERSION || isV26Policy(options?.strategyPolicy) ||
+    state?.schemaVersion === V26_STATE_VERSION || isV26Policy(state?.strategyPolicy) ||
+    hasTrace(record?.jevTraces) || hasTrace(record?.attempts) || hasJudgment(record?.judgments) || hasJudgment(state?.judgments);
+}
 
 function quantile(values, q) {
   if (values.length === 0) return null;
@@ -60,8 +77,9 @@ function referenceAmbiguity(graph) {
   };
 }
 
-/** No-gold path: safe for live or unfinished trials. */
+/** No-gold path for runs with legacy actions. Safe for live or unfinished trials. */
 export function dialogueMetrics(record) {
+  if (hasV26ActionRecord(record)) throw new RangeError("v26_excluded_from_legacy_action_metrics");
   const history = Array.isArray(record.publicHistory) ? record.publicHistory : [];
   const human = history.filter((m) => m.role === "user").map((m) => [...m.content].length);
   const ai = history.filter((m) => m.role === "assistant").map((m) => [...m.content].length);
@@ -131,15 +149,22 @@ export function conditionOf(record) {
 
 const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 
-/** Aggregate by condition; every strategy present in the input is kept. */
+/** Legacy condition groups. Use aggregateReport to inspect exclusions. */
 export function aggregate(records) {
+  return aggregateReport(records).conditions;
+}
+
+/** Report the eligible record count and explicit v26 exclusions, then aggregate by condition. */
+export function aggregateReport(records) {
   const groups = new Map();
+  let excludedV26 = 0;
   for (const record of records) {
+    if (hasV26ActionRecord(record)) { excludedV26++; continue; }
     const key = conditionOf(record);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(record);
   }
-  return Object.fromEntries([...groups.entries()].sort().map(([key, rows]) => {
+  const conditions = Object.fromEntries([...groups.entries()].sort().map(([key, rows]) => {
     const dialogue = rows.map(dialogueMetrics);
     const outcomes = rows.map(outcomeMetrics).filter(Boolean);
     const pick = (fn) => dialogue.map(fn).filter((v) => typeof v === "number");
@@ -161,6 +186,7 @@ export function aggregate(records) {
       successes: outcomes.filter((o) => o.success).length,
     }];
   }));
+  return { records: records.length - excludedV26, ...(excludedV26 ? { excludedV26 } : {}), conditions };
 }
 
 export async function loadRecords(dir) {
@@ -181,7 +207,7 @@ export async function main(argv = process.argv.slice(2)) {
   const { values } = parseArgs({ args: argv, options: { dir: { type: "string", multiple: true } } });
   if (!values.dir?.length) throw new Error("--dir <research run directory> is required");
   const records = (await Promise.all(values.dir.map((dir) => loadRecords(resolve(dir))))).flat();
-  console.log(JSON.stringify({ records: records.length, conditions: aggregate(records) }, null, 2));
+  console.log(JSON.stringify(aggregateReport(records), null, 2));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -88,23 +88,6 @@ const protocolForm = (expectedRevision: number, mode: string, choices: string[][
 const selectPreset = (expectedRevision: number, presetRevision: number) =>
   protocolForm(expectedRevision, 'preset', [['figureSetId', `${TRIO}:${presetRevision}`]]);
 
-test('figure catalogue reads current three-figure presets including edits and hides, not legacy static sets', async () => {
-  const h = harness();
-  const original = await h.request('/admin/figures');
-  assert.equal(original.status, 200);
-  const before = await original.text();
-  assert.equal((before.match(/class="catalog-preset"/gu) ?? []).length, 10);
-  assert.doesNotMatch(before, /bank-set-a|pilot-four-v1|legacy-v1/u);
-  assert.equal((await h.request(PRESETS + '/' + TRIO, editorForm(1, '変更済みセット', ['F1','F9','F30']))).status, 303);
-  assert.equal((await h.request(PRESETS + '/trio-02-v1/hide', new URLSearchParams([['expectedRevision', '1']]))).status, 303);
-  h.reopen();
-  const after = await (await h.request('/admin/figures')).text();
-  assert.equal((after.match(/class="catalog-preset"/gu) ?? []).length, 9);
-  const edited = after.match(/<section class="catalog-preset">[^]*?変更済みセット[^]*?<\/section>/u)?.[0] ?? '';
-  assert.ok(edited.includes('href="/admin/figures/F9"') && edited.includes('href="/admin/figures/F30"'));
-  assert.doesNotMatch(after, /href="\/admin\/figure-presets\/trio-02-v1"/u);
-});
-
 test('the preset editor creates, renames, replaces and hides three-figure choices across cold reads', async () => {
   const h = harness();
   const initial = await h.index.listFigurePresets();
@@ -241,4 +224,41 @@ test('individual approval carries the displayed protocol fields and has no figur
   assert.match(approval, /name="protocolRevision" value="2"/u);
   assert.match(approval, /name="protocolSha256"/u);
   assert.doesNotMatch(approval, /name="figure/u);
+});
+
+// #280: the catalogue lists what new receptions offer, and keeps the older four- and six-figure sets apart.
+test('the figure catalogue lists the presets the settings form offers, through create, rename and hide, and keeps the older sets in a closed block of their own', async () => {
+  const h = harness();
+  const offered = async () => [...(await (await h.request(SETTINGS)).text()).matchAll(/name="figureSetId" value="[^"]*"> ([^<]*?) ・ ([^<]*)<\/label>/gu)]
+    .map(match => [match[1], match[2].split('、')]);
+  const catalogue = async () => {
+    const html = await (await h.request('/admin/figures')).text();
+    const current = html.split(/(?=<h2>)/u).find(part => part.startsWith('<h2>新しい受付のプリセット（3図形）</h2>'));
+    assert.ok(current, 'the new-reception presets have a heading of their own');
+    for (const chunk of current.split('<h3>').slice(1)) {
+      const labels = [...chunk.matchAll(/aria-label="(F\d+)"/gu)].map(match => match[1]);
+      const links = [...chunk.matchAll(/href="\/admin\/figures\/(F\d+)"/gu)].map(match => match[1]);
+      assert.deepEqual(links, labels, 'every current preset figure links to its own observation memo');
+    }
+    return { html, presets: current.split('<h3>').slice(1).map(chunk => [chunk.slice(0, chunk.indexOf('</h3>')), [...chunk.matchAll(/aria-label="(F\d+)"/gu)].map(match => match[1])]) };
+  };
+  const initial = await catalogue();
+  assert.equal(initial.presets.length, 10);
+  assert.deepEqual(initial.presets, await offered());
+  assert.ok(initial.presets.every(([, ids]) => ids.length === 3));
+
+  assert.equal((await h.request(PRESETS + '/new', editorForm(0, '確認用', ['F30', 'F2', 'F11']))).status, 303);
+  const created = (await h.index.listFigurePresets()).find(row => row.name === '確認用')!;
+  assert.equal((await h.request(PRESETS + '/' + TRIO + '/hide', new URLSearchParams({ expectedRevision: '1' }))).status, 303);
+  assert.equal((await h.request(PRESETS + '/' + created.id, editorForm(1, '改名', ['F1', 'F3', 'F29']))).status, 303);
+  const after = await catalogue();
+  assert.deepEqual(after.presets, await offered());
+  assert.equal(after.presets.length, 10);
+  assert.ok(!after.presets.some(([name]) => name === '3図形（F1–F3）'), 'a hidden preset is no longer listed');
+  assert.deepEqual(after.presets.at(-1), ['改名', ['F1', 'F3', 'F29']]);
+
+  const olderHeading = '<h2>旧い受付の図形セット（4・6図形）</h2>';
+  assert.doesNotMatch(after.html.slice(0, after.html.indexOf(olderHeading)), /legacy-v1|pilot-four-v1|bank-set-/u);
+  assert.match(after.html, new RegExp(`${olderHeading}\\s*<details class="diag"><summary>図形セット（6件）</summary>`, 'u'));
+  assert.doesNotMatch(after.html, /<details[^>]*\sopen/u);
 });

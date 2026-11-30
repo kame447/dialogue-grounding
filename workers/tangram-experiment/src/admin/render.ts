@@ -73,7 +73,7 @@ details.danger>summary{color:#9b2c1f}
 .turn-sheet{max-height:72vh;overflow:auto;border:1px solid var(--line);background:#fff}.turn-sheet table{border-collapse:separate;border-spacing:0;min-width:1300px;table-layout:fixed;font-size:.85rem}.turn-sheet th,.turn-sheet td{border:0;border-right:1px solid #ddd;border-bottom:1px solid #ddd;padding:8px;overflow-wrap:anywhere;white-space:pre-wrap}.turn-sheet th{position:sticky;top:0;z-index:2;white-space:normal;background:#eee}.turn-sheet tr:nth-child(even) td{background:#fafafa}.turn-sheet th:nth-child(1){width:44px}.turn-sheet th:nth-child(2){width:54px}.turn-sheet th:nth-child(3){width:105px}.turn-sheet th:nth-child(4){width:300px}.turn-sheet th:nth-child(5){width:170px}.turn-sheet th:nth-child(6){width:195px}.turn-sheet th:nth-child(7){width:180px}.turn-sheet th:nth-child(8){width:195px}.turn-sheet th:nth-child(9){width:100px}.turn-sheet .seq,.turn-sheet .speaker{font-weight:600}.turn-sheet .utterance{font-size:.95rem}.turn-sheet td:first-child,.turn-sheet th:first-child{position:sticky;left:0;background:#eee;z-index:1}.turn-sheet th:first-child{z-index:3}.turn-sheet time{font-variant-numeric:tabular-nums}.turn-sheet .turn-open{min-height:30px;padding:3px 7px;font-size:.8rem;white-space:nowrap}.turn-popover{width:min(840px,92vw);max-height:85vh;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:16px 20px;color:#222;background:#fff;box-shadow:0 8px 32px #0002;white-space:normal}.turn-popover::backdrop{background:#0003}.turn-popover-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.turn-popover-head h3{margin:0}.turn-popover .utterance{white-space:pre-wrap;overflow-wrap:anywhere}.turn-popover .turn-entry pre{font-size:.85rem;max-height:48vh}.turn-sheet .turn-block+.turn-block{border-top:1px solid #ddd;margin-top:5px;padding-top:5px}.turn-sheet tr:target td{background:var(--tint)}.turn-detail summary,.turn-entry summary{cursor:pointer;overflow-wrap:anywhere;color:var(--accent)}.turn-entry{padding:5px 0;border-top:1px solid var(--line)}.turn-entry pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;background:#f5f5f5;padding:6px}.unlinked{margin:10px 0}.record-detail{max-width:none}
 .figure-grid{display:flex;flex-wrap:wrap;gap:12px}.figure-grid figure{margin:0;text-align:center}.figure-art{display:flex;align-items:center;justify-content:center;min-width:112px;min-height:112px;padding:4px;background:#fff;border:1px solid var(--line);border-radius:4px}
 .figure-art svg{max-width:96px;height:auto;fill:#24476b;stroke:#24476b;stroke-width:1;stroke-linejoin:round}.figure-grid figcaption{font-weight:600}.figure-grid a.figure-link{display:block;text-decoration:none;color:inherit}.figure-grid a.figure-link:hover .figure-art{border-color:var(--accent)}.figure-grid a.figure-link figcaption{color:var(--accent);text-decoration:underline}
-.catalog-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,370px),1fr));gap:12px}.catalog-preset{padding:12px;border:1px solid var(--line);border-radius:6px;background:#fff}.catalog-preset h3{margin:0 0 8px}.catalog-preset .figure-grid{gap:8px}.catalog-preset .figure-art{min-width:92px;min-height:92px}.catalog-preset .figure-art svg{max-width:80px;max-height:80px}.memo-nav{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.memo-rotations{display:grid;gap:16px}.memo-view{background:#fff;border:1px solid var(--line);border-radius:6px;padding:16px;scroll-margin-top:12px}.memo-view h2{margin:0 0 12px}.memo-view h3{margin:14px 0 6px}.memo-view p{margin:6px 0}.memo-columns{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:16px;align-items:start}.memo-drawings{display:grid;grid-template-columns:1fr 1fr;gap:8px}.memo-drawings figure{margin:0;text-align:center;min-width:0}.memo-drawings svg{display:block;width:100%;height:160px;background:#fafafa;border:1px solid var(--line);border-radius:4px}.memo-drawings figcaption{font-size:.8rem;color:#666}.memo-silhouette polygon{fill:#24476b;stroke:#24476b;stroke-width:1;stroke-linejoin:round}.memo-partition polygon{fill:#e5ebf0;stroke:#24476b;stroke-width:2;stroke-linejoin:round}.memo-partition text{fill:#162c42;stroke:#fff;stroke-width:3px;paint-order:stroke;font-weight:600;text-anchor:middle;dominant-baseline:central}.memo-candidates{list-style:none;margin:0;padding:0}.memo-candidates>li{padding:8px 0;border-bottom:1px solid var(--line)}.memo-candidates>li:last-child{border-bottom:0}.memo-roles{display:flex;flex-wrap:wrap;gap:4px 12px;color:#555;font-size:.86rem}.memo-region-list{display:grid;gap:8px}.memo-region{border-top:1px solid var(--line);padding-top:8px}.memo-region h4{margin:0 0 4px}.memo-region p{margin:3px 0}.memo-region .muted{font-size:.86rem}@media(max-width:699px){.memo-columns{grid-template-columns:1fr}.memo-drawings svg{height:180px}}
+.memo-nav{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.memo-rotations{display:grid;gap:16px}.memo-view{background:#fff;border:1px solid var(--line);border-radius:6px;padding:16px;scroll-margin-top:12px}.memo-view h2{margin:0 0 12px}.memo-view h3{margin:14px 0 6px}.memo-view p{margin:6px 0}.memo-columns{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:16px;align-items:start}.memo-drawings{display:grid;grid-template-columns:1fr 1fr;gap:8px}.memo-drawings figure{margin:0;text-align:center;min-width:0}.memo-drawings svg{display:block;width:100%;height:160px;background:#fafafa;border:1px solid var(--line);border-radius:4px}.memo-drawings figcaption{font-size:.8rem;color:#666}.memo-silhouette polygon{fill:#24476b;stroke:#24476b;stroke-width:1;stroke-linejoin:round}.memo-partition polygon{fill:#e5ebf0;stroke:#24476b;stroke-width:2;stroke-linejoin:round}.memo-partition text{fill:#162c42;stroke:#fff;stroke-width:3px;paint-order:stroke;font-weight:600;text-anchor:middle;dominant-baseline:central}.memo-candidates{list-style:none;margin:0;padding:0}.memo-candidates>li{padding:8px 0;border-bottom:1px solid var(--line)}.memo-candidates>li:last-child{border-bottom:0}.memo-roles{display:flex;flex-wrap:wrap;gap:4px 12px;color:#555;font-size:.86rem}.memo-region-list{display:grid;gap:8px}.memo-region{border-top:1px solid var(--line);padding-top:8px}.memo-region h4{margin:0 0 4px}.memo-region p{margin:3px 0}.memo-region .muted{font-size:.86rem}@media(max-width:699px){.memo-columns{grid-template-columns:1fr}.memo-drawings svg{height:180px}}
 .preset-editor .figure-grid label{display:grid;justify-items:center;gap:4px;cursor:pointer}
 .preset-editor .figure-grid label:has(input:checked) .figure-art{border-color:var(--accent);background:var(--tint)}
 fieldset.figure-source{display:grid;gap:8px}.figure-source>div>label{display:block}.figure-source .sub{margin:4px 0 0 20px;display:flex;flex-wrap:wrap;gap:4px 12px}.figure-source input[type=text]{width:12em}
@@ -336,7 +336,7 @@ const BETWEEN_LABELS: Record<string, string> = { none: '指定なし', questionn
 export type ReceptionLive = { version: string; since: string };
 
 export function renderReceptions(items: ReceptionAdminRow[], next: string | null, protocol: ReceptionProtocolStatus, live: ReceptionLive | null = null,
-  forceEnd = false): string {
+  forceEnd = false, unavailableCount = 0): string {
   const form = (entry: ReceptionAdminRow, action: 'approve' | 'cancel' | 'force-end') => {
     // No preselected order: the researcher chooses one, and the form carries the protocol version it was shown with.
     const choices = action === 'approve' && protocol.configured
@@ -381,12 +381,13 @@ ${td('試行記録', trialLinks ? `<div class="reception-trials">${trialLinks}</
 ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(entry, 'approve') : ''}${cancel ? form(entry, 'cancel') : ''}${end}${open}${usage}`, ' class="ops"')}</tr>`;
   }).join('');
   const names = ['受付番号', '受付時刻', '状態', '条件順序', '図形セット', '回転', '試行の間', '試行記録', '操作'];
-  const list = `<div id="reception-list"${live ? ` data-version="${escapeHtml(live.version)}" data-since="${escapeHtml(live.since)}"` : ''}>
+  const list = `<div id="reception-list"${live ? ` data-version="${escapeHtml(live.version)}" data-since="${escapeHtml(live.since)}"` : ''}${unavailableCount ? ' data-incomplete="true"' : ''}>
 <div data-part="status">${protocol.configured ? `<p>プロトコル設定済み: ${escapeHtml(protocol.protocolId)} / revision ${escapeHtml(protocol.revision)}</p>`
     : '<p class="bad">プロトコルが未設定のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>'}
 ${protocol.configured && protocol.legacyFigures ? '<p class="bad">現在の設定は3図形ではないため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>' : ''}
 ${protocol.mode === 'off' ? '<p>受付を使わない設定です。許可済みの受付は、計画どおり続けられます。</p>' : ''}</div>
-${items.length ? `<div class="wrap cards" data-part="table"><table><thead>${head(names)}</thead><tbody>${rows}</tbody></table></div>` : '<p data-part="empty">受付はありません</p>'}
+${unavailableCount ? `<p data-part="incomplete" class="bad" role="status">受付 ${escapeHtml(unavailableCount)} 件の情報を取得できませんでした。${live ? '自動で再確認します。' : ''}</p>` : ''}
+${items.length ? `<div class="wrap cards" data-part="table"><table><thead>${head(names)}</thead><tbody>${rows}</tbody></table></div>` : unavailableCount ? '' : '<p data-part="empty">受付はありません</p>'}
 ${next ? `<p data-part="more"><a href="/admin/receptions?${escapeHtml(new URLSearchParams({ after: next }).toString())}">次のページ →</a></p>` : ''}</div>`;
   return page('受付一覧', `${adminNav('/admin/receptions')}<h1>受付一覧</h1>
 ${live ? '<p id="reception-new" role="status" aria-live="polite"></p><p id="reception-sync" class="muted" role="status"></p>' : ''}
@@ -486,7 +487,7 @@ ${presets === undefined ? '' : '<p><a href="/admin/figure-presets">図形プリ�
 <form method="post" action="/admin/reception-settings/mode" class="actions"><input type="hidden" name="expectedRevision" value="${escapeHtml(view.mode.revision)}">
 <button name="value" value="on">受付を使う</button> <button name="value" value="off">受付を使わない</button></form>
 <h2>生成後チェック</h2><p class="state">現在：${view.postGenerationCheck?.value === 'on' ? 'ON' : view.postGenerationCheck ? 'OFF' : 'OFF（既定）'}</p>
-<p>v24 の受付をこれから許可するときに使う設定です。許可済みの受付の設定は変わりません。</p>
+<p>v24 以降の受付をこれから許可するときに使う設定です。許可済みの受付の設定は変わりません。</p>
 <form method="post" action="/admin/reception-settings/post-generation-check" class="actions"><input type="hidden" name="expectedRevision" value="${escapeHtml(view.postGenerationCheck?.revision ?? 0)}">
 <button name="value" value="on">ON にする</button> <button name="value" value="off">OFF にする</button></form>
 <h2>プロトコル</h2>${status}${legacyNotice}
@@ -530,15 +531,24 @@ export function renderFigurePresetEditor(preset: FigurePreset | null): string {
 <p><button class="primary">保存</button></p></form>
 ${preset ? `<form method="post" action="${escapeHtml(action)}/hide">${revision}<button>プリセットを非表示</button></form>` : ''}`);
 }
-export function renderFigures(presets: readonly FigurePreset[] | null = null): string {
+/**
+ * Researcher catalogue. New receptions offer the managed three-figure presets only (#268), so they are listed on their own;
+ * the older four- and six-figure sets are kept apart and closed, because the reception list still prints their ids for
+ * receptions approved before. Without a preset port the presets section is left out, as on the settings page.
+ */
+export function renderFigures(presets?: readonly FigurePreset[]): string {
   const cell = (figure: BankFigure) => `<a class="figure-link" href="/admin/figures/${escapeHtml(figure.id)}" aria-label="${escapeHtml(figure.id)} の観察メモ"><figure><div class="figure-art">${figureSvg(figure)}</div><figcaption>${escapeHtml(figure.id)}</figcaption></figure></a>`;
   const byId = new Map(FIGURE_BANK.map(f => [f.id, f]));
-  const sets = presets === null ? '<p class="muted">現在のプリセットを取得できませんでした。</p>' : presets.length
-    ? presets.map(preset => `<section class="catalog-preset"><h3><a href="/admin/figure-presets/${escapeHtml(preset.id)}">${escapeHtml(preset.name)}</a></h3><div class="figure-grid">${preset.figureIds.map(fid => byId.get(fid)).filter((f): f is BankFigure => Boolean(f)).map(cell).join('')}</div></section>`).join('')
-    : '<p class="muted">登録されたプリセットはありません。</p>';
+  const grid = (ids: readonly string[]) => `<div class="figure-grid">${ids.map(id => byId.get(id)).filter((f): f is BankFigure => Boolean(f)).map(cell).join('')}</div>`;
+  const titled = (title: string, ids: readonly string[]) => `<h3>${escapeHtml(title)}</h3>${grid(ids)}`;
+  const current = presets === undefined ? '' : `<h2>新しい受付のプリセット（3図形）</h2>
+<p><a href="/admin/figure-presets">図形プリセットを管理</a></p>${presets.length ? presets.map(preset => titled(preset.name, preset.figureIds)).join('') : '<p>表示中のプリセットはありません。</p>'}`;
+  const legacy = Object.entries(FIGURE_SETS);
   return page('図形一覧', `${adminNav('/admin/figures')}<h1>図形一覧</h1>
-<h2>全${FIGURE_BANK.length}図形</h2><p class="muted">図形を選択すると、4方向の観察メモを確認できます。</p><div class="figure-grid">${FIGURE_BANK.map(cell).join('')}</div>
-<h2>現在の3図形プリセット</h2><p><a href="/admin/figure-presets">プリセットを管理</a></p><div class="catalog-presets">${sets}</div>`);
+<p class="muted">候補バンク（${escapeHtml(FIGURE_BANK_VERSION)}）は予備検討用です。実験条件への採用は研究者が判断します。</p>
+<h2>全${FIGURE_BANK.length}図形</h2>${grid(FIGURE_BANK.map(f => f.id))}
+${current}
+<h2>旧い受付の図形セット（4・6図形）</h2>${fold(`図形セット（${legacy.length}件）`, legacy.map(([id, ids]) => titled(id, ids)).join(''))}`);
 }
 
 type MemoPoint = readonly [number, number];
