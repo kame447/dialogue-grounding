@@ -21,7 +21,7 @@ import {
 } from './contract.ts';
 import type {
   ChatClientLike, ExecutedHandling, GenerationInput, GenerationResult, Message, NamingMove, PartnerClaimInput, PlanTransport, PublicTurn,
-  Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26RuntimeVersion, V26StrategyPolicy, V26TurnRecord,
+  Strategy, TroubleCandidate, V26Memory, V26Plan, V26Runtime, V26RuntimeVersion, V26StateVersion, V26StrategyPolicy, V26TurnRecord,
 } from './contract.ts';
 import { createV26DeferredExtraction, v26AiPublicResearch } from './deferred.ts';
 import { requestGeneration } from './generation.ts';
@@ -169,13 +169,13 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
     throw new JevTurnError('invalid_state');
   }
-  const runtimeVersion = roleHistory ? options.runtimeVersion! : policyRuntime;
-  const stateVersion = roleHistory ? V26_ROLE_HISTORY_STATE_VERSION : V26_STATE_VERSION;
+  const runtimeVersion: V26RuntimeVersion = roleHistory ? options.runtimeVersion! : policyRuntime;
+  const stateVersion: V26StateVersion = roleHistory ? V26_ROLE_HISTORY_STATE_VERSION : V26_STATE_VERSION;
   const own = structuredClone(options.own);
   const slots = Object.freeze(own.ownAnchors.map(anchor => anchor.id));
   const binding = { slots, strategy, profileSha256, own, strategyPolicy, ...(roleHistory ? { runtimeVersion, stateVersion } : {}) };
   const attempts: V26TurnRecord[] = [];
-  const completeExtraction = createV26DeferredExtraction(client, options.aiPublicTransport, own, timeouts.localMs);
+  const completeExtraction = createV26DeferredExtraction(client, options.aiPublicTransport, own, timeouts.localMs, { roleHistory });
   let initialized: Promise<V26PrivateState> | null = null;
 
   function initialPrivateState() { return createV26PrivateState(slots, strategy, null, strategyPolicy, stateVersion); }
