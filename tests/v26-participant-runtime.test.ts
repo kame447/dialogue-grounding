@@ -155,6 +155,8 @@ test('v26 approval, zero start RPC, committed reply, deferred restore and final 
     assert.equal(running.events.at(-1).text, fixture.speech);
     assert.equal(running.jevTraces.at(-1).status, 'committed');
     assert.equal(running.queueState.privateState.deferredAiExtraction.state, 'running');
+    assert.equal(task.getState().busy, true);
+    assert.equal(task.getState().replyPending, false);
     assert.equal(running.ownLedger[fixture.slots[0]].name, fixture.agreedName);
     validateV26Record(running, 'repair-first', running.options.profileSha256);
     const forged = structuredClone(running);
