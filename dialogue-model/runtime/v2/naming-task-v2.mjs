@@ -26,7 +26,7 @@ import { isDeferredAiExtractionGeneration } from "./deferred-ai-extraction.ts";
 import { CLAIM_PRUNE_V3, isClaimPruneVersion } from "../memory/reference-graph.mjs";
 import { agreedNamesFromLedger, memoryCapacityRejectedClaims, settleJevTurnTraces, settleAiPublicClaims } from "./jev-turn.ts";
 
-import { isV26ParticipantProfile, isV27Runtime, v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
+import { isV26ParticipantProfile, isV27Runtime, isV28Runtime, v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
 import { v26FailedDeferredExtraction } from "../v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
@@ -207,7 +207,7 @@ export async function createNamingTaskV2({
   const v26Profile = jev?.v26?.participantDialogueProfile;
   const v26 = isV26ParticipantProfile(v26Profile) ? jev.v26 : null;
   const v26Versions = v26 ? v26RecordOptions(v26Profile) : null;
-  const roleHistory = isV27Runtime(v26Versions?.runtimeVersion);
+  const roleHistory = isV27Runtime(v26Versions?.runtimeVersion) || isV28Runtime(v26Versions?.runtimeVersion);
   const deferredExtraction = Boolean(v26) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
   const deferredTimings = deferredExtraction && Array.isArray(restore?.deferredAiExtractionTimings)
     ? clone(restore.deferredAiExtractionTimings) : [];
