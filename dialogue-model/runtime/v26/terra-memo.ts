@@ -2,7 +2,7 @@ import type { FigureId, OwnConstrual, PublicTurn, TerraFigureView, Turn, V26Memo
 
 type TerraConstrual = Readonly<Pick<OwnConstrual, "id" | "noun" | "description" | "status" | "fits" | "misfits"> & {
   updatedThisTurn?: true;
-  publiclyStated?: true;
+  stated: boolean;
 }>;
 
 type FigureMaterial = Pick<TerraFigureView, "figureId" | "shape" | "name">;
@@ -27,14 +27,12 @@ function latestTopicCandidate(latest: PublicTurn | undefined, claims: V26Memory[
 }
 
 function currentConstruals(own: V26Memory["own"], figureId: FigureId, aiTurn: Turn): TerraConstrual[] {
-  return own.filter(entry => entry.figureId === figureId && entry.updatedTurn <= aiTurn &&
-    (entry.status === "current" || entry.updatedTurn === aiTurn))
+  const entries = own.filter(entry => entry.figureId === figureId && entry.updatedTurn <= aiTurn);
+  const latestPartnerLens = entries.filter(entry => entry.status === "partner_lens").at(-1);
+  return entries.filter(entry => entry.status === "current" || entry.updatedTurn === aiTurn || entry === latestPartnerLens)
     .map(({ id, noun, description, status, fits, misfits, updatedTurn, publiclyStated }) => ({
-      id, noun, description, status, fits, misfits,
-      ...(updatedTurn === aiTurn ? {
-        updatedThisTurn: true as const,
-        ...(publiclyStated !== null && publiclyStated < aiTurn ? { publiclyStated: true as const } : {}),
-      } : {}),
+      id, noun, description, status, fits, misfits, stated: publiclyStated !== null,
+      ...(updatedTurn === aiTurn ? { updatedThisTurn: true as const } : {}),
     }));
 }
 

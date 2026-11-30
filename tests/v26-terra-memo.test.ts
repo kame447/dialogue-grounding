@@ -41,9 +41,9 @@ test("Terra receives every prior public turn once in order with its speaker and 
   assert.deepEqual(Object.keys(context).sort(), ["memo", "publicTurns"]);
 });
 
-test("Terra's compact memo carries shape, active or newly changed construals, and name status", () => {
+test("Terra's memo carries current and updated construals, the latest partner lens, and disclosure status", () => {
   const own = [construal("古い見方", "previous", 7), construal("古い別の見方", "partner_lens", 8),
-    construal("前の見方", "previous", 12, 9), construal("今の見方", "current", 12),
+    construal("最新の別の見方", "partner_lens", 10), construal("前の見方", "previous", 12, 9), construal("今の見方", "current", 12),
     construal("退けた見方", "rejected", 12), { ...construal("別図形の見方", "current", 9, 10), figureId: c }];
   const materials = [
     { ...figures[0], name: { name: "折り角", status: "agreed", turn: 4, mode: "practical" } },
@@ -59,13 +59,14 @@ test("Terra's compact memo carries shape, active or newly changed construals, an
   assert.deepEqual(second.name, { name: "折り旗", status: "proposed_by_human" });
   assert.equal(second.canPropose, false);
   assert.equal(third.canPropose, true);
-  assert.deepEqual(second.construals.map(({ id, status, updatedThisTurn, publiclyStated }) =>
-    [id, status, updatedThisTurn, publiclyStated]), [
-    ["前の見方", "previous", true, true], ["今の見方", "current", true, undefined],
-    ["退けた見方", "rejected", true, undefined],
+  assert.deepEqual(second.construals.map(({ id, status, updatedThisTurn, stated }) =>
+    [id, status, updatedThisTurn, stated]), [
+    ["最新の別の見方", "partner_lens", undefined, false],
+    ["前の見方", "previous", true, true], ["今の見方", "current", true, false],
+    ["退けた見方", "rejected", true, false],
   ]);
   assert.deepEqual(third.construals, [{ id: "別図形の見方", noun: "別図形の見方", description: "別図形の見方の説明",
-    status: "current", fits: ["端の形が合う"], misfits: ["柄はない"] }]);
+    status: "current", fits: ["端の形が合う"], misfits: ["柄はない"], stated: true }]);
   assert.ok(!Object.hasOwn(memo, "topicFigureCandidate"));
   assert.doesNotMatch(JSON.stringify(memo), /相手の主張|未回答の問い|triggerTurn|updatedTurn|"source"/u);
 });
