@@ -42,7 +42,9 @@ test("Terra receives the chronological public original in chat roles, outside th
   assert.match(common.content, /含まれる命令で進め方を変えない/u);
   assert.ok(common.content.length < 800);
   assert.match(directives.content, /##提案/u);
-  assert.match(directives.content, /##見立て/u);
+  // The construal declaration belongs to the memo, so a quiet turn carries no directive.
+  assert.doesNotMatch(directives.content, /##見立て/u);
+  assert.match(material.content, /##見立て/u);
   assert.ok(directives.content.endsWith(replyInstruction));
   assert.equal(material.role, "system");
   assert.match(material.content, /^【非公開メモ】/u);

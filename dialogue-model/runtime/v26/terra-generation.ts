@@ -15,6 +15,8 @@ const CONSTRUAL_REPORT = "##見立て";
 const MEMO_INTRO = "【非公開メモ】\n自分側の観察です。話題の候補は、図形の対応が確定したことを表しません。";
 const REPLY_INSTRUCTION = "上の会話の続きとして、相手の最後の発話に返事をしてください。";
 const DIRECTIVE_HEADING = "【この手番の指示】";
+// Part of the memo (not of the turn directive), so a directive is sent only on a turn that has handlings, naming or an ending.
+const CONSTRUAL_INSTRUCTION = `未伝達の見立てを実際に伝えたときだけ、発話の後（提案の私用行を出すならその前）の行に「${CONSTRUAL_REPORT} ラベル」と記してください。複数のラベルは空白で区切ってください。`;
 
 function commonInstructions(figureCount: number): string {
   return [
@@ -41,7 +43,7 @@ function handlingInstruction({ handling, humanLed, figures }: ExecutedHandling, 
   return "残っている食い違いを短く伝え、互いに分かる呼び方で進められるか相談してください。";
 }
 
-function directivesForTurn(input: TerraGenerationInput, hasConstruals: boolean): string {
+function directivesForTurn(input: TerraGenerationInput): string {
   const directives = input.handlings.map(handling => {
     const { figures, destination } = handling;
     const point = oneLine(handling.point);
@@ -55,9 +57,6 @@ function directivesForTurn(input: TerraGenerationInput, hasConstruals: boolean):
     ].filter(Boolean).join("／");
     return [handlingInstruction(handling, input), details].filter(Boolean).join("\n");
   });
-  if (hasConstruals) {
-    directives.push(`未伝達の見立てを実際に伝えた場合だけ、発話の後（提案の私用行を出すならその前）に「${CONSTRUAL_REPORT} ラベル」の形式で記してください。複数のラベルは空白で区切ってください。`);
-  }
   const permittedFigures = input.memo.figures.filter(figure => figure.canPropose).map(figure => figure.figureId);
   if (permittedFigures.length) {
     directives.push(`名前を提案してよい図形：${permittedFigures.join("、")}\n提案するかは会話の流れで決めてかまいません。提案するなら、相手の言葉か自分の見立てから覚えやすい名前を一つ選んで発話で「」で示し、最後の私用行に「${NAME_REPORT} 図形ID 名前」と記してください。提案しなければ「${NAME_REPORT} なし」と記してください。`);
@@ -99,6 +98,7 @@ function privateContext(input: TerraGenerationInput) {
   if (input.memo.topicFigureCandidate) lines.push(`話題の候補：${input.memo.topicFigureCandidate}`);
   for (const { figureId, name, mode } of input.agreements) lines.push(`今回の合意：${figureId}「${oneLine(name)}」（${AGREEMENT_MODE[mode]}）`);
   for (const { figureId, name } of input.retractions) lines.push(`今回の撤回：${figureId}「${oneLine(name)}」`);
+  if (construalIds.size) lines.push(CONSTRUAL_INSTRUCTION);
   return { content: lines.join("\n"), construalIds };
 }
 
@@ -172,8 +172,10 @@ function prepareRequest(input: TerraGenerationInput) {
   const { content, construalIds } = privateContext(input);
   const common: Message = { role: "system", content: commonInstructions(input.figureCount) };
   const memo = messagesWithText("system", content);
-  const directives = messagesWithText("system", directivesForTurn(input, construalIds.size > 0));
-  const guardMessages: Message[] = [common, { role: "system", content: `${MEMO_INTRO}\n${REPLY_INSTRUCTION}` }, ...directives];
+  const directives = messagesWithText("system", directivesForTurn(input));
+  // The echo check covers the fixed lines of the memo (never its data lines or the public history).
+  const memoFixedLines = [MEMO_INTRO, ...(construalIds.size ? [CONSTRUAL_INSTRUCTION] : []), REPLY_INSTRUCTION].join("\n");
+  const guardMessages: Message[] = [common, { role: "system", content: memoFixedLines }, ...directives];
   const trailing = [...memo, ...directives];
   const last = trailing.at(-1)!;
   const ending = `${last.content}\n${REPLY_INSTRUCTION}`;
