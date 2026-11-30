@@ -1561,6 +1561,7 @@ export default {
           owner,
         }) : undefined,
         receptionSettings: index ? createReceptionSettingsPort(index) : undefined,
+        participantDialogueProfile: env.PARTICIPANT_DIALOGUE_PROFILE,
         preparedObservations: index ? {
           status: () => index.preparedObservationStatus(),
           prepare: input => index.prepareObservations(input),
