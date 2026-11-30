@@ -271,8 +271,9 @@ test('a saved 4- or 6-figure ±90° protocol is switched at startup with its fig
     // Choosing three figures saves them with the rotation the page showed.
     const form = submittedFrom(page); form.set('figureMode', 'custom');
     for (const id of ['F1', 'F2', 'F3']) form.append('figureIds', id);
+    for (const id of ['F4', 'F5', 'F6']) form.append('secondFigureIds', id);
     let saved = await save(form);
-    assert.deepEqual([saved.revision, saved.protocol.rotationMode, saved.protocol.figureSelection], [3, NEW, { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] }]);
+    assert.deepEqual([saved.revision, saved.protocol.rotationMode, saved.protocol.figureSelection], [3, NEW, { mode: 'custom_per_trial', trialFigureIds: [['F1', 'F2', 'F3'], ['F4', 'F5', 'F6']] }]);
     // The researcher can then choose the legacy ±90° explicitly, see it again and save it again.
     page = await (await admin(SETTINGS)).text();
     const legacy = submittedFrom(page); legacy.set('rotationMode', 'relative_pm90');
@@ -281,7 +282,7 @@ test('a saved 4- or 6-figure ±90° protocol is switched at startup with its fig
     page = await (await admin(SETTINGS)).text();
     assert.deepEqual(checkedValues(page, 'rotationMode'), ['relative_pm90']);
     saved = await save(submittedFrom(page));
-    assert.deepEqual([saved.revision, saved.protocol.rotationMode, saved.protocol.figureSelection], [5, 'relative_pm90', { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] }]);
+    assert.deepEqual([saved.revision, saved.protocol.rotationMode, saved.protocol.figureSelection], [5, 'relative_pm90', { mode: 'custom_per_trial', trialFigureIds: [['F1', 'F2', 'F3'], ['F4', 'F5', 'F6']] }]);
     const settled = storage.snapshot(), again = await started(storage);
     assert.deepEqual(storage.snapshot(), settled, 'a later start does not rewrite the explicit ±90°'); assert.deepEqual(again.prepared, []);
   }

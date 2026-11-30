@@ -168,6 +168,39 @@ test('a preset revision is checked in the protocol transaction and only the thre
   assert.doesNotMatch(await (await h.request(SETTINGS)).text(), /trio-01-v1/u);
 });
 
+test('new forms omit the allocation choice and save both preset revisions as a disjoint pair', async () => {
+  const h = harness();
+  const html = await (await h.request(SETTINGS)).text();
+  assert.doesNotMatch(html, /name="figureSetPolicy"|図形セットの割付/u);
+  assert.equal((html.match(/name="figureSetId"/gu) ?? []).length, 10);
+  assert.equal((html.match(/name="secondFigureSetId"/gu) ?? []).length, 10);
+  const pair = (a: string, b?: string) => {
+    const form = protocolForm(0, 'preset', [['figureSetId', a]]);
+    form.delete('figureSetPolicy');
+    if (b !== undefined) form.set('secondFigureSetId', b);
+    return form;
+  };
+  const path = PRESETS + '/trio-02-v1';
+  assert.equal((await h.request(path, editorForm(1, '重複', ['F1', 'F5', 'F6']))).status, 303);
+  const before = h.snapshot();
+  for (const [form, status] of [[pair('trio-01-v1:1'), 400], [pair('trio-01-v1:1', 'trio-01-v1:1'), 400],
+    [pair('trio-01-v1:1', 'trio-02-v1:1'), 409], [pair('trio-01-v1:1', 'trio-02-v1:2'), 400]] as const) {
+    const r = await h.request(SETTINGS + '/protocol', form);
+    assert.equal(r.status, status);
+    assert.equal(h.snapshot(), before);
+  }
+  const overlap = await h.request(SETTINGS + '/protocol', pair('trio-01-v1:1', 'trio-02-v1:2'));
+  assert.match(await overlap.text(), /重複しない図形/u);
+  assert.equal((await h.request(SETTINGS + '/protocol', pair('trio-01-v1:1', 'trio-03-v1:1'))).status, 303);
+  const saved = (await h.index.readReceptionSettings()).protocol!;
+  assert.equal(saved.protocol.schemaVersion, 'reception_protocol_v3');
+  if (saved.protocol.schemaVersion !== 'reception_protocol_v3') assert.fail('expected v3');
+  assert.equal(saved.protocol.figureSetPolicy, 'per_trial');
+  assert.deepEqual(saved.protocol.figureSelection, { mode: 'custom_per_trial', trialFigureIds: [['F1', 'F2', 'F3'], ['F7', 'F8', 'F9']] });
+  const page = await (await h.request(SETTINGS)).text();
+  assert.deepEqual([...page.matchAll(/name="secondFigureIds" value="(F\d+)" checked/gu)].map(m => m[1]), ['F7', 'F8', 'F9']);
+});
+
 test('four- and six-figure settings are refused, never preselected or offered again, and choosing three figures migrates them with every other field kept', async () => {
   const cases = [
     { selection: { mode: 'preset', setId: 'pilot-four-v1' }, choices: [['figureSetId', 'pilot-four-v1']], count: '4図形' },
@@ -197,13 +230,13 @@ test('four- and six-figure settings are refused, never preselected or offered ag
 
     // The researcher picks three figures; every other field is what the page showed from the saved setting.
     const migration = submittedFrom(page);
-    migration.set('figureMode', 'preset'); migration.set('figureSetId', 'trio-01-v1:1');
+    migration.set('figureMode', 'preset'); migration.set('figureSetId', 'trio-01-v1:1'); migration.set('secondFigureSetId', 'trio-02-v1:1');
     assert.equal((await h.request(SETTINGS + '/protocol', migration)).status, 303);
     const migrated = (await h.index.readReceptionSettings()).protocol!;
     assert.equal(migrated.revision, 2); assert.equal(migrated.protocol.protocolId, previous.protocol.protocolId);
-    assert.deepEqual(migrated.protocol.schemaVersion === 'reception_protocol_v3' && migrated.protocol.figureSelection, { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] });
+    assert.deepEqual(migrated.protocol.schemaVersion === 'reception_protocol_v3' && migrated.protocol.figureSelection, { mode: 'custom_per_trial', trialFigureIds: [['F1', 'F2', 'F3'], ['F4', 'F5', 'F6']] });
     const { figureSelection: now, revision: nowRevision, ...kept } = migrated.protocol as any, { figureSelection: was, revision: wasRevision, ...before } = previous.protocol as any;
-    assert.deepEqual(kept, before, 'orders, policies, rotation and the rest are unchanged');
+    assert.deepEqual(kept, { ...before, figureSetPolicy: 'per_trial' }, 'only the figure source and allocation change');
     assert.notDeepEqual(now, was); assert.deepEqual([nowRevision, wasRevision], [2, 1]);
     const history = await h.index.receptionProtocolHistory();
     assert.equal(JSON.stringify(history[1]), JSON.stringify(previous), 'the earlier revision stays as it was');

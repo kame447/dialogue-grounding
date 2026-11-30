@@ -18,7 +18,7 @@ const craftedApproval = async (h: H, cookie: string) => {
 /** Choose a three-figure preset on the settings page; everything else is what the page shows from the saved setting. */
 async function chooseThreeFigures(h: H, presetValue: string) {
   const form = submittedFrom(await (await h.admin(SETTINGS)).text());
-  form.set('figureMode', 'preset'); form.set('figureSetId', presetValue);
+  form.set('figureMode', 'preset'); form.set('figureSetId', presetValue); form.set('secondFigureSetId', 'trio-03-v1:1');
   assert.equal((await h.admin(SETTINGS + '/protocol', form)).status, 303);
 }
 
@@ -48,14 +48,14 @@ test('a four-figure setting cannot approve a new reception; choosing three figur
   await chooseThreeFigures(h, 'trio-02-v1:1');
   const migrated = (await h.index.readReceptionSettings()).protocol;
   assert.equal(migrated.revision, legacy.revision + 1);
-  assert.deepEqual(migrated.protocol.figureSelection, { mode: 'custom', figureIds: ['F4', 'F5', 'F6'] });
+  assert.deepEqual(migrated.protocol.figureSelection, { mode: 'custom_per_trial', trialFigureIds: [['F4', 'F5', 'F6'], ['F7', 'F8', 'F9']] });
   const { figureSelection: _now, revision: _a, ...kept } = migrated.protocol, { figureSelection: _was, revision: _b, ...before } = legacy.protocol;
-  assert.deepEqual(kept, before, 'orders, policies, rotation and the rest are unchanged');
+  assert.deepEqual(kept, { ...before, figureSetPolicy: 'per_trial' }, 'only figure source and allocation change');
   assert.doesNotMatch(await (await h.admin(SETTINGS)).text(), /新しい受付を許可できません/u);
 
   await approved(h, cookie, await approvalFormOf(h, cookie));
   const plan = reception(h, cookie).plan;
-  assert.deepEqual(plan.trials.map((trial: any) => trial.figureSelection.figureIds), [['F4', 'F5', 'F6'], ['F4', 'F5', 'F6']]);
+  assert.deepEqual(plan.trials.map((trial: any) => trial.figureSelection.figureIds), [['F4', 'F5', 'F6'], ['F7', 'F8', 'F9']]);
   assert.equal(plan.protocolRevision, migrated.revision);
   assert.equal((await start(h, cookie)).status, 200);
   const input = h.inputs.find(i => !i.restore);

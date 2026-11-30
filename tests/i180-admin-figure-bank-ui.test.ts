@@ -143,7 +143,7 @@ test('protocol form: each figure mode and policy is explicit, and the saved fiel
   const preset = await saved([['figureMode', 'preset'], ['figureSetId', 'bank-set-b'], ['figureSetPolicy', 'shared']]);
   assert.equal(preset.status, 303);
   assert.deepEqual(preset.fields.figureSelection, { mode: 'preset', setId: 'bank-set-b' }); assert.equal(preset.fields.figureSetPolicy, 'shared');
-  const auto = await saved([['figureMode', 'seeded_random'], ['selectionSeed', ''], ['figureSetPolicy', 'per_trial']]);
+  const auto = await saved([['figureMode', 'seeded_random'], ['selectionSeed', '']]);
   assert.equal(auto.status, 303); assert.deepEqual(auto.fields.figureSelection, { mode: 'seeded_random', selectionSeed: null, figureCount: 3 }); assert.equal(auto.fields.figureSetPolicy, 'per_trial');
   const fixed = await saved([['figureMode', 'seeded_random'], ['selectionSeed', ' -17 '], ['figureSetPolicy', 'shared']]);
   assert.deepEqual(fixed.fields.figureSelection, { mode: 'seeded_random', selectionSeed: -17, figureCount: 3 });
@@ -159,12 +159,13 @@ test('protocol form: each figure mode and policy is explicit, and the saved fiel
 test('the researcher can choose a different trio for each trial and save it without overlap', async () => {
   const first = ['F9', 'F1', 'F4'], second = ['F30', 'F2', 'F11'];
   const pair = (a: string[], b: string[]) => [
-    ['figureMode', 'custom'], ['figureSetPolicy', 'per_trial'],
+    ['figureMode', 'custom'],
     ...a.map(id => ['figureIds', id]), ...b.map(id => ['secondFigureIds', id]),
   ];
   const result = await saved(pair(first, second));
   assert.equal(result.status, 303);
   assert.equal(result.writes, 1);
+  assert.equal(result.fields.figureSetPolicy, 'per_trial');
   assert.deepEqual(result.fields.figureSelection, {
     mode: 'custom_per_trial', trialFigureIds: [['F1', 'F4', 'F9'], ['F2', 'F11', 'F30']],
   });
@@ -176,7 +177,7 @@ test('the researcher can choose a different trio for each trial and save it with
   const page = renderSettings(settingsView(entry.protocol));
   assert.match(page, /1回目（3図形）/u);
   assert.match(page, /2回目（3図形）/u);
-  assert.match(page, /name="figureSetPolicy" value="per_trial" required checked/u);
+  assert.doesNotMatch(page, /name="figureSetPolicy"|図形セットの割付/u);
   assert.match(page, /name="figureMode" value="custom" required checked/u);
   assert.deepEqual([...page.matchAll(/name="figureIds" value="(F\d+)" checked/gu)].map(m => m[1]), ['F1', 'F4', 'F9']);
   assert.deepEqual([...page.matchAll(/name="secondFigureIds" value="(F\d+)" checked/gu)].map(m => m[1]), ['F2', 'F11', 'F30']);
@@ -233,16 +234,17 @@ test('settings form: only three figures are offered; a saved v2, four- or six-fi
     assert.doesNotMatch(html, /name="selectionSeed"[^>]*value=|name="figureSetId"|<option value="[46]"|3個・4個・6個|現在は\d+個で保存/u);
     assert.match(html, /<select name="figureCount"><option value="3">3<\/option><\/select>/u); assert.match(html, /図形を選ぶ（3個）/u);
   }
-  assert.match(v3('per_trial', { mode: 'seeded_random', selectionSeed: 41 }), /name="figureSetPolicy" value="per_trial" required checked/u);
+  assert.doesNotMatch(v3('per_trial', { mode: 'seeded_random', selectionSeed: 41 }), /name="figureSetPolicy"/u);
   // A three-figure setting preselects its own source and shows no notice.
   const custom = v3('shared', { mode: 'custom', figureIds: ['F3', 'F9', 'F12'] });
   assert.equal(notice(custom), undefined); assert.doesNotMatch(custom, /新しい受付を許可できません/u);
   assert.deepEqual(choices(custom), [['seeded_random', false], ['custom', true]]);
   assert.deepEqual([...custom.matchAll(/name="figureIds" value="(F\d+)" checked/gu)].map(match => match[1]), ['F3', 'F9', 'F12']);
-  assert.match(custom, /name="figureSetPolicy" value="shared" required checked/u);
+  assert.doesNotMatch(custom, /name="figureSetPolicy"/u);
+  assert.match(custom, /保存済みの設定は全試行で同じ図形/u);
   const seeded = v3('per_trial', { mode: 'seeded_random', selectionSeed: 41, figureCount: 3 });
   assert.equal(notice(seeded), undefined); assert.deepEqual(choices(seeded), [['seeded_random', true], ['custom', false]]);
-  assert.match(seeded, /name="selectionSeed"[^>]*value="41"/u); assert.match(seeded, /name="figureSetPolicy" value="per_trial" required checked/u);
+  assert.match(seeded, /name="selectionSeed"[^>]*value="41"/u); assert.doesNotMatch(seeded, /name="figureSetPolicy"/u);
   const unsaved = renderSettings({ protocol: null, mode: { value: 'unset', revision: 0 }, protocolHistory: [], modeHistory: [] });
   assert.deepEqual([...unsaved.matchAll(/name="(\w+)" value="([^"]*)" required checked/gu)].map(match => match.slice(1)), [['rotationMode', 'relative_90_180_270']],
     'before the first save only the default rotation is preselected');

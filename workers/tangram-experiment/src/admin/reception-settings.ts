@@ -33,7 +33,7 @@ export type ReceptionSettings = { protocol: ProtocolEntry | null; mode: ModeStat
 /** Reception is the default: only a researcher's explicit "off" closes it. The stored value is never rewritten. */
 export const receptionOpen = (mode: ModeState): boolean => mode.value !== 'off';
 export type ProtocolFields = Pick<ReceptionProtocolV3, 'allowedOrders' | 'seedPolicy' | 'referenceMemory' | 'betweenTrials' | 'receptionNumberFormat' | 'rotationMode' | 'figureSelection' | 'figureSetPolicy'>;
-export type SaveResult = { ok: true; revision: number } | { ok: false; error: 'conflict' | 'invalid' | 'protocol_unconfigured' | 'unavailable' | 'three_figures_required' };
+export type SaveResult = { ok: true; revision: number } | { ok: false; error: 'conflict' | 'invalid' | 'protocol_unconfigured' | 'unavailable' | 'three_figures_required' | 'overlapping_figures' };
 
 const PROTOCOL = 'reception-protocol:current', PROTOCOL_REV = 'reception-protocol:rev:';
 const MODE = 'reception-mode:current', MODE_REV = 'reception-mode:rev:';
@@ -210,6 +210,13 @@ export async function saveProtocolFromForm(storage: SettingsStorage, input: Prot
     const preset = await readFigurePreset(storage, selection.id);
     if (!preset || preset.revision !== selection.revision) return { ok: false, error: 'conflict' };
     figureSelection = { mode: 'custom', figureIds: preset.figureIds };
+  } else if (selection.mode === 'managed_preset_pair') {
+    if (fields.figureSetPolicy !== 'per_trial' || !Array.isArray(selection.presets) || selection.presets.length !== 2) return { ok: false, error: 'invalid' };
+    const [a, b] = selection.presets;
+    const first = await readFigurePreset(storage, a.id), second = await readFigurePreset(storage, b.id);
+    if (!first || !second || first.revision !== a.revision || second.revision !== b.revision) return { ok: false, error: 'conflict' };
+    if (first.figureIds.some(id => second.figureIds.includes(id))) return { ok: false, error: 'overlapping_figures' };
+    figureSelection = { mode: 'custom_per_trial', trialFigureIds: [first.figureIds, second.figureIds] };
   } else if (usesThreeFigures({ figureSelection: selection })) {
     figureSelection = selection;
   } else {
