@@ -74,7 +74,7 @@ function makeDOM() {
   return { root, ids };
 }
 type ChatEvent = { id: string; speaker: string; text: string; clientId?: string };
-type Trial = { version: number; sessionId: string; submitted: boolean; aiStatus: string; recovering?: boolean; events: ChatEvent[]; scene: unknown };
+type Trial = { version: number; sessionId: string; submitted: boolean; aiStatus: string; recovering?: boolean; replyPending?: boolean; busy?: boolean; events: ChatEvent[]; scene: unknown };
 function trial(count = 1): Trial {
   const events = Array.from({ length: count }, (_, i) => ({ id: "event-" + (i + 1), speaker: i % 2 ? "human" : "ai", text: "公開の発話" + i }));
   return { version: 2, sessionId: "trial-private", submitted: false, aiStatus: "idle", events, scene: {
@@ -106,7 +106,9 @@ async function ui(initial: Trial, options: Options = {}) {
       if (path === "/api/message") {
         const eventId = "event-" + (state.trial.events.length + 1);
         state.trial.events.push({ id: eventId, speaker: "human", text: body.text, clientId: body.clientId });
-        state.trial.aiStatus = "thinking"; value = { eventId, ...state };
+        state.trial.aiStatus = "thinking";
+        if (state.trial.replyPending !== undefined) state.trial.replyPending = true;
+        value = { eventId, ...state };
       }
       return { ok: true, status: path === "/api/message" ? 202 : 200, json: async () => structuredClone(value) };
     },
@@ -256,6 +258,41 @@ test("typing dots are a transient AI bubble at the end of the log; status, reduc
   assert.ok(e.history.atBottom);
   assert.equal(bodyOf(e.history.children.at(-1)), "返答");
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{\.typing-indicator span\{animation:none\}/u);
+});
+
+test("a published reply ends typing even while private work continues; a new message restores it", async () => {
+  const { e, state, poll } = await ui({ ...trial(1), replyPending: false });
+  send(e, "質問"); await tick(); await poll();
+  assert.ok(typingShown(e));
+  state.trial.events.push({ id: "reply-1", speaker: "ai", text: "返答" });
+  state.trial.replyPending = false;
+  state.trial.busy = true;
+  await poll();
+  assert.equal(bodyOf(e.history.children.at(-1)), "返答");
+  assert.equal(typing(e).length, 0);
+  assert.equal(e["chat-status"].textContent, "");
+  assert.equal(e["finish-conversation"].disabled, true, "private work must still settle before submission");
+  await poll();
+  assert.equal(typing(e).length, 0, "polling must not restore the dots");
+  state.trial.recovering = true;
+  await poll();
+  assert.equal(typing(e).length, 0, "private recovery is not a new reply");
+  send(e, "次の質問");
+  assert.ok(typingShown(e), "an unconfirmed local message immediately restores the dots");
+  await tick(); await poll();
+  assert.ok(typingShown(e), "a queued human message still awaits a reply");
+  state.trial.events.push({ id: "reply-2", speaker: "ai", text: "次の返答" });
+  state.trial.replyPending = false;
+  await poll();
+  assert.equal(bodyOf(e.history.children.at(-1)), "次の返答");
+  assert.equal(typing(e).length, 0);
+});
+
+test("a long delay in private work does not announce a new reply", async () => {
+  const { e, advance } = await ui({ ...trial(1), aiStatus: "thinking", busy: true, replyPending: false });
+  await advance(60001);
+  assert.equal(typing(e).length, 0);
+  assert.match(e["chat-status"].textContent, /会話の記録の処理に時間がかかっています/u);
 });
 
 test("the typing bubble keeps a following reader at the bottom and never moves or alerts a scrolled-up reader", async () => {
