@@ -1988,7 +1988,7 @@ async function verifyPilot012WorkerProfile(t: TestContext,
     assert.equal(trial.openingMode, start.options.openingMode);
     assert.equal(start.events[0].origin, legacyOpening ? 'generated_opening' : 'scripted_opening');
     if (!legacyOpening) {
-      assert.equal(trial.events[0].text, 'どれから話しましょうか？');
+      assert.equal(trial.events[0].text, '初めましてよろしくお願いします！どれから話していきますか？');
       assert.equal(transport.textPhases.length, beforeStart, 'a cached start must make no greeting-generation RPC');
       const missingMode = structuredClone(start);
       delete missingMode.options.openingMode;

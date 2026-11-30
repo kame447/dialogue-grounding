@@ -63,7 +63,7 @@ const CHAT_STALL_MS = 60000;
 const MESSAGE_ACK_MS = 20000;
 const STATE_REFRESH_MS = 10000;
 const MESSAGE_RETRY_MS = 2000;
-const OPENING_DISPLAY_MS = 1000;
+const OPENING_DISPLAY_MS = 2000;
 const newClientId = () => globalThis.crypto?.randomUUID?.() ??
   `chat-${Date.now().toString(36)}-${++messageSequence}-${Math.random().toString(36).slice(2, 12)}`;
 const draftKey = "joint-naming-v2-draft";

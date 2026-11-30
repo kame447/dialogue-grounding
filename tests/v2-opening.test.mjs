@@ -154,13 +154,24 @@ for (const strategy of ['repair-first', 'bypass-enabled']) test(`${strategy}: sc
   const task = await makeTask(client, options);
   const first = task.getState();
   assert.equal(first.openingMode, 'scripted_v1');
-  assert.equal(first.events[0].text, 'どれから話しましょうか？');
+  assert.equal(first.events[0].text, '初めましてよろしくお願いします！どれから話していきますか？');
   assert.equal(saved.options.openingMode, 'scripted_v1');
   assert.equal(saved.events[0].origin, 'scripted_opening');
   assert.equal(client.calls.length, 0);
   const record = structuredClone(saved);
   const restored = await makeTask(client, { ...options, restore: record });
   assert.deepEqual(restored.getState(), first);
+  assert.equal(client.calls.length, 0);
+  // A record saved before the greeting change must keep its exact public history.
+  const legacy = structuredClone(record);
+  const previousText = 'どれから話しましょうか？';
+  legacy.events[0].text = previousText;
+  legacy.queueState.events[0].text = previousText;
+  legacy.publicHistory[0].content = previousText;
+  const restoredLegacy = await makeTask(client, { ...options, restore: legacy });
+  assert.deepEqual(restoredLegacy.getState().events, first.events.map(event => ({ ...event, text: previousText })));
+  assert.equal(saved.events[0].origin, 'scripted_opening');
+  assert.equal(saved.events[0].text, previousText);
   assert.equal(client.calls.length, 0);
   for (const mutate of [value => { value.options.openingMode = 'unknown'; },
     value => { value.events[0].origin = 'generated_opening'; },
@@ -315,7 +326,7 @@ test('HTTP reload/polling keeps one opening and duplicate clientId POST returns 
   assert.equal(start.status, 200);
   const startedTrial = (await start.json()).trial;
   const first = startedTrial.events;
-  assert.equal(first.length, 1); assert.equal(first[0].text, 'どれから話しましょうか？');
+  assert.equal(first.length, 1); assert.equal(first[0].text, '初めましてよろしくお願いします！どれから話していきますか？');
   assert.equal(startedTrial.openingMode, 'scripted_v1');
   await (await request('/')).text();
   for (let i = 0; i < 3; i++) assert.deepEqual((await (await request('/api/state')).json()).trial.events, first);
