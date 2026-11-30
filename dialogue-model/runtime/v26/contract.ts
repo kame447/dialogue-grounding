@@ -329,7 +329,10 @@ export type V26TurnRecord = Readonly<{
   generation: Readonly<{ proposedName: GenerationOutput["proposedName"]; proposalRecorded: boolean; violations: readonly string[];
     regenerated: boolean; requestSha256: string | null;
     /** v26.3 only (record only). */
-    privateRecord?: TerraPrivateRecord }>;
+    privateRecord?: TerraPrivateRecord;
+    /** v26.3 only: public turns moved, verbatim with their speakers, out of the role messages into one earlier-history system
+     * message because the request would pass the proxy's 256-message limit (0 when every public turn kept its role). */
+    foldedTurns?: number }>;
   timings: Readonly<Record<string, number>>;
   requestCounts: Readonly<{ terra: number; jev: number }>;
 }>;
@@ -480,8 +483,11 @@ export type GenerationViolations = (text: string, messages: readonly Message[]) 
  * propagate unchanged for the runtime to map with the existing normalizeGenerationErrorCode. An unknown/unlisted proposedName never
  * triggers a rewrite; it is only not recorded. */
 export type GenerationResult =
-  | Readonly<{ ok: true; output: GenerationOutput; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[] }>
-  | Readonly<{ ok: false; code: "unsafe_generation" | "empty_response"; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[] }>;
+  | Readonly<{ ok: true; output: GenerationOutput; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[];
+    /** v26.3 only (see V26TurnRecord.generation.foldedTurns). */
+    foldedTurns?: number }>
+  | Readonly<{ ok: false; code: "unsafe_generation" | "empty_response"; violations: readonly string[]; regenerated: boolean; requestSha256: readonly string[];
+    foldedTurns?: number }>;
 export type RequestGeneration = (client: ChatClientLike, input: GenerationInput,
   options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<GenerationResult>;
 

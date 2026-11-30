@@ -1,5 +1,6 @@
 import type { LatencySummary } from "./latency.ts";
-import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_RUNTIME_VERSION, V26_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ROLE_HISTORY_RUNTIME_VERSION, V26_ROLE_HISTORY_STATE_VERSION, V26_RUNTIME_VERSION,
+  V26_STATE_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
 
 type Data = Record<string, any>;
 type Entry = { label: string; value: Data };
@@ -7,10 +8,11 @@ type EventRow = { event: Data; entries: Entry[]; responseTo: number | null; resp
 const obj = (value: unknown): value is Data => !!value && typeof value === "object" && !Array.isArray(value);
 const records = (value: unknown): Data[] => Array.isArray(value) ? value.filter(obj) : [];
 const number = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
-const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION || value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
+const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION ||
+  value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || value?.version === V26_ROLE_HISTORY_RUNTIME_VERSION;
 function v26PrivateState(record: Data): Data | undefined {
   const state = record.queueState?.privateState;
-  return obj(state) && state.schemaVersion === V26_STATE_VERSION ? state : undefined;
+  return obj(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V26_ROLE_HISTORY_STATE_VERSION) ? state : undefined;
 }
 
 /** Turn index is the triggering HUMAN seq, not the AI reply seq or requestSeq.
@@ -171,7 +173,8 @@ function humanRequestText(request: unknown): string {
 
 function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
   const { plan, planEvidence, intervention, generation } = t;
-  const issueScoped = t.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION;
+  // v26.3 keeps 2.0's per-trouble human request.
+  const issueScoped = t.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || t.version === V26_ROLE_HISTORY_RUNTIME_VERSION;
   const leader = plan?.humanLead === "close" ? "人間" : plan?.close === true ? "AI" : "";
   return '<div class="turn-block">' + (unpublished ? line("AI応答試行", t.status) : "") + line("試行", t.attemptNumber) +
     records(t.troubles).map(candidate => line("トラブル源の候補", values([candidate.id, candidate.kind, candidate.point,
