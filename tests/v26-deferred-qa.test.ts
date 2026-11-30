@@ -5,7 +5,7 @@ import { validateAiPublicState } from '../dialogue-model/runtime/local-grounding
 import { applyReferenceUpdate } from '../dialogue-model/runtime/memory/reference-graph.mjs';
 import type { ObservationInput, ObservationMemo } from '../dialogue-model/runtime/observation/contract.ts';
 import { extractionDigest } from '../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
-import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_ROLE_HISTORY_RUNTIME_VERSION, V26_ROLE_HISTORY_STATE_VERSION,
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION, V27_STATE_VERSION,
   V26_STATE_VERSION, V26_STRATEGY_POLICY } from '../dialogue-model/runtime/v26/contract.ts';
 import type { QuestionAnswer, Strategy } from '../dialogue-model/runtime/v26/contract.ts';
 import { createV26DeferredExtraction, v26AiPublicResearch } from '../dialogue-model/runtime/v26/deferred.ts';
@@ -48,8 +48,8 @@ type TestProfile = { roleHistory?: boolean; issueScoped?: boolean };
 function fixture(strategy: Strategy, qa: readonly QuestionAnswer[] = [pair],
   { roleHistory = false, issueScoped = roleHistory }: TestProfile = {}) {
   const strategyPolicy = issueScoped ? V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY : V26_STRATEGY_POLICY;
-  const runtimeVersion = roleHistory ? V26_ROLE_HISTORY_RUNTIME_VERSION : v26RuntimeVersion(strategyPolicy);
-  const stateVersion = roleHistory ? V26_ROLE_HISTORY_STATE_VERSION : V26_STATE_VERSION;
+  const runtimeVersion = roleHistory ? V27_RUNTIME_VERSION : v26RuntimeVersion(strategyPolicy);
+  const stateVersion = roleHistory ? V27_STATE_VERSION : V26_STATE_VERSION;
   const state = createV26PrivateState(slots, strategy, memo, strategyPolicy, stateVersion);
   state.memory = { ...state.memory, qa };
   state.graph = applyReferenceUpdate(state.graph, { expectedRevision: 0, turn: 1, operations: [] },
@@ -121,7 +121,7 @@ test('one existing classification call adds the same public answer choice in bot
   assert.deepEqual(repair.research.qaAnswer, { aiSeq: 2, questionId: 'q:1:1' });
 });
 
-test('v26.3 classifies several answered questions in one call and applies them independently', async () => {
+test('v27 classifies several answered questions in one call and applies them independently', async () => {
   const questions = [pair, { ...pair, id: 'q:1:2', questionQuote: secondQuestion },
     { ...pair, id: 'q:1:3', questionQuote: thirdQuestion }];
   const choices = { [`${selectedKey}_0`]: 'answered', [`${selectedKey}_1`]: 'answered', [`${selectedKey}_2`]: 'none' };
@@ -156,7 +156,7 @@ test('v26.3 classifies several answered questions in one call and applies them i
   }
 });
 
-test('v26.3 classification failure keeps questions open and records the failed stage', async () => {
+test('v27 classification failure keeps questions open and records the failed stage', async () => {
   const { state, pending, research, requests } = await classify('repair-first', 'none', undefined,
     { roleHistory: true, failClassification: true });
   assert.equal(requests.length, 1);
@@ -167,7 +167,7 @@ test('v26.3 classification failure keeps questions open and records the failed s
   validateAiPublicState({ ...state.aiPublic, pending }, slots, 2, state.graph);
 });
 
-test('v26.3 extraction deadline settles even when the chat transport ignores cancellation', async t => {
+test('v27 extraction deadline settles even when the chat transport ignores cancellation', async t => {
   const { state, binding } = fixture('repair-first', undefined, { roleHistory: true });
   const research = v26AiPublicResearch(memo, application);
   let release!: (value: { text: string }) => void;

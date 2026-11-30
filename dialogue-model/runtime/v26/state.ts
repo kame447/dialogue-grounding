@@ -9,7 +9,7 @@ import { extractionDigest, validDeferredAiPublicJob } from '../v2/deferred-ai-ex
 import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
-  V26_PARTICIPANT_PROFILE, V26_ROLE_HISTORY_RUNTIME_VERSION, V26_ROLE_HISTORY_STATE_VERSION, V26_RUNTIME_VERSION, V26_STATE_VERSION,
+  V26_PARTICIPANT_PROFILE, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION, V26_STATE_VERSION,
   V26_STRATEGY_POLICY } from './contract.ts';
 import type { PublicTurn, QuestionAnswer, Strategy, V26Memory, V26ParticipantProfileId, V26RuntimeVersion,
   V26StateVersion, V26StrategyPolicy, V26TurnRecord } from './contract.ts';
@@ -47,7 +47,7 @@ type StateBinding = {
   profileSha256: string;
   own?: Pick<ObservationInput, 'ownAnchors' | 'ownParts'>;
   strategyPolicy?: V26StrategyPolicy;
-  /** v26.3: the runtime / state versions pinned by the profile. Absent = 1.x / 2.0 (derived from the policy, state v1) as before. */
+  /** v27: the runtime / state versions pinned by the profile. Absent = 1.x / 2.0 (derived from the policy, state v1) as before. */
   runtimeVersion?: V26RuntimeVersion;
   stateVersion?: V26StateVersion;
 };
@@ -131,7 +131,7 @@ function deferredQaQuestions(state: V26PrivateState, events?: readonly V26Event[
       !['ready', 'partial', 'empty'].includes(pending.status) || Object.hasOwn(state, 'deferredAiExtraction')) return invalid();
   let ids: readonly string[];
   if ('questionId' in answer && exact(answer, ['aiSeq', 'questionId'])) ids = [answer.questionId];
-  else if (state.schemaVersion === V26_ROLE_HISTORY_STATE_VERSION && 'questionIds' in answer &&
+  else if (state.schemaVersion === V27_STATE_VERSION && 'questionIds' in answer &&
       exact(answer, ['aiSeq', 'questionIds']) && Array.isArray(answer.questionIds) && answer.questionIds.length > 1) {
     ids = [...answer.questionIds];
   } else return invalid();
@@ -257,7 +257,7 @@ function validPlanFields(value: Pick<V26TurnRecord, 'plan' | 'intervention' | 'e
 function hasV26TraceVersion(value: unknown, expected?: V26RuntimeVersion) {
   return object(value) && (expected === undefined
     ? value.version === V26_RUNTIME_VERSION || value.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION ||
-      value.version === V26_ROLE_HISTORY_RUNTIME_VERSION
+      value.version === V27_RUNTIME_VERSION
     : value.version === expected);
 }
 
@@ -269,7 +269,7 @@ export function hasV26RecordMarker(record: {
   const options = record.options;
   return object(options) && (isV26ParticipantProfile(options.participantDialogueProfile) ||
     Object.keys(v26RecordOptions()).some(key => Object.hasOwn(options, key))) ||
-    object(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V26_ROLE_HISTORY_STATE_VERSION ||
+    object(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V27_STATE_VERSION ||
       state.strategyPolicy === V26_STRATEGY_POLICY ||
       state.strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY) ||
     [record.jevTraces, record.attempts].some(list => Array.isArray(list) && list.some(row => hasV26TraceVersion(row))) ||

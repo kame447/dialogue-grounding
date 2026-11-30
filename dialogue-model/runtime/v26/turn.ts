@@ -16,7 +16,7 @@ import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { agreedNamesFromLedger, JevTurnError, normalizeGenerationErrorCode } from '../v2/jev-turn.ts';
 import {
-  V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_ROLE_HISTORY_STATE_VERSION, V26_RUNTIME_VERSION,
+  V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_STATE_VERSION, V26_RUNTIME_VERSION,
   V26_STATE_VERSION, V26_STRATEGY_POLICY,
 } from './contract.ts';
 import type {
@@ -33,7 +33,7 @@ import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
-import { isV26RoleHistoryRuntime } from './profile.ts';
+import { isV27Runtime } from './profile.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
 import { createV26PrivateState, v26DeferredPublicTurns, v26Events, v26Ledger, v26PublicTurns, validateV26PrivateState } from './state.ts';
 import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './state.ts';
@@ -57,8 +57,8 @@ export type V26TurnOptions = {
   onJevTurnTrace?: ((trace: V26TurnRecord) => unknown) | null;
   /** v2.0: the reception's v26-family spec (from its pinned profile). Absent = V26_STRATEGY_POLICY (v1, turn-wide human lead). */
   strategyPolicy?: V26StrategyPolicy;
-  /** v26.3: the pinned runtime version (from the profile). Absent = the 1.x / 2.0 runtime named by strategyPolicy, as before.
-   * V26_ROLE_HISTORY_RUNTIME_VERSION (with 2.0's policy) selects the role-history Terra request; Jev's requests do not change. */
+  /** v27: the pinned runtime version (from the profile). Absent = the 1.x / 2.0 runtime named by strategyPolicy, as before.
+   * V27_RUNTIME_VERSION (with 2.0's policy) selects the role-history Terra request; Jev's requests do not change. */
   runtimeVersion?: V26RuntimeVersion;
 };
 
@@ -164,13 +164,13 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   const strategyPolicy = options.strategyPolicy ?? V26_STRATEGY_POLICY;
   const issueScoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
   const policyRuntime = issueScoped ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
-  const roleHistory = isV26RoleHistoryRuntime(options.runtimeVersion);
-  // v26.3 is 2.0's Jev questions and intervention with the role-history Terra request; any other runtime must match its policy.
+  const roleHistory = isV27Runtime(options.runtimeVersion);
+  // v27 is 2.0's Jev questions and intervention with the role-history Terra request; any other runtime must match its policy.
   if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
     throw new JevTurnError('invalid_state');
   }
   const runtimeVersion: V26RuntimeVersion = roleHistory ? options.runtimeVersion! : policyRuntime;
-  const stateVersion: V26StateVersion = roleHistory ? V26_ROLE_HISTORY_STATE_VERSION : V26_STATE_VERSION;
+  const stateVersion: V26StateVersion = roleHistory ? V27_STATE_VERSION : V26_STATE_VERSION;
   const own = structuredClone(options.own);
   const slots = Object.freeze(own.ownAnchors.map(anchor => anchor.id));
   const binding = { slots, strategy, profileSha256, own, strategyPolicy, ...(roleHistory ? { runtimeVersion, stateVersion } : {}) };
@@ -421,7 +421,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       let generation: GenerationResult;
       try {
         if (roleHistory) {
-          // v26.3: Terra's own projection (the whole public history in roles and the latest compact memo). Jev's materials above are
+          // v27: Terra's own projection (the whole public history in roles and the latest compact memo). Jev's materials above are
           // the shared buildGenerationContext, unchanged; the topic cue reflects this turn's verified partner claims.
           const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn });
           generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo },

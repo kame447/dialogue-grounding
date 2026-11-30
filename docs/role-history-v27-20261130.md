@@ -1,10 +1,10 @@
-# Terra に公開発話を原文のロールで渡す（v26.3）
+# Terra に公開発話を原文のロールで渡す（v27）
 
 2026-11-30。作業の基点は main `7c32b87`。統括 DialogueOpus（技術判断と統合）、実装 DialogueInput・DialogueMemory・DialogueFlow、独立監査 DialogueAudit、相談役 SturdyLovelace。研究上の判断は [研究・実験計画](../dialogue-model/README.md) と [決定0007](../dialogue-model/decisions/0007-role-history-generation.md) に従う。最終の統合コミットと必須 CI の結果は、この変更の PR に記録する。
 
 ## 0. 要約
 
-Terra への要求を「資料を読んで指定の行動をする」形から、会話の続きとして返事をする形に戻す。公開発話は原文の user・assistant のロールで原則全件、非公開メモは最新の短い日本語の行、方略の指示はそれが要る手番だけ、出力は自然文にする。名前の提案だけは Terra 自身が末尾の非公開の行で申告し、公開前に切り出す。Jev の材料・問い・介入は v26 2.0 と同じで、同じ状態なら Jev への要求はバイト同一。あわせて、公開後の抽出の失敗で次の手番が止まる経路、答えた問いが未回答のまま残る経路、Terra の話題の図形が 1 手番遅れる経路を直す。新しいプロファイル `participant_dialogue_v26_role_history` として受付時に固定し、既存の受付と試行は変えない。
+Terra への要求を「資料を読んで指定の行動をする」形から、会話の続きとして返事をする形に戻す。公開発話は原文の user・assistant のロールで原則全件、非公開メモは最新の短い日本語の行、方略の指示はそれが要る手番だけ、出力は自然文にする。名前の提案だけは Terra 自身が末尾の非公開の行で申告し、公開前に切り出す。Jev の材料・問い・介入は v26 2.0 と同じで、同じ状態なら Jev への要求はバイト同一。あわせて、公開後の抽出の失敗で次の手番が止まる経路、答えた問いが未回答のまま残る経路、Terra の話題の図形が 1 手番遅れる経路を直す。新しいプロファイル `participant_dialogue_v27_role_history` として受付時に固定し、既存の受付と試行は変えない。
 
 ## 1. なぜ変えるか
 
@@ -79,12 +79,12 @@ v26 の Terra は、一つの user の中の JSON で、直近約 20 件の発�
 
 ## 6. 受付と記録の版
 
-| 項目 | v26.2（2.0） | v26.3 |
+| 項目 | v26.2（2.0） | v27 |
 | --- | --- | --- |
-| 参加者プロファイル | `participant_dialogue_v26_issue_independence` | `participant_dialogue_v26_role_history` |
-| 実行部 | `dialogue_v26_recognition_split_v2` | `dialogue_v26_recognition_split_v3` |
-| 生成 | `terra_generation_v26` | `terra_generation_v26_role_history_v1` |
-| 状態 | `dialogue_v26_state_v1` | `dialogue_v26_state_v2` |
+| 参加者プロファイル | `participant_dialogue_v26_issue_independence` | `participant_dialogue_v27_role_history` |
+| 実行部 | `dialogue_v26_recognition_split_v2` | `dialogue_v27_role_history_v1` |
+| 生成 | `terra_generation_v26` | `terra_generation_v27_role_history_v1` |
+| 状態 | `dialogue_v26_state_v1` | `dialogue_v27_state_v1` |
 | 記憶・方略の仕様 | `v26_memory_v1`・`v26_hold_carry_intervention_v2` | 同じ |
 
 受付の承認時にプロファイルを固定する。v26 v1・2.0 の受付、要求、記録、復元は変えない。`v2/reception.ts` にプロファイルを足したため、失敗の経路の fixture を取り直した（`failure-path-role-history-5ee3325`。2 回の取得は runId を除いて一致し、直前の fixture との差は runId と `v2/reception.ts` のハッシュだけ）。
@@ -98,21 +98,21 @@ v26 の Terra は、一つの user の中の JSON で、直近約 20 件の発�
 | 型検査（`tsc -p tsconfig.runtime.json`、`tsc -p workers/tangram-experiment/tsconfig.json`） | エラー 0 |
 | 全件回帰（`node --test` で tests と research-ai-proxy の 403 ファイル） | 6,533 件中 失敗 0（合格 6,514、skip 11、todo 8。todo は研究者の判断待ちの既存の項目） |
 | 旧版の要求・結果のハッシュ（独立監査の基準。合成の場面を両条件で再生し、要求の本文・公開・記憶・台帳をハッシュ） | v26.1 502 件 `274a21ae…`、v26.2 662 件 `329b5554…`、ともに基準と一致 |
-| `tests/v26-role-history-replay.test.ts` | 27 の合成の場面・42 手番・両条件（公開 82、v26.3 の送信 662）で、2.0 と v26.3 の Jev・局所の分類・前段・Terra の認識の更新の要求がバイト同一、計画・介入・実行・公開・記憶・台帳が同一。両条件の要求は、介入した 9 手番の扱いの行のほかは同一。Terra に全公開発話がロールで渡り、メモが履歴の後、指示は要る手番だけ、私用行は公開されない。4 種のアブレーションでそれぞれの試験が失敗することを確認 |
-| `tests/v26-terra-generation.test.ts`・`tests/v26-terra-memo.test.ts` | ロール・時系列・原文、上限の境界と退避、私用行の切り出しと記録の条件、書き直しの範囲、漏洩の検査の対象、両条件の同一 |
+| `tests/v27-role-history-replay.test.ts` | 27 の合成の場面・42 手番・両条件（公開 82、v27 の送信 662）で、2.0 と v27 の Jev・局所の分類・前段・Terra の認識の更新の要求がバイト同一、計画・介入・実行・公開・記憶・台帳が同一。両条件の要求は、介入した 9 手番の扱いの行のほかは同一。Terra に全公開発話がロールで渡り、メモが履歴の後、指示は要る手番だけ、私用行は公開されない。4 種のアブレーションでそれぞれの試験が失敗することを確認 |
+| `tests/v27-terra-generation.test.ts`・`tests/v27-terra-memo.test.ts` | ロール・時系列・原文、上限の境界と退避、私用行の切り出しと記録の条件、書き直しの範囲、漏洩の検査の対象、両条件の同一 |
 | `tests/v26-deferred-qa.test.ts`・`tests/v26-participant-runtime.test.ts` | 複数の問いの個別の回答済み化、失敗・期限切れ・再起動の後の次手番と最終提出、失敗の記録の復元、集計とターン表の表示 |
-| `tests/v26-role-history-admin.test.ts`、`tests/i139-protocol-settings-admin.test.ts` ほか | 管理画面の申告・退避の表示、受付の設定の対話バージョン表示 |
+| `tests/v27-role-history-admin.test.ts`、`tests/i139-protocol-settings-admin.test.ts` ほか | 管理画面の申告・退避の表示、受付の設定の対話バージョン表示 |
 
 ## 8. 研究者の発話の試験の手順
 
 本番の新しい受付の既定は 2.0 のまま。切り替えには研究者の承認が要る（統括は無断で切り替えない）。
 
 1. この PR を確認し、マージを指示する。main の CI が通ると本番 Worker が自動で更新されるが、環境変数は保たれるので、新しい受付の既定は 2.0 のまま。
-2. 切り替えを指示する。統括が参加者のいない時間を確かめ、既存の手順（`wrangler deploy --keep-vars --var PARTICIPANT_DIALOGUE_PROFILE:participant_dialogue_v26_role_history`、事前に dry-run）で切り替え、設定を読み返す。
-3. 管理画面 <https://tangram-grounding-experiment.kame-website.workers.dev/admin> の「受付の設定」で「新規受付の対話バージョン：v26_role_history」を確かめる。
-4. 自分の受付を承認し、参加者用の <https://tangram-grounding-experiment.kame-website.workers.dev/> で対話する（切り替えの後に承認した受付だけが v26.3 になる。進行中の試行と承認済みの受付は元の版のまま）。
+2. 切り替えを指示する。統括が参加者のいない時間を確かめ、既存の手順（`wrangler deploy --keep-vars --var PARTICIPANT_DIALOGUE_PROFILE:participant_dialogue_v27_role_history`、事前に dry-run）で切り替え、設定を読み返す。
+3. 管理画面 <https://tangram-grounding-experiment.kame-website.workers.dev/admin> の「受付の設定」で「新規受付の対話バージョン：v27_role_history」を確かめる。
+4. 自分の受付を承認し、参加者用の <https://tangram-grounding-experiment.kame-website.workers.dev/> で対話する（切り替えの後に承認した受付だけが v27 になる。進行中の試行と承認済みの受付は元の版のまま）。
 5. 管理画面の試行の詳細とターン表で確かめる。名前の提案は「生成の名前の提案：… 記録済み」、申告が無いときは「命名の申告：なし」、欠落は「欠落（記録しない）」と出る。JSON の保存では `jevTraces[].generation.privateRecord` と `foldedTurns` を見られる。
-6. 戻すときは、同じ手順で `participant_dialogue_v26_issue_independence` に戻す。その間に承認した受付は v26.3 のまま進む。
+6. 戻すときは、同じ手順で `participant_dialogue_v26_issue_independence` に戻す。その間に承認した受付は v27 のまま進む。
 
 試験で見てほしい点: 返事が会話の続きとして自然か（資料の読み上げの調子が残らないか）、相手の口調への合わせ方、相づちだけの静かな手番の返事、本文で名前を提案したのに「なし」と申告する取りこぼし、指示の無い保留・後回し・切り替え・終了が後半（特にやり過ごし許可の条件）に出ないか、根拠の無い同意、話題の図形の取り違え、見立てを伝えた後も「未伝達」が残り続けないか（`##見立て` の申告漏れ）。
 
@@ -131,7 +131,7 @@ v26 の Terra は、一つの user の中の JSON で、直近約 20 件の発�
 ## 10. 研究者に確認することと、残る範囲
 
 1. 長い対話での古い発話の退避の例外（9 節）を認めるか。
-2. 発話の試験の後に、本番の新しい受付の既定を v26.3 に切り替えるか。
+2. 発話の試験の後に、本番の新しい受付の既定を v27 に切り替えるか。
 3. `##見立て` の申告漏れは検出できない（任意の行）。
 
 未測定: 実モデルでの自然さ、私用行の遵守率、書き直しの率、応答時間。新しい基本指示・メモ・問いごとの回答済み判定の日本語は Argon で評価していない（今回は静的・模擬・機械的な検証だけ）。JSON の出力が不自然さの原因かは切り分けていない。論点の種類は v26 と同じく Terra に渡していない。

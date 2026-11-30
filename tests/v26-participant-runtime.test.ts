@@ -7,11 +7,11 @@ import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scat
 import { rotationMemoryPin } from '../dialogue-model/runtime/stimuli/rotation-memory.ts';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
 import { approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V25_PARTICIPANT_PROFILE, PILOT012_V26_PARTICIPANT_PROFILE,
-  receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
+  PILOT012_V27_PARTICIPANT_PROFILE, receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
 import { SCRIPTED_OPENING_MODE } from '../dialogue-model/runtime/v2/opening-mode.ts';
 import { researchTrialProfileV3 } from '../dialogue-model/runtime/v2/research-profile.ts';
-import { V26_PARTICIPANT_PROFILE, V26_ROLE_HISTORY_PARTICIPANT_PROFILE as roleHistoryProfile,
+import { V26_PARTICIPANT_PROFILE, V27_PARTICIPANT_PROFILE as roleHistoryProfile,
   V26_STATE_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
 import type { V26ParticipantProfileId } from '../dialogue-model/runtime/v26/contract.ts';
 import { validateV26Record } from '../dialogue-model/runtime/v26/state.ts';
@@ -225,7 +225,7 @@ test('v26 planning failure recovers without publishing a draft', async t => {
   assert.equal(fixture.calls.filter(call => call === 'generation').length, 1);
 });
 
-test('v26.3 waits for post-publication evidence up to its deadline, then processes accepted input', { timeout: 10000 }, async t => {
+test('v27 waits for post-publication evidence up to its deadline, then processes accepted input', { timeout: 10000 }, async t => {
   const fixture = await setup(roleHistoryProfile, 1000), task = await fixture.create();
   const watchdog = setTimeout(fixture.block.release, 6000);
   t.after(() => { clearTimeout(watchdog); task.stopForAdmin(); fixture.block.release(); });
@@ -259,7 +259,7 @@ test('v26.3 waits for post-publication evidence up to its deadline, then process
   assert.deepEqual(afterRelease.jevTraces, advanced.jevTraces);
 });
 
-test('v26.3 restores a failed extraction, continues in order, and accepts final submission after a failure', { timeout: 10000 }, async t => {
+test('v27 restores a failed extraction, continues in order, and accepts final submission after a failure', { timeout: 10000 }, async t => {
   const fixture = await setup(roleHistoryProfile), task = await fixture.create();
   t.after(() => task.stopForAdmin());
   fixture.control.rejectDeferred = true;
@@ -316,7 +316,7 @@ test('v26.3 restores a failed extraction, continues in order, and accepts final 
   }
 });
 
-test('v26.3 restores a dispatched extraction with unknown delivery without sending it again', { timeout: 10000 }, async t => {
+test('v27 restores a dispatched extraction with unknown delivery without sending it again', { timeout: 10000 }, async t => {
   const fixture = await setup(roleHistoryProfile), task = await fixture.create();
   t.after(() => { task.stopForAdmin(); fixture.block.release(); });
   fixture.control.block = true;
@@ -340,4 +340,5 @@ test('v26.3 restores a dispatched extraction with unknown delivery without sendi
 
 test('the reception module and the v26 contract name the same profile', () => {
   assert.equal(PILOT012_V26_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE);
+  assert.equal(PILOT012_V27_PARTICIPANT_PROFILE, roleHistoryProfile);
 });

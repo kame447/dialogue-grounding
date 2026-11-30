@@ -11,7 +11,7 @@ import type { ReplayedTurn } from "./support/v26-scenarios/replay.ts";
 import { roleHistoryAdapter } from "./support/v26-scenarios/role-history.ts";
 import type { CapturedRequest } from "./support/v26-scenarios/transport.ts";
 
-// v26.3 (role history) shares 2.0's strategy policy: the same Jev questions and the same intervention.
+// v27 (role history) shares 2.0's strategy policy: the same Jev questions and the same intervention.
 const policy = V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
 const selection: readonly Scenario[] = [...scenarios, ...issueLeadCases.map(item => item.scenario)];
 // The scenario checks read 2.0's record shape; this file compares the two runtimes on the same scripted material instead.
@@ -33,7 +33,7 @@ const isGeneration = (request: CapturedRequest) => request.provider === "terra" 
 const messagesOf = (body: string) => (JSON.parse(body) as { messages: Message[] }).messages;
 const isDirective = (message: Message) => message.role === "system" && message.content.startsWith("【この手番の指示】");
 
-test("v26.3 sends 2.0's Jev and recognition requests and keeps 2.0's plan, publication, memory and ledger", async () => {
+test("v27 sends 2.0's Jev and recognition requests and keeps 2.0's plan, publication, memory and ledger", async () => {
   let compared = 0;
   for (const scenario of selection) {
     const before = await replayScenario(material(scenario), issueIndependenceAdapter, { strategyPolicy: policy, assertPair() {} });
@@ -84,7 +84,7 @@ function assertOnlyHandlingDiffers(bypassBody: string, repairBody: string, label
   assert.ok(differed, label);
 }
 
-test("both conditions send identical v26.3 requests except the replaced handling of an AI-led hold or carry", async () => {
+test("both conditions send identical v27 requests except the replaced handling of an AI-led hold or carry", async () => {
   let interventions = 0;
   for (const scenario of selection) {
     await replayScenario(material(scenario), roleHistoryAdapter, { strategyPolicy: policy, assertPair(pair) {
@@ -111,7 +111,7 @@ test("both conditions send identical v26.3 requests except the replaced handling
   assert.ok(interventions > 0, "the scenarios include at least one replaced AI-led hold or carry");
 });
 
-test("v26.3 Terra gets every public utterance in its role, the latest memo, a directive only when needed, and no private line is published", async () => {
+test("v27 Terra gets every public utterance in its role, the latest memo, a directive only when needed, and no private line is published", async () => {
   let proposals = 0, quiet = 0;
   for (const scenario of selection) {
     const turns = await replayScenario(material(scenario), roleHistoryAdapter, { strategyPolicy: policy, assertPair() {} });
