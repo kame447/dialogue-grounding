@@ -391,6 +391,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const humanClose = planResponse.plan.humanLead === 'close';
       const namingByFigure = new Map(naming.map(move => [move.figureId, move.move]));
       const generationInput: GenerationInput = { ...restrictions, figureCount: slots.length, handlings: executed,
+        matchPartnerTone: issueScoped,
         agreements: naming.flatMap(move => move.move === 'agree' && move.name && move.mode
           ? [{ figureId: move.figureId, name: move.name, mode: move.mode }] : []),
         retractions: naming.flatMap(move => move.move === 'retract' && move.name
