@@ -87,7 +87,7 @@ v26 の Terra は、一つの user の中の JSON で、直近約 20 件の発�
 | 状態 | `dialogue_v26_state_v1` | `dialogue_v27_state_v1` |
 | 記憶・方略の仕様 | `v26_memory_v1`・`v26_hold_carry_intervention_v2` | 同じ |
 
-受付の承認時にプロファイルを固定する。v26 v1・2.0 の受付、要求、記録、復元は変えない。`v2/reception.ts` にプロファイルを足したため、失敗の経路の fixture を取り直した（`failure-path-role-history-5ee3325`。2 回の取得は runId を除いて一致し、直前の fixture との差は runId と `v2/reception.ts` のハッシュだけ）。
+受付の承認時にプロファイルを固定する。v26 v1・2.0 の受付、要求、記録、復元は変えない。`v2/reception.ts` にプロファイルを足したため（版名を v27 に改めた時も）、失敗の経路の fixture を取り直した（`failure-path-v27-02965a5`。2 回の取得は runId を除いて一致し、直前の fixture との差は runId と `v2/reception.ts` のハッシュだけ）。
 
 ## 7. 模擬検証
 
