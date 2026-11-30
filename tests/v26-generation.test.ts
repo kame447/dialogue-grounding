@@ -59,6 +59,16 @@ test("v26 instructions are shorter than v25 and keep the shared task rules", () 
   assert.doesNotMatch(common, /例えば|発話例|台詞例|「確かに」|「分かります」/u);
 });
 
+test("v26.2 matches the partner's tone while preserving the legacy prompt and all other instructions", () => {
+  const legacy = buildGenerationMessages(input);
+  const current = buildGenerationMessages({ ...input, matchPartnerTone: true });
+  const oldTone = "です・ます調を基本に、かしこまりすぎない親しみやすい話し言葉で話してください。相手がくだけた話し方なら、合わせてかまいません。";
+  const newTone = "相手の口調に必ず合わせてください。相手の口調がまだ分からないときは、かしこまりすぎないです・ます調で話してください。";
+  assert.ok(legacy[0].content.includes(oldTone));
+  assert.ok(current[0].content.includes(newTone));
+  assert.deepEqual(current, [{ ...legacy[0], content: legacy[0].content.replace(oldTone, newTone) }, ...legacy.slice(1)]);
+});
+
 test("v26 allows fillers without examples and forbids feigned hesitation or agreement", () => {
   const common = buildGenerationMessages(input)[0].content;
   assert.match(common, /相づちやフィラーは、話の流れに合うときに自然に使ってかまいませんが、毎回入れる必要はありません。/u);

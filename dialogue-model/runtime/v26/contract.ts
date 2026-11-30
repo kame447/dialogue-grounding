@@ -251,6 +251,8 @@ export type TerraMemoView = Readonly<{
 }>;
 export type GenerationInput = Readonly<{
   figureCount: number;
+  /** v26.2 only; keep legacy v26 generation requests byte-identical. */
+  matchPartnerTone?: boolean;
   window: readonly PublicTurn[];
   outsideQuotes: readonly Quote[];
   memo: TerraMemoView;
