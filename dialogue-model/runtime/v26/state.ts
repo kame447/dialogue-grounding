@@ -19,7 +19,7 @@ import { hasV26RecordOptions, isV26ParticipantProfile, v26ProfileVersions, v26Re
 export type V26Event = { id: string; seq: number; speaker: 'human' | 'ai'; text: string; nonReferential?: boolean };
 export type V26PublicTurn = PublicTurn & { nonReferential?: true };
 export type V26Graph = ReturnType<typeof createReferenceGraph>;
-export type V26DeferredQaAnswer = Readonly<{ aiSeq: number; questionId: string }>;
+export type V26DeferredQaAnswer = Readonly<{ aiSeq: number } & ({ questionId: string } | { questionIds: readonly string[] })>;
 export type V26CommittedTurn = {
   turnIndex: number;
   lastEventId: string;
@@ -124,33 +124,45 @@ function checkMemoryEvidence(memory: V26Memory, events: readonly V26Event[], max
   }
 }
 
-function deferredQaQuestion(state: V26PrivateState, events?: readonly V26Event[]): { question: QuestionAnswer; aiSeq: number } {
+function deferredQaQuestions(state: V26PrivateState, events?: readonly V26Event[]): { questions: QuestionAnswer[]; aiSeq: number } {
   const answer = state.pendingQaAnswer;
   const pending = state.aiPublic.pending;
-  if (!answer || !exact(answer, ['aiSeq', 'questionId']) || !positive(answer.aiSeq) ||
-      typeof answer.questionId !== 'string' || !pending || pending.aiSeq !== answer.aiSeq ||
+  if (!object(answer) || !positive(answer.aiSeq) || !pending || pending.aiSeq !== answer.aiSeq ||
       !['ready', 'partial', 'empty'].includes(pending.status) || Object.hasOwn(state, 'deferredAiExtraction')) return invalid();
-  const question = state.memory.qa.find(pair => pair.id === answer.questionId);
-  if (!question || question.askedBy !== 'human' || question.status !== 'open' || question.questionTurn >= answer.aiSeq ||
-      question.answer && question.answer.turn >= answer.aiSeq) return invalid();
+  let ids: readonly string[];
+  if ('questionId' in answer && exact(answer, ['aiSeq', 'questionId'])) ids = [answer.questionId];
+  else if (state.schemaVersion === V26_ROLE_HISTORY_STATE_VERSION && 'questionIds' in answer &&
+      exact(answer, ['aiSeq', 'questionIds']) && Array.isArray(answer.questionIds) && answer.questionIds.length > 1) {
+    ids = [...answer.questionIds];
+  } else return invalid();
+  if (new Set(ids).size !== ids.length) return invalid();
+  const questions = ids.map(id => {
+    const question = state.memory.qa.find(pair => pair.id === id);
+    if (!question || question.askedBy !== 'human' || question.status !== 'open' || question.questionTurn >= answer.aiSeq ||
+        question.answer && question.answer.turn >= answer.aiSeq) return invalid();
+    return question;
+  });
   if (events) {
-    const source = events[question.questionTurn - 1], publication = events[answer.aiSeq - 1];
-    if (source?.speaker !== 'human' || !source.text.includes(question.questionQuote) || publication?.speaker !== 'ai' ||
-        publication.nonReferential || extractionDigest(publication.text) !== pending.textSha256) return invalid();
+    const publication = events[answer.aiSeq - 1];
+    if (publication?.speaker !== 'ai' || publication.nonReferential || extractionDigest(publication.text) !== pending.textSha256 ||
+        questions.some(question => {
+          const source = events[question.questionTurn - 1];
+          return source?.speaker !== 'human' || !source.text.includes(question.questionQuote);
+        })) return invalid();
   }
-  return { question, aiSeq: answer.aiSeq };
+  return { questions, aiSeq: answer.aiSeq };
 }
 
 export function consumeV26DeferredQaAnswer(state: V26PrivateState, inputEvents: readonly unknown[]): V26PrivateState {
   if (!Object.hasOwn(state, 'pendingQaAnswer')) return state;
   const events = v26Events(inputEvents);
-  const { question, aiSeq } = deferredQaQuestion(state, events);
+  const { questions, aiSeq } = deferredQaQuestions(state, events);
   const latest = events.at(-1);
   if (latest?.speaker !== 'human' || latest.seq <= aiSeq) return state;
   const { pendingQaAnswer: _, ...next } = state;
   const { seq: turn, text: quote } = events[aiSeq - 1];
-  const answered: QuestionAnswer = { ...question, status: 'answered', answer: { turn, quote, polarity: 'content' } };
-  return { ...next, memory: applyQuestionAnswers(state.memory, [answered]) };
+  const answered: QuestionAnswer[] = questions.map(question => ({ ...question, status: 'answered', answer: { turn, quote, polarity: 'content' } }));
+  return { ...next, memory: applyQuestionAnswers(state.memory, answered) };
 }
 
 export function validateV26PrivateState(value: unknown, binding: StateBinding, eventsInput?: readonly unknown[]): V26PrivateState {
@@ -211,7 +223,7 @@ export function validateV26PrivateState(value: unknown, binding: StateBinding, e
           job.memoSha256 !== extractionDigest(JSON.stringify(state.observationMemo)) ||
           events && job.publicTurnsSha256 !== extractionDigest(JSON.stringify(v26DeferredPublicTurns(events, latest.turnIndex)))) invalid();
     }
-    if (Object.hasOwn(state, 'pendingQaAnswer')) deferredQaQuestion(state, events);
+    if (Object.hasOwn(state, 'pendingQaAnswer')) deferredQaQuestions(state, events);
     return structuredClone(state);
   } catch {
     return invalid();

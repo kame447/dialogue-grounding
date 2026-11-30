@@ -26,7 +26,8 @@ import { isDeferredAiExtractionGeneration } from "./deferred-ai-extraction.ts";
 import { CLAIM_PRUNE_V3, isClaimPruneVersion } from "../memory/reference-graph.mjs";
 import { agreedNamesFromLedger, memoryCapacityRejectedClaims, settleJevTurnTraces, settleAiPublicClaims } from "./jev-turn.ts";
 
-import { isV26ParticipantProfile, v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
+import { isV26ParticipantProfile, isV26RoleHistoryRuntime, v26FinalInstructions, v26RecordOptions } from "../v26/profile.ts";
+import { v26FailedDeferredExtraction } from "../v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
 
@@ -205,6 +206,8 @@ export async function createNamingTaskV2({
   const usage = jev?.ledger instanceof ParticipantUsageLedger ? jev.ledger : null;
   const v26Profile = jev?.v26?.participantDialogueProfile;
   const v26 = isV26ParticipantProfile(v26Profile) ? jev.v26 : null;
+  const v26Versions = v26 ? v26RecordOptions(v26Profile) : null;
+  const roleHistory = isV26RoleHistoryRuntime(v26Versions?.runtimeVersion);
   const deferredExtraction = Boolean(v26) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
   const deferredTimings = deferredExtraction && Array.isArray(restore?.deferredAiExtractionTimings)
     ? clone(restore.deferredAiExtractionTimings) : [];
@@ -255,7 +258,7 @@ export async function createNamingTaskV2({
     own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
       ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })),
       ...(model.parts ? { ownParts: model.parts } : {}) },
-    strategy, strategyPolicy: v26RecordOptions(v26Profile).strategyPolicy,
+    strategy, strategyPolicy: v26Versions.strategyPolicy, runtimeVersion: v26Versions.runtimeVersion,
     profileSha256: jev.v26ProfileSha256, client: trackingClient, observer: jev.observer,
     classifier: jev.localGrounding.classifier, planTransport: v26.planTransport, aiPublicTransport: jev.localGrounding.aiPublicTransport,
     timeouts: jev.profile.timeouts, ...(jev.localGrounding.researchLimits === undefined ? {} : { researchLimits: jev.localGrounding.researchLimits }),
@@ -304,7 +307,8 @@ export async function createNamingTaskV2({
     turnTimings.push(timing);
     if (deferredExtraction) {
       const source = input.events.filter(event => event.speaker === "ai").at(-1);
-      const previous = deferredTimings.findLast(entry => entry.eventId === source?.id && entry.status === "complete");
+      const previous = deferredTimings.findLast(entry => entry.eventId === source?.id &&
+        (entry.status === "complete" || roleHistory && entry.durableAtMs !== null));
       if (previous && previous.nextHumanProcessingAtMs === null) {
         previous.nextHumanAcceptedAtMs = Date.parse(input.pendingHumanEvents[0].at);
         previous.nextHumanProcessingAtMs = timing.startedAtMs;
@@ -407,40 +411,46 @@ export async function createNamingTaskV2({
     const privateState = state.privateState;
     const job = privateState.deferredAiExtraction;
     if (!job) return true;
-    if (job.state === "failed" && !retry || usage?.halted) return false;
+    if ((!roleHistory && job.state === "failed" && !retry) || usage?.halted) return false;
     const traceIndex = traceIndexForExtraction(job, privateState);
     const trace = jevTraces[traceIndex];
     if (!trace?.aiPublic || !dialogue.completeDeferredAiExtraction) return false;
-    job.state = "running"; job.error = null;
-    const timing = { eventId: job.eventId, requestSeq: job.requestSeq, publishedAtMs: publicationAtMs,
+    const priorFailure = roleHistory && job.state === "failed" ? job.error : null;
+    const recordedTiming = priorFailure && deferredTimings.findLast(entry => entry.eventId === job.eventId && entry.status === priorFailure);
+    const timing = recordedTiming || { eventId: job.eventId, requestSeq: job.requestSeq, publishedAtMs: publicationAtMs,
       startedAtMs: now(), finishedAtMs: null, durableAtMs: null, status: "running",
       nextHumanAcceptedAtMs: null, nextHumanProcessingAtMs: null };
-    deferredTimings.push(timing);
-    if (!replacePrivateState(privateState) || !await saveDeferredState() || signal.aborted) return false;
+    if (!recordedTiming) deferredTimings.push(timing);
     let pending;
     const research = clone(trace.aiPublic);
-    try {
-      currentRequestSeq = job.requestSeq;
-      const work = () => dialogue.completeDeferredAiExtraction(privateState, state.events, research, signal);
-      pending = await (usage ? usage.runTurn(job.humanEventId, signal, work) : work());
-    } catch {
-      pending = null;
-    } finally {
-      if (currentRequestSeq === job.requestSeq) currentRequestSeq = null;
+    if (!priorFailure) {
+      job.state = "running"; job.error = null;
+      if (!replacePrivateState(privateState) || !await saveDeferredState() || signal.aborted) return false;
+      try {
+        currentRequestSeq = job.requestSeq;
+        const work = () => dialogue.completeDeferredAiExtraction(privateState, state.events, research, signal);
+        pending = await (usage ? usage.runTurn(job.humanEventId, signal, work) : work());
+      } catch {
+        pending = null;
+      } finally {
+        if (currentRequestSeq === job.requestSeq) currentRequestSeq = null;
+      }
     }
     if (signal.aborted || administrativelyInterrupted) return false;
-    timing.finishedAtMs = now();
-    const failed = usage?.halted || !pending || pending.status === "failed";
+    timing.finishedAtMs ??= now();
+    const failed = usage?.halted || (!roleHistory && (!pending || pending.status === "failed"));
     if (failed) {
       job.state = "failed"; job.error = usage?.halted ? "model_mismatch" :
         job.schemaVersion === "deferred_ai_classification_v1" ? "classification_failed" : "extraction_failed";
       timing.status = job.error;
     } else {
+      // Store the gap against the original publication before processing another turn.
+      pending ??= v26FailedDeferredExtraction(job, research);
       privateState.aiPublic.pending = pending;
       // Persist the v26-only Q decision with the completed job without changing the legacy pending payload.
       if (v26 && research.qaAnswer) privateState.pendingQaAnswer = research.qaAnswer;
       delete privateState.deferredAiExtraction;
-      timing.status = "complete";
+      timing.status = pending.status === "failed" ? priorFailure ?? "extraction_failed" : "complete";
     }
     deferredCompletion = { privateState, traceIndex, trace: { ...trace, aiPublic: research }, timing, failed };
     return finalizeDeferredExtraction(replacePrivateState);
@@ -774,7 +784,8 @@ export async function createNamingTaskV2({
   await persist();
   recoveryReady = true;
   if (recoveryAllowed() && !closed && !usage?.halted && !legacyMeter?.halted && initialQueue && !initialQueue.errorCode &&
-      (queue.getSnapshot().status === "pending" || initialQueue.privateState.deferredAiExtraction?.state === "queued")) {
+      (queue.getSnapshot().status === "pending" || initialQueue.privateState.deferredAiExtraction?.state === "queued" ||
+        roleHistory && initialQueue.privateState.deferredAiExtraction)) {
     queue.startPublishedWork();
     followQueue();
   } else scheduleRecovery();

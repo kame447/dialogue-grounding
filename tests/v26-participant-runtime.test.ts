@@ -10,7 +10,10 @@ import { approveReception, canonicalReceptionProtocolV2, createReception, PILOT0
   receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
 import { SCRIPTED_OPENING_MODE } from '../dialogue-model/runtime/v2/opening-mode.ts';
-import { V26_PARTICIPANT_PROFILE, V26_STATE_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
+import { researchTrialProfileV3 } from '../dialogue-model/runtime/v2/research-profile.ts';
+import { V26_PARTICIPANT_PROFILE, V26_ROLE_HISTORY_PARTICIPANT_PROFILE as roleHistoryProfile,
+  V26_STATE_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
+import type { V26ParticipantProfileId } from '../dialogue-model/runtime/v26/contract.ts';
 import { validateV26Record } from '../dialogue-model/runtime/v26/state.ts';
 import { ParticipantUsageLedger } from '../dialogue-model/runtime/web/participant-usage.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../dialogue-model/runtime/web/participant-usage-policy.ts';
@@ -39,7 +42,7 @@ function gate() {
   return { wait, release };
 }
 
-async function setup() {
+async function setup(participantDialogueProfile: V26ParticipantProfileId = V26_PARTICIPANT_PROFILE, localMs?: number) {
   const { plan: approved } = await approveReception(pending, approval);
   if (approved?.schemaVersion !== 'reception_plan_v2') throw new Error('expected a reception_plan_v2');
   const plan = approved;
@@ -51,8 +54,8 @@ async function setup() {
   const agreedName = '曲がり端', proposal = 'この図形は「曲がり端」でどうですか？', speech = 'では、曲がり端にしましょう。';
   const slots: string[] = own.ownAnchors.map(({ id }: { id: string }) => id);
   const calls: string[] = [];
-  const firstDeferred = gate(), block = gate();
-  const control = { block: false, rejectPlan: false };
+  const firstDeferred = gate(), block = gate(), releasedDeferred = gate();
+  const control = { block: false, rejectDeferred: false, rejectPlan: false };
   let saved: any, ledger: unknown;
   const usageStore: Parameters<typeof ParticipantUsageLedger.open>[0] = {
     async read() { return structuredClone(ledger); },
@@ -63,7 +66,7 @@ async function setup() {
     async participantPolicy() { return pin; },
     participantChat: unexpected, participantChoices: unexpected, participantUsageChat: unexpected,
     async participantUsageGeneration(payload: unknown, model: string) {
-      const { messages } = payload as { messages: Array<{ content: string }> };
+      const { messages } = payload as { messages: Array<{ role: string; content: string }> };
       const instructions = messages[0].content;
       let output: unknown;
       if (instructions.includes('latestHuman')) {
@@ -71,8 +74,15 @@ async function setup() {
         output = { status: 'no_update' };
       } else if (instructions.includes('candidateText')) {
         calls.push('deferred');
-        if (control.block) { firstDeferred.release(); await block.wait; }
+        if (control.rejectDeferred) {
+          control.rejectDeferred = false;
+          return { status: 502, data: { error: 'upstream_error' } };
+        }
+        if (control.block) { firstDeferred.release(); await block.wait; releasedDeferred.release(); }
         output = [];
+      } else if (participantDialogueProfile === roleHistoryProfile && messages.some(message => message.role === 'assistant')) {
+        calls.push('generation');
+        output = speech + '\n##提案 なし';
       } else if (instructions.startsWith('【立場】')) {
         calls.push('generation');
         output = { text: speech, proposedName: null };
@@ -85,7 +95,7 @@ async function setup() {
         output = [{ segmentId: 's1', quote: proposal, targets: [slots[0]], aspect: 'name', proposition: agreedName,
           name: agreedName, linkedIssueId: null, respondsToTurn: null }];
       }
-      return { status: 200, data: { model, choices: [{ message: { content: JSON.stringify(output) }, finish_reason: 'stop' }],
+      return { status: 200, data: { model, choices: [{ message: { content: typeof output === 'string' ? output : JSON.stringify(output) }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 5, completion_tokens: 3 } } };
     },
     async participantUsageChoices(payload: unknown, model: string) {
@@ -110,21 +120,28 @@ async function setup() {
     const usage = await ParticipantUsageLedger.open(usageStore, assignmentId, pin, restore?.jevLedger);
     const runtime = createWorkerParticipantRuntime({ pin, own, proxy, usage, ...profileOptions,
       cache: { read: unexpected, putIfAbsent: unexpected } });
+    const { profile, localGrounding, v26 } = runtime.jevResearch;
+    const runtimeConfig = localMs === undefined ? {} : {
+      profile: researchTrialProfileV3(profile.lunaRequest, { ...profile.timeouts, localMs }, profile.questionLayout,
+        profile.dialoguePolicy ?? null, profile.interventionPolicy.version, profile.judgmentMaterialVersion),
+      localGrounding: { ...localGrounding, timeoutMs: localMs },
+    };
     const observer = createRotationMemoryObserver({ base: runtime.jevResearch.observer, own,
       project: () => projectOwnFigures(trial, own.ownAnchors, rotationMemorySource()!) });
     const task = await createNamingTaskV2({ client: runtime.client, seed, strategy, openingMode: plan.openingMode,
       referenceMemory: true, memoryPruneVersion: plan.memoryPruneVersion, rotationMode: protocol.rotationMode, runDir: null,
-      jevResearch: { ...runtime.jevResearch, observer }, restore,
+      jevResearch: { ...runtime.jevResearch, ...runtimeConfig, observer, v26: { ...v26, participantDialogueProfile } }, restore,
       recoveryTimers: { set(callback: () => void) { return setTimeout(callback, 0) as never; }, clear: clearTimeout },
       onPersist(record: any) {
-        saved = structuredClone({ ...record, options: { ...record.options, ...profileOptions,
+        saved = structuredClone({ ...record, options: { ...record.options, ...profileOptions, participantDialogueProfile,
           rotationMemory: { pin: rotationMemoryPin(), used: rotationMemoryPin() } } });
       },
     } as Parameters<typeof createNamingTaskV2>[0]);
     await task.persistNow();
     return task;
   }
-  return { plan, slots, proposal, speech, agreedName, calls, control, firstDeferred, block, create, read: () => structuredClone(saved) };
+  return { plan, slots, proposal, speech, agreedName, calls, control, firstDeferred, block, releasedDeferred, create,
+    read: () => structuredClone(saved) };
 }
 
 test('v26 approval, zero start RPC, committed reply, deferred restore and final submission', { timeout: 90_000 }, async t => {
@@ -203,6 +220,103 @@ test('v26 planning failure recovers without publishing a draft', async t => {
   assert.equal(record.jevTraces[0].errorCode, 'decision_failed');
   assert.equal(record.jevTraces[0].publicSpeech, null);
   assert.equal(fixture.calls.filter(call => call === 'generation').length, 1);
+});
+
+test('v26.3 waits for post-publication evidence up to its deadline, then processes accepted input', { timeout: 10000 }, async t => {
+  const fixture = await setup(roleHistoryProfile, 1000), task = await fixture.create();
+  const watchdog = setTimeout(fixture.block.release, 6000);
+  t.after(() => { clearTimeout(watchdog); task.stopForAdmin(); fixture.block.release(); });
+  fixture.control.block = true;
+  task.message(fixture.proposal);
+  await fixture.firstDeferred.wait;
+  const running = fixture.read();
+  const previous = running.events.at(-1);
+  assert.equal(running.queueState.privateState.deferredAiExtraction.state, 'running');
+  fixture.control.block = false;
+  task.message('はい。');
+  await task.persistNow();
+  assert.deepEqual(fixture.read().queueState.pendingHumanEventIds, [`event-${previous.seq + 1}`]);
+  assert.equal(fixture.read().queueState.privateState.deferredAiExtraction.state, 'running');
+  await task.whenIdle({ signal: AbortSignal.timeout(5000) });
+  const advanced = fixture.read();
+  assert.equal(advanced.events.length, previous.seq + 2);
+  assert.equal(fixture.calls.filter(call => call === 'generation').length, 2);
+  assert.equal(fixture.calls.filter(call => call === 'deferred').length, 2);
+  assert.deepEqual(advanced.queueState.privateState.aiPublic.log.find((log: { aiSeq: number }) => log.aiSeq === previous.seq),
+    { aiSeq: previous.seq, status: 'failed', reasons: ['ai_extraction_timeout'], appliedAtTurn: previous.seq + 1, ids: [] });
+  assert.equal(advanced.queueState.privateState.aiPublic.pending.aiSeq, previous.seq + 2);
+  assert.equal(advanced.jevTraces.find((trace: { aiTurn: number }) => trace.aiTurn === previous.seq).aiPublic.pending.status, 'failed');
+  validateV26Record(advanced, 'repair-first', advanced.options.profileSha256, roleHistoryProfile);
+
+  fixture.block.release();
+  await fixture.releasedDeferred.wait;
+  await task.persistNow();
+  const afterRelease = fixture.read();
+  assert.deepEqual(afterRelease.queueState.privateState, advanced.queueState.privateState);
+  assert.deepEqual(afterRelease.jevTraces, advanced.jevTraces);
+});
+
+test('v26.3 restores a failed extraction, continues in order, and accepts final submission after a failure', { timeout: 10000 }, async t => {
+  const fixture = await setup(roleHistoryProfile), task = await fixture.create();
+  t.after(() => task.stopForAdmin());
+  fixture.control.rejectDeferred = true;
+  task.message(fixture.proposal);
+  await task.whenIdle({ signal: AbortSignal.timeout(5000) });
+  const failed = fixture.read();
+  const previous = failed.events.at(-1);
+  assert.deepEqual(failed.queueState.privateState.aiPublic.pending, {
+    aiSeq: previous.seq, textSha256: failed.jevTraces.at(-1).aiPublic.pending.textSha256,
+    candidates: [], status: 'failed', reasons: ['ai_extraction_unavailable'],
+  });
+  assert.equal(failed.queueState.privateState.deferredAiExtraction, undefined);
+  assert.equal(fixture.calls.filter(call => call === 'deferred').length, 1);
+  task.stopForAdmin();
+  const restored = await fixture.create(failed);
+  t.after(() => restored.stopForAdmin());
+  restored.message('話を続けます。');
+  await restored.whenIdle({ signal: AbortSignal.timeout(5000) });
+  const continued = fixture.read();
+  assert.equal(continued.events.length, previous.seq + 2);
+  assert.equal(fixture.calls.filter(call => call === 'deferred').length, 2);
+  assert.equal(continued.queueState.privateState.aiPublic.log.at(-1).status, 'failed');
+  assert.equal(continued.queueState.privateState.aiPublic.pending.status, 'empty');
+  assert.deepEqual(continued.queueState.privateState.memory.qa, failed.queueState.privateState.memory.qa);
+  validateV26Record(continued, 'repair-first', continued.options.profileSha256, roleHistoryProfile);
+
+  fixture.control.rejectDeferred = true;
+  restored.message('次の確認です。');
+  await restored.whenIdle({ signal: AbortSignal.timeout(5000) });
+  const terminal = fixture.read();
+  assert.equal(terminal.events.length, previous.seq + 4);
+  assert.equal(terminal.queueState.privateState.aiPublic.pending.status, 'failed');
+  assert.equal(fixture.calls.filter(call => call === 'deferred').length, 3);
+
+  const names = Object.fromEntries(restored.getState().scene.shapes.map(({ id }: { id: string }) => [id, '試験名']));
+  await restored.submitHuman({ names });
+  assert.equal(fixture.read().status, 'completed');
+  assert.equal(fixture.read().aiPublicSettlement.records.at(-1).status, 'published_failed');
+});
+
+test('v26.3 restores a dispatched extraction with unknown delivery without sending it again', { timeout: 10000 }, async t => {
+  const fixture = await setup(roleHistoryProfile), task = await fixture.create();
+  t.after(() => { task.stopForAdmin(); fixture.block.release(); });
+  fixture.control.block = true;
+  task.message(fixture.proposal);
+  await fixture.firstDeferred.wait;
+  const running = fixture.read();
+  task.stopForAdmin();
+
+  fixture.control.block = false;
+  const restored = await fixture.create(running);
+  t.after(() => restored.stopForAdmin());
+  await restored.whenIdle({ signal: AbortSignal.timeout(5000) });
+  const failed = fixture.read();
+  assert.deepEqual(failed.events, running.events);
+  assert.equal(fixture.calls.filter(call => call === 'deferred').length, 1);
+  assert.equal(failed.queueState.privateState.deferredAiExtraction, undefined);
+  assert.equal(failed.queueState.privateState.aiPublic.pending.status, 'failed');
+  assert.equal(failed.deferredAiExtractionTimings.at(-1).status, 'delivery_unknown');
+  validateV26Record(failed, 'repair-first', failed.options.profileSha256, roleHistoryProfile);
 });
 
 test('the reception module and the v26 contract name the same profile', () => {
