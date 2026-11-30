@@ -31,13 +31,27 @@ export const V27_PARTICIPANT_PROFILE = "participant_dialogue_v27_role_history";
 export const V27_RUNTIME_VERSION = "dialogue_v27_role_history_v1";
 export const V27_GENERATION_VERSION = "terra_generation_v27_role_history_v1";
 export const V27_STATE_VERSION = "dialogue_v27_state_v1";
+/** v28 (2026-12-01, unified judgment, decision 0008): semantic judgments stay with Jev; the program keeps only formal, safety and
+ * information-boundary checks and the condition's explicit intervention. On top of v27 (the same Terra request, 2.0's Jev questions plus
+ * one parent-coverage question, the same strategy policy): the AI's recorded name proposal becomes an AI claim on the reference graph;
+ * Jev's naming moves pass on formal public evidence only (no classifier label such as answersChecked); restating the partner's
+ * proposal does not make the AI its proposer; a classification the local verification cannot make consistent is kept as unresolved
+ * evidence for Jev instead of being dropped; an earlier issue is offered for a return only after the dialogue actually left it; and Jev
+ * may judge that a sub-issue needs no pursuit because its parent task (the joint names of its figures) is settled (ParentCoverage,
+ * independent of the issue state). Separate profile, runtime, state and memory versions, so v26 1.x / 2.0 and v27 receptions, requests
+ * and records keep their bytes. The generation version and the strategy policy are v27's (their meaning does not change). */
+export const V28_PARTICIPANT_PROFILE = "participant_dialogue_v28_unified_judgment";
+export const V28_RUNTIME_VERSION = "dialogue_v28_unified_judgment_v1";
+export const V28_STATE_VERSION = "dialogue_v28_state_v1";
+export const V28_MEMORY_VERSION = "v28_memory_v1";
 export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE |
-  typeof V27_PARTICIPANT_PROFILE;
+  typeof V27_PARTICIPANT_PROFILE | typeof V28_PARTICIPANT_PROFILE;
 export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION |
-  typeof V27_RUNTIME_VERSION;
+  typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION;
 export type V26StrategyPolicy = typeof V26_STRATEGY_POLICY | typeof V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
 export type V26GenerationVersion = typeof V26_GENERATION_VERSION | typeof V27_GENERATION_VERSION;
-export type V26StateVersion = typeof V26_STATE_VERSION | typeof V27_STATE_VERSION;
+export type V26StateVersion = typeof V26_STATE_VERSION | typeof V27_STATE_VERSION | typeof V28_STATE_VERSION;
+export type V26MemoryVersion = typeof V26_MEMORY_VERSION | typeof V28_MEMORY_VERSION;
 
 /** Opaque own-figure id (the existing slot id). Never shown to the partner. */
 export type FigureId = string;
@@ -109,6 +123,18 @@ export type LocalIssue = Readonly<{
   evidence: readonly Quote[];
   state: IssueState;
   tried: readonly Readonly<{ turn: Turn; what: string; answered: boolean }>[];
+  /** v28 only (the key is ABSENT in v26_memory_v1): see ParentCoverage. null = not judged for the current parent agreements. */
+  parentCoverage?: ParentCoverage | null;
+}>;
+/** v28: Jev's closed-set judgment, for one unresolved issue, that it needs no further pursuit (covered) or still does (keep) now that
+ * its parent task is settled: every figure in its scope (its figures, or all own figures when it names none) has an agreed name. It never
+ * changes IssueState (an agreement does not resolve a sub-issue), it is void as soon as one of the recorded parent agreements changes
+ * (a retraction or another name), and a new handling of the issue (it became important again) clears it. */
+export type ParentCoverage = Readonly<{
+  decision: "covered" | "keep";
+  /** The AI turn whose plan made the judgment. */
+  turn: Turn;
+  parents: readonly Readonly<{ figureId: FigureId; name: string; agreementTurn: Turn }>[];
 }>;
 export type AgreementMode = "full" | "practical" | "elimination";
 export type NameEntry = Readonly<{
@@ -127,11 +153,31 @@ export type CommonGround = Readonly<{
 }>;
 
 export type V26Memory = Readonly<{
-  version: "v26_memory_v1";
+  version: V26MemoryVersion;
   own: readonly OwnConstrual[];
   partner: readonly PartnerClaim[];
   qa: readonly QuestionAnswer[];
   common: CommonGround;
+  /** v28 only (the key is ABSENT in v26_memory_v1): the latest unresolved partner classifications (see UnresolvedClaim). */
+  unresolvedClaims?: readonly UnresolvedClaim[];
+}>;
+/** v28: one part of a partner utterance whose classification the existing local verification rejected as inconsistent (or rewrote to a
+ * bare acknowledgment). Kept with both readings (the classifier's antecedent turn and the extraction's turn) as evidence for Jev; it is
+ * never a verified claim (P, the reference graph) and the program draws no semantic conclusion from it. */
+export type UnresolvedClaim = Readonly<{
+  turn: Turn;
+  quote: string;
+  act: string;
+  aspect: string;
+  targets: readonly FigureId[];
+  name: string | null;
+  /** The source turn of the antecedent the classifier chose (null when none or unusable). */
+  classifierRespondsToTurn: Turn | null;
+  /** The extraction's respondsToTurn (null when none). */
+  extractedRespondsToTurn: Turn | null;
+  answersChecked: "yes" | "no" | "unknown" | null;
+  /** The verification's reason code (e.g. inconsistent_claim_response, act_aspect_mismatch) or acknowledged_by_verification. */
+  reason: string;
 }>;
 
 // ---------------------------------------------------------------- stage 1 (recognition update)
@@ -195,7 +241,17 @@ export type NamingMove = Readonly<{
   evidenceTurn: Turn | null;
   mode: AgreementMode | null;
 }>;
-export type OpenIssueRef = Readonly<Pick<LocalIssue, "id" | "kind" | "point" | "figures" | "state">>;
+/** v28 adds `tried` (the issue's handling history) for Jev; absent before v28. */
+export type OpenIssueRef = Readonly<Pick<LocalIssue, "id" | "kind" | "point" | "figures" | "state"> & { tried?: LocalIssue["tried"] }>;
+/** v28: an unresolved earlier issue whose parent task is settled and not yet judged (RequestPlan namedIssues); parents are the agreed
+ * names of the figures in its scope. */
+export type NamedIssueRef = Readonly<OpenIssueRef & { tried: LocalIssue["tried"];
+  parents: readonly Readonly<{ figureId: FigureId; name: string }>[] }>;
+/** v28 (record only): the formal check of one naming move of the plan; reason is a short code when dropped, else null. */
+export type NamingGateDecision = Readonly<{
+  figureId: FigureId; move: NamingMove["move"]; name: string | null; evidenceTurn: Turn | null; mode: AgreementMode | null;
+  result: "confirmed" | "dropped"; reason: string | null;
+}>;
 export type V26Plan = Readonly<{
   troubles: readonly PlanTrouble[];
   destination: Destination | null;
@@ -212,6 +268,8 @@ export type V26Plan = Readonly<{
    * v2.0 move_on / hold: recorded only; the exemption comes from PlanTrouble.humanRequest of each trouble.
    * close (v1 and v2): GenerationInput.close with initiator "human". */
   humanLead: "none" | "move_on" | "hold" | "close";
+  /** v28 only (the key is ABSENT before v28): Jev's ParentCoverage decision for each issue offered in RequestPlan namedIssues. */
+  parentCoverage?: readonly Readonly<{ issueId: string; decision: ParentCoverage["decision"] }>[];
 }>;
 export type PlanEvidence = Readonly<{
   status: "ok" | "failed";
@@ -336,6 +394,10 @@ export type V26TurnRecord = Readonly<{
     foldedTurns?: number }>;
   timings: Readonly<Record<string, number>>;
   requestCounts: Readonly<{ terra: number; jev: number }>;
+  /** v28 only (diagnostics, never read back): the formal check of each naming move (a dropped move keeps its reason). */
+  namingGate?: readonly NamingGateDecision[];
+  /** v28 only (diagnostics): the unresolved partner classifications of this turn (also kept in V26Memory.unresolvedClaims). */
+  unresolvedClaims?: readonly UnresolvedClaim[];
 }>;
 
 // ---------------------------------------------------------------- module APIs (contract v1, 2026-11-29 08:2x)
@@ -360,10 +422,16 @@ export type PartnerClaimInput = Readonly<{
   answersChecked?: "yes" | "no" | "unknown" | null;
   /** v1.3: the local issue the classifier linked the claim to, when it has one (may be dropped by the old verification). */
   issueId?: string | null;
+  /** v28 only, on a verified: false row: the verification's reason code (UnresolvedClaim.reason). */
+  unresolvedReason?: string;
+  /** v28 only, on a verified: false row: the extraction's respondsToTurn (answersTurn keeps the 1.3 classifier-first reading). */
+  extractedRespondsToTurn?: Turn | null;
 }>;
 
 // memory.ts (S2)
-export type CreateV26Memory = (input: Readonly<{ slots: readonly FigureId[]; observationMemo: unknown }>) => V26Memory;
+export type CreateV26Memory = (input: Readonly<{ slots: readonly FigureId[]; observationMemo: unknown;
+  /** v28: V28_MEMORY_VERSION adds unresolvedClaims and Issue.parentCoverage. Absent = V26_MEMORY_VERSION. */
+  version?: V26MemoryVersion }>) => V26Memory;
 export type ApplyPartnerClaims = (memory: V26Memory, claims: readonly PartnerClaimInput[]) => V26Memory;
 export type ApplyUptake = (memory: V26Memory, uptake: UptakeResult, aiTurn: Turn) => V26Memory;
 export type ApplyReobservation = (memory: V26Memory, result: unknown, figureId: FigureId, aiTurn: Turn) => V26Memory;
@@ -380,7 +448,7 @@ export type ApplyTurnOutcome = (memory: V26Memory, outcome: Readonly<{
   publishedText: string; proposal: GenerationOutput["proposedName"]; proposalRecorded: boolean;
   statedConstrualIds: readonly string[]; currentFigure: FigureId | null;
 }>) => V26Memory;
-export type ValidateV26Memory = (value: unknown, slots: readonly FigureId[]) => V26Memory;
+export type ValidateV26Memory = (value: unknown, slots: readonly FigureId[], version?: V26MemoryVersion) => V26Memory;
 
 // memo-view.ts (S2)
 export type BuildGenerationContext = (input: Readonly<{
@@ -469,6 +537,10 @@ export type RequestPlan = (transport: PlanTransport, input: Readonly<{
   /** v2.0: absent or V26_STRATEGY_POLICY gives the v1 question set and plan shape unchanged; V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY adds the
    * per-trouble human_request_<i> question and PlanTrouble.humanRequest. The same in both conditions; never sent to Jev. */
   strategyPolicy?: V26StrategyPolicy;
+  /** v28 only: earlier unresolved issues whose parent task is settled and not yet judged; one parent_coverage_<i> question each. */
+  namedIssues?: readonly NamedIssueRef[];
+  /** v28 only: the v28 plan material (openIssues with tried, namedIssues, the unresolved-evidence note). Absent = the v27 request. */
+  unifiedJudgment?: boolean;
 }>, options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>) => Promise<Readonly<{ plan: V26Plan | null; evidence: PlanEvidence }>>;
 /** v2.0: policy absent or V26_STRATEGY_POLICY = v1 (turn-wide plan.humanLead); V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY = per-trouble humanRequest. */
 export type ApplyStrategy = (plan: V26Plan, troubles: readonly TroubleCandidate[], strategy: Strategy, policy?: V26StrategyPolicy) =>

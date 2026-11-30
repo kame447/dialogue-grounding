@@ -1,6 +1,6 @@
 import { figureRotation } from "../decision/rotation-memory-guidance.ts";
 import type { ObservationMemo } from "../observation/contract.ts";
-import { V26_MEMORY_VERSION } from "./contract.ts";
+import { V26_MEMORY_VERSION, V28_MEMORY_VERSION } from "./contract.ts";
 import type {
   ApplyPartnerClaims, ApplyQuestionAnswers, ApplyReobservation, ApplyTurnOutcome, ApplyUptake, CreateV26Memory,
   LocalIssue, OwnConstrual, PartnerClaimKind, PartnerClaimInput, Quote, ValidateV26Memory,
@@ -16,7 +16,7 @@ const listOf = <T>(value: unknown, valid: (item: unknown) => item is T): value i
   Array.isArray(value) && [...value].every(valid);
 const strings = (value: unknown): value is readonly string[] => listOf(value, nonempty);
 
-export const createV26Memory: CreateV26Memory = ({ slots, observationMemo }) => {
+export const createV26Memory: CreateV26Memory = ({ slots, observationMemo, version = V26_MEMORY_VERSION }) => {
   // The runtime owns validation of the observation memo and its reception pin.
   const figures = (observationMemo as ObservationMemo | null | undefined)?.figures ?? [];
   const own = slots.flatMap((figureId): OwnConstrual[] => {
@@ -35,7 +35,10 @@ export const createV26Memory: CreateV26Memory = ({ slots, observationMemo }) => 
       status: "current", source: "initial_memo", triggerTurn: null, publiclyStated: null, updatedTurn: 0,
     }];
   });
-  return { version: V26_MEMORY_VERSION, own, partner: [], qa: [], common: { issues: [], names: [], currentFigure: null } };
+  const common = { issues: [], names: [], currentFigure: null };
+  // v28 adds the unresolved classifications (and Issue.parentCoverage); v26_memory_v1 keeps its exact shape.
+  return version === V28_MEMORY_VERSION ? { version, own, partner: [], qa: [], common, unresolvedClaims: [] }
+    : { version: V26_MEMORY_VERSION, own, partner: [], qa: [], common };
 };
 
 function claimKind({ act, aspect }: PartnerClaimInput): PartnerClaimKind {
@@ -176,6 +179,7 @@ const stateAfterHandling = {
 
 export const applyTurnOutcome = (memory: Parameters<ApplyTurnOutcome>[0], outcome: TurnOutcome): ReturnType<ApplyTurnOutcome> => {
   const { aiTurn, publicTurns, publishedText, currentFigure } = outcome;
+  const v28 = memory.version === V28_MEMORY_VERSION;
   const sources = new Map(publicTurns.filter(turn => turn.turn <= aiTurn).map(turn => [turn.turn, turn]));
   const publication = sources.get(aiTurn);
   if (publication?.speaker !== "ai" || !nonempty(publishedText) || publication.text !== publishedText) return memory;
@@ -227,7 +231,7 @@ export const applyTurnOutcome = (memory: Parameters<ApplyTurnOutcome>[0], outcom
     issues.set(id, { id, kind: previous?.kind ?? candidate.kind, figures: [...candidate.figures], point: candidate.point,
       sourceTurn: previous?.sourceTurn ?? Math.min(...evidence.map(quote => quote.turn)),
       evidence: withQuotes(previous?.evidence ?? [], [...evidence, ...answers]), state,
-      tried: [...tried, { turn: aiTurn, what, answered: false }] });
+      tried: [...tried, { turn: aiTurn, what, answered: false }], ...(v28 ? { parentCoverage: null } : {}) });
     candidate.figures.forEach(figure => focusEvidence.add(figure));
   }
 
@@ -242,7 +246,8 @@ export const applyTurnOutcome = (memory: Parameters<ApplyTurnOutcome>[0], outcom
     const lastAttempt = issue.tried.at(-1)?.turn ?? issue.sourceTurn;
     if (!evidence.some(quote => quote.turn > lastAttempt)) continue;
     issues.set(id, { ...issue, state: "resolved", evidence: withQuotes(issue.evidence, evidence),
-      tried: issue.tried.map(trial => answeredTrial(id, trial.turn, answers) ? { ...trial, answered: true } : trial) });
+      tried: issue.tried.map(trial => answeredTrial(id, trial.turn, answers) ? { ...trial, answered: true } : trial),
+      ...(v28 ? { parentCoverage: null } : {}) });
     issue.figures.forEach(figure => focusEvidence.add(figure));
   }
 
@@ -277,9 +282,11 @@ const nullableString = (value: unknown): boolean => value === null || nonempty(v
 const agreementMode = (value: unknown): boolean => oneOf(value, "full", "practical", "elimination");
 const unique = <T>(values: readonly T[]): boolean => new Set(values).size === values.length;
 
-export const validateV26Memory: ValidateV26Memory = (value, slots) => {
-  const memory = fields(value, "version", "own", "partner", "qa", "common");
-  requireMemory(memory.version === V26_MEMORY_VERSION);
+export const validateV26Memory: ValidateV26Memory = (value, slots, version = V26_MEMORY_VERSION) => {
+  const v28 = version === V28_MEMORY_VERSION;
+  const memory = v28 ? fields(value, "version", "own", "partner", "qa", "common", "unresolvedClaims")
+    : fields(value, "version", "own", "partner", "qa", "common");
+  requireMemory(memory.version === version);
   const common = fields(memory.common, "issues", "names", "currentFigure");
   const slot = (id: unknown): id is string => typeof id === "string" && slots.includes(id);
   const figures = (ids: unknown): ids is readonly string[] => listOf(ids, slot) && unique(ids);
@@ -330,7 +337,8 @@ export const validateV26Memory: ValidateV26Memory = (value, slots) => {
   requireMemory(unique(questionIds));
 
   const issueIds = [...common.issues].map(value => {
-    const issue = fields(value, "id", "kind", "figures", "point", "sourceTurn", "evidence", "state", "tried");
+    const issue = v28 ? fields(value, "id", "kind", "figures", "point", "sourceTurn", "evidence", "state", "tried", "parentCoverage")
+      : fields(value, "id", "kind", "figures", "point", "sourceTurn", "evidence", "state", "tried");
     requireMemory(nonempty(issue.id) && figures(issue.figures) && nonempty(issue.point) && turnNumber(issue.sourceTurn) &&
       oneOf(issue.kind, "explicit_mismatch", "understanding_difficulty", "unidentified_referent", "denial_or_retraction", "insufficient_answer", "naming_conflict") &&
       oneOf(issue.state, "open", "held", "carried", "resolved", "practically_adopted") &&
@@ -348,6 +356,19 @@ export const validateV26Memory: ValidateV26Memory = (value, slots) => {
       requireMemory(turnNumber(attempt.turn) && attempt.turn > lastTurn && nonempty(attempt.what) && typeof attempt.answered === "boolean");
       lastTurn = attempt.turn;
     }
+    if (v28 && issue.parentCoverage !== null) {
+      const coverage = fields(issue.parentCoverage, "decision", "turn", "parents");
+      requireMemory(oneOf(coverage.decision, "covered", "keep") && turnNumber(coverage.turn) && Array.isArray(coverage.parents) &&
+        coverage.parents.length > 0 && ["open", "held", "carried"].includes(issue.state as string));
+      const scope = (issue.figures as readonly string[]).length ? issue.figures as readonly string[] : slots;
+      const parents = [...coverage.parents].map(parent => {
+        const entry = fields(parent, "figureId", "name", "agreementTurn");
+        requireMemory(slot(entry.figureId) && nonempty(entry.name) && turnNumber(entry.agreementTurn) &&
+          entry.agreementTurn <= (coverage.turn as number));
+        return entry.figureId;
+      });
+      requireMemory(unique(parents) && parents.length === scope.length && scope.every(figure => parents.includes(figure)));
+    }
     return issue.id;
   });
   requireMemory(unique(issueIds));
@@ -364,5 +385,21 @@ export const validateV26Memory: ValidateV26Memory = (value, slots) => {
     return entry.figureId;
   });
   requireMemory(unique(namedFigures));
+  if (v28) {
+    requireMemory(Array.isArray(memory.unresolvedClaims) && memory.unresolvedClaims.length <= V28_UNRESOLVED_CLAIM_LIMIT);
+    for (const value of memory.unresolvedClaims as unknown[]) {
+      const claim = fields(value, "turn", "quote", "act", "aspect", "targets", "name", "classifierRespondsToTurn",
+        "extractedRespondsToTurn", "answersChecked", "reason");
+      requireMemory(turnNumber(claim.turn) && nonempty(claim.quote) && nonempty(claim.act) && nonempty(claim.aspect) &&
+        figures(claim.targets) && nullableString(claim.name) && nullableTurn(claim.classifierRespondsToTurn) &&
+        nullableTurn(claim.extractedRespondsToTurn) &&
+        (claim.answersChecked === null || oneOf(claim.answersChecked, "yes", "no", "unknown")) && nonempty(claim.reason) &&
+        (claim.classifierRespondsToTurn === null || claim.classifierRespondsToTurn < claim.turn) &&
+        (claim.extractedRespondsToTurn === null || claim.extractedRespondsToTurn < claim.turn));
+    }
+  }
   return structuredClone(value) as ReturnType<ValidateV26Memory>;
 };
+
+/** v28: how many unresolved partner classifications the memory keeps (the latest ones). */
+export const V28_UNRESOLVED_CLAIM_LIMIT = 16;
