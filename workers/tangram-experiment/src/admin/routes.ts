@@ -253,9 +253,9 @@ const ORDER_TOKENS: Readonly<Record<string, ProtocolFields['allowedOrders'][numb
   'rf-be': ['repair-first', 'bypass-enabled'], 'be-rf': ['bypass-enabled', 'repair-first'], rf: ['repair-first'], be: ['bypass-enabled'] });
 const SINGLE: Readonly<Record<string, readonly string[]>> = Object.freeze({ seedPolicy: ['shared', 'per_trial'], referenceMemory: ['on', 'off'],
   betweenTrials: ['none', 'questionnaire_required'], rotationMode: ROTATION_CHOICES.map(choice => choice.value), receptionNumberFormat: ['daily_seq3'] });
-const FIGURE_KEYS = ['figureMode', 'figureSetPolicy', 'figureSetId', 'selectionSeed', 'figureIds', 'figureCount'];
+const FIGURE_KEYS = ['figureMode', 'figureSetPolicy', 'figureSetId', 'selectionSeed', 'figureIds', 'secondFigureIds', 'figureCount'];
 const BANK_IDS = new Set(FIGURE_BANK.map(f => f.id));
-/** The figure source and its allocation, both explicit. Inputs that belong to another mode are ignored; per_trial needs the seeded mode. */
+/** The figure source and its allocation are explicit. Inputs for another mode are ignored. */
 function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSelection' | 'figureSetPolicy'> | null {
   const mode = form.getAll('figureMode'), policy = form.getAll('figureSetPolicy');
   if (mode.length !== 1 || policy.length !== 1 || (policy[0] !== 'shared' && policy[0] !== 'per_trial')) return null;
@@ -285,9 +285,17 @@ function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSe
   } else if (mode[0] === 'custom') {
     const ids = form.getAll('figureIds');
     if (!isSupportedFigureCount(ids.length) || new Set(ids).size !== ids.length || ids.some(id => !BANK_IDS.has(id))) return null;
-    figureSelection = { mode: 'custom', figureIds: FIGURE_BANK.map(f => f.id).filter(id => ids.includes(id)) };
+    const first = FIGURE_BANK.map(f => f.id).filter(id => ids.includes(id));
+    if (policy[0] === 'per_trial') {
+      const second = form.getAll('secondFigureIds');
+      if (first.length !== 3 || second.length !== 3 || new Set(second).size !== 3 ||
+          second.some(id => !BANK_IDS.has(id) || first.includes(id))) return null;
+      figureSelection = { mode: 'custom_per_trial', trialFigureIds: [first, FIGURE_BANK.map(f => f.id).filter(id => second.includes(id))] };
+    } else {
+      figureSelection = { mode: 'custom', figureIds: first };
+    }
   } else return null;
-  if (policy[0] === 'per_trial' && figureSelection.mode !== 'seeded_random') return null;
+  if (policy[0] === 'per_trial' && figureSelection.mode !== 'seeded_random' && figureSelection.mode !== 'custom_per_trial') return null;
   return { figureSelection, figureSetPolicy: policy[0] };
 }
 /** Require the protocol choices. The random figure count defaults to three within its source. */
@@ -315,7 +323,11 @@ const NOT_SAVED = '保存していません';
 async function settingsMutation(request: Request, port: ReceptionSettingsPort, kind: string): Promise<Response> {
   const form = await receptionForm(request);
   const input = form && (kind === 'protocol' ? protocolForm(form) : toggleForm(form));
-  if (!input) return respond(400, renderMessage(NOT_SAVED, 'すべての項目を選んでください。'));
+  if (!input) {
+    const pair = kind === 'protocol' && form?.get('figureMode') === 'custom' && form?.get('figureSetPolicy') === 'per_trial';
+    return respond(400, pair ? renderMessage(NOT_SAVED, '各回に3図形ずつ、1回目と2回目で重複しない図形を選んでください。',
+      { href: '/admin/reception-settings', label: '受付の設定へ' }) : renderMessage(NOT_SAVED, 'すべての項目を選んでください。'));
+  }
   let result;
   try { result = 'fields' in input ? await port.saveProtocol(input) :
     kind === 'post-generation-check' ? await port.savePostGenerationCheck(input) : await port.saveMode(input); }

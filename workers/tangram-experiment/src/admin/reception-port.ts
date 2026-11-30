@@ -37,7 +37,8 @@ export type FigureSetPolicy = 'shared' | 'per_trial';
 export type ProtocolFigureSelection =
   | { mode: 'preset'; setId: string }
   | { mode: 'seeded_random'; selectionSeed: number | null; figureCount?: FigureCount }
-  | { mode: 'custom'; figureIds: readonly string[] };
+  | { mode: 'custom'; figureIds: readonly string[] }
+  | { mode: 'custom_per_trial'; trialFigureIds: readonly [readonly string[], readonly string[]] };
 export type ReceptionProtocolStatus = { configured: false; mode: ReceptionMode } | {
   configured: true;
   mode: ReceptionMode;

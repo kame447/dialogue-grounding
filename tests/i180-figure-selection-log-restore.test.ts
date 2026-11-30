@@ -58,6 +58,34 @@ test('shared policy freezes one identical selection for both trials; a null seed
   assert.deepEqual(custom.plan.trials[1].figureSelection.figureIds, ids);
 });
 
+test('manual trial-specific trios are canonical, disjoint and assigned by trial index, not condition', async () => {
+  const pair = { mode: 'custom_per_trial', trialFigureIds: [['F9', 'F1', 'F4'], ['F30', 'F11', 'F2']] };
+  const p = protocol({ figureSelection: pair, figureSetPolicy: 'per_trial', seedPolicy: 'per_trial',
+    allowedOrders: [['repair-first', 'bypass-enabled'], ['bypass-enabled', 'repair-first'], ['repair-first']] });
+  const canonical = validateReceptionProtocolV3(p);
+  assert.deepEqual(canonical.figureSelection, { mode: 'custom_per_trial', trialFigureIds: [['F1', 'F4', 'F9'], ['F2', 'F11', 'F30']] });
+  for (const index of [0, 1, 2]) {
+    const { plan, left } = await approve(p, index === 2 ? [11] : [11, 12], index);
+    assert.equal(left, 0);
+    assert.deepEqual(validateReceptionPlan(structuredClone(plan)), plan);
+    assert.deepEqual(plan.trials.map((trial: any) => trial.strategy), p.allowedOrders[index]);
+    assert.deepEqual(plan.trials.map((trial: any) => trial.figureSelection.figureIds), [['F1', 'F4', 'F9'], ['F2', 'F11', 'F30']].slice(0, index === 2 ? 1 : 2));
+    for (let i = 0; i < plan.trials.length; i++) {
+      const a = assignmentFor(plan, i);
+      assert.deepEqual(assignmentFigureSelection(a), plan.trials[i].figureSelection);
+      validateBoundBaseRecord(recordFor(a), a);
+    }
+  }
+  for (const figureSelection of [
+    { ...pair, trialFigureIds: [['F1', 'F4', 'F9'], ['F1', 'F2', 'F3']] },
+    { ...pair, trialFigureIds: [['F1', 'F4', 'F9'], ['F2', 'F2', 'F3']] },
+    { ...pair, trialFigureIds: [['F1', 'F4'], ['F2', 'F3', 'F5']] },
+    { ...pair, trialFigureIds: [['F1', 'F4', 'F9'], ['F2', 'F3', 'F99']] },
+    { ...pair, trialFigureIds: [['F1', 'F4', 'F9']] },
+  ]) assert.throws(() => validateReceptionProtocolV3({ ...p, figureSelection }), /protocol_unconfigured/);
+  assert.throws(() => validateReceptionProtocolV3({ ...p, figureSetPolicy: 'shared' }), /protocol_unconfigured/);
+});
+
 test('per_trial policy gives each trial its own seeded selection and never repeats a seed', async () => {
   const p = (selectionSeed: number | null) => protocol({ seedPolicy: 'per_trial', figureSetPolicy: 'per_trial', figureSelection: { mode: 'seeded_random', selectionSeed } });
   const drawn = await approve(p(null), [1, 2, 100, 100, 100, 250]);

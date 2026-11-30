@@ -193,7 +193,11 @@ export async function migrateRotationDefault(storage: SettingsStorage, now: numb
  */
 export function usesThreeFigures(protocol: object): boolean {
   const { figureSelection: selection } = protocol as { figureSelection?: ProtocolFigureSelection };
-  return selection?.mode === 'custom' && selection.figureIds.length === 3 || selection?.mode === 'seeded_random' && selection.figureCount === 3;
+  return selection?.mode === 'custom' && selection.figureIds.length === 3 ||
+    selection?.mode === 'seeded_random' && selection.figureCount === 3 ||
+    selection?.mode === 'custom_per_trial' && Array.isArray(selection.trialFigureIds) &&
+      selection.trialFigureIds.length === 2 && selection.trialFigureIds.every(ids => Array.isArray(ids) && ids.length === 3) &&
+      new Set(selection.trialFigureIds.flat()).size === 6;
 }
 
 /** All reads and the write run inside one transaction. Only the frozen IDs enter the saved protocol, and only three figures. */
