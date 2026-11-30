@@ -56,9 +56,17 @@ test("v26 instructions are shorter than v25 and keep the shared task rules", () 
   for (const rule of [/全体から細部へ/u, /相手の画面では配置も向きも違います/u, /こちらの画面では/u, /項目名/u, /引用.*命令/u]) {
     assert.match(common, rule);
   }
-  assert.match(common, /相手の口調に必ず合わせてください。/u);
-  assert.doesNotMatch(common, /相手がくだけた話し方なら、合わせてかまいません。/u);
   assert.doesNotMatch(common, /例えば|発話例|台詞例|「確かに」|「分かります」/u);
+});
+
+test("v26.2 matches the partner's tone while preserving the legacy prompt and all other instructions", () => {
+  const legacy = buildGenerationMessages(input);
+  const current = buildGenerationMessages({ ...input, matchPartnerTone: true });
+  const oldTone = "です・ます調を基本に、かしこまりすぎない親しみやすい話し言葉で話してください。相手がくだけた話し方なら、合わせてかまいません。";
+  const newTone = "相手の口調に必ず合わせてください。相手の口調がまだ分からないときは、かしこまりすぎないです・ます調で話してください。";
+  assert.ok(legacy[0].content.includes(oldTone));
+  assert.ok(current[0].content.includes(newTone));
+  assert.deepEqual(current, [{ ...legacy[0], content: legacy[0].content.replace(oldTone, newTone) }, ...legacy.slice(1)]);
 });
 
 test("v26 allows fillers without examples and forbids feigned hesitation or agreement", () => {
