@@ -17,6 +17,9 @@ import type { V26ParticipantProfileId } from '../dialogue-model/runtime/v26/cont
 import { validateV26Record } from '../dialogue-model/runtime/v26/state.ts';
 import { ParticipantUsageLedger } from '../dialogue-model/runtime/web/participant-usage.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../dialogue-model/runtime/web/participant-usage-policy.ts';
+import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
+import { escapeHtml } from '../workers/tangram-experiment/src/admin/render.ts';
+import { renderTurnSheet } from '../workers/tangram-experiment/src/admin/turn-sheet.ts';
 import { createWorkerParticipantRuntime, matchesWorkerDialogueProfile } from '../workers/tangram-experiment/src/participant-runtime.ts';
 import { projectOwnFigures, rotationMemorySource } from '../workers/tangram-experiment/src/rotation-memory-source.ts';
 
@@ -293,8 +296,24 @@ test('v26.3 restores a failed extraction, continues in order, and accepts final 
 
   const names = Object.fromEntries(restored.getState().scene.shapes.map(({ id }: { id: string }) => [id, '試験名']));
   await restored.submitHuman({ names });
-  assert.equal(fixture.read().status, 'completed');
-  assert.equal(fixture.read().aiPublicSettlement.records.at(-1).status, 'published_failed');
+  const completed = fixture.read();
+  const terminalAiSeq = terminal.events.at(-1).seq;
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.aiPublicSettlement.status, 'ok');
+  const failedSettlements = completed.aiPublicSettlement.records
+    .filter((record: { status: string }) => record.status === 'published_failed')
+    .map(({ aiSeq, sourceStatus }: { aiSeq: number; sourceStatus: string }) => ({ aiSeq, sourceStatus }));
+  assert.deepEqual(failedSettlements, [
+    { aiSeq: previous.seq, sourceStatus: 'failed' }, { aiSeq: terminalAiSeq, sourceStatus: 'failed' },
+  ]);
+  const html = renderTurnSheet(completed, summarizeLatency(completed), { escape: escapeHtml, time: escapeHtml });
+  const row = (seq: number) => html.split(`<tr id="utterance-${seq}">`)[1]?.split('</tr>')[0] ?? '';
+  const reason = /&quot;reasons&quot;:\s*\[\s*&quot;ai_extraction_unavailable&quot;/u;
+  for (const aiSeq of [previous.seq, terminalAiSeq]) {
+    assert.match(row(aiSeq), /AI発話の検証・反映：<\/span>published_failed \/ failed/u);
+    assert.match(row(aiSeq), reason);
+    assert.doesNotMatch(row(aiSeq - 1), reason);
+  }
 });
 
 test('v26.3 restores a dispatched extraction with unknown delivery without sending it again', { timeout: 10000 }, async t => {
