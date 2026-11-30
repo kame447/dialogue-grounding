@@ -246,6 +246,38 @@ test("a partner who withdraws the agreed name and proposes another in the same t
   assert.deepEqual(renamed.ledger?.[a], { status: "agreed", name: "帆船" });
 });
 
+test("a new name with an unresolved classification in the withdrawing turn can still be agreed by Jev", async () => {
+  const replace = "「小舟」は取り消します。「帆船」にしましょう。";
+  const withdrawal: Step = { human: [replace], claims: [claim(replace, "name", [a], "unknown", { name: "帆船" })],
+    choose: () => ({ naming_0: "retract_3" }), generated: generation("はい、新しいほうにしましょう。") };
+  const confirmation: Step = { human: ["はい、新しいほうで決まりです。"], claims: [],
+    choose: agree(a, "帆船", "human"), generated: generation("「帆船」で決まりですね。") };
+  const [, withdrawn, renamed] = await run([partnerName("小舟"), withdrawal, confirmation]);
+  // The unresolved reading stays out of common ground until Jev agrees; the withdrawn agreement does not block the new name.
+  assert.equal(withdrawn.memory.common.names.find(entry => entry.figureId === a)?.status, "withdrawn");
+  assert.ok(withdrawn.memory.unresolvedClaims?.some(entry => entry.quote === replace && entry.name === "帆船"));
+  const entry = renamed.memory.common.names.find(name => name.figureId === a);
+  assert.equal(entry?.status, "agreed");
+  assert.equal(entry.name, "帆船");
+  assert.equal(entry.proposalTurn, 3);
+  assert.deepEqual(renamed.record.namingGate?.map(({ result, reason }) => ({ result, reason })), [{ result: "confirmed", reason: null }]);
+});
+
+test("after a withdrawal the gate keeps a new evidence turn for the same name and blocks names from before the agreement", () => {
+  const memory: V26Memory = { ...createV26Memory({ slots, observationMemo, version: V28_MEMORY_VERSION }),
+    common: { issues: [], currentFigure: null, names: [{ figureId: a, name: "小舟", status: "withdrawn", proposalTurn: 1, agreementTurn: 2,
+      mode: "full", residualMismatch: null }] } };
+  const turns: PublicTurn[] = [{ turn: 1, speaker: "human", text: "「帆船」か「小舟」にしましょう。" },
+    { turn: 2, speaker: "ai", text: "「小舟」で決まりですね。" }, { turn: 3, speaker: "human", text: "「小舟」は取り消して「帆船」にします。" },
+    { turn: 4, speaker: "ai", text: "取り下げます。" }, { turn: 5, speaker: "human", text: "どうしましょう。" }];
+  const agreeOn = (name: string, turn: number): NamingMove =>
+    ({ figureId: a, move: "agree", name, evidenceTurn: turn, mode: "full", proposalTurn: turn, proposedBy: "human" });
+  const offered = [1, 3].flatMap(turn => ["帆船", "小舟"].map(name => ({ figureId: a, name, proposalTurn: turn, proposedBy: "human" as const })));
+  const result = gateUnifiedNamingMoves(memory, [agreeOn("帆船", 1), agreeOn("小舟", 3), agreeOn("帆船", 3)], turns, 6, offered);
+  assert.deepEqual(result.decisions.map(row => row.reason), ["evidence_before_withdrawn_agreement", "withdrawn_evidence_before_ai_turn", null]);
+  assert.deepEqual(result.confirmed.map(move => [move.name, move.evidenceTurn]), [["帆船", 3]]);
+});
+
 test("a withdrawal without a new name revives no earlier proposal", async () => {
   const withdraw = "やっぱり「小舟」は取り消します。";
   const withdrawal: Step = { human: [withdraw], claims: [claim(withdraw, "name", [a], "name_reject", { answersPreviousAi: true })],

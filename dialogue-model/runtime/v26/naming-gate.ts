@@ -113,7 +113,14 @@ export function gateUnifiedNamingMoves(
     if (previous?.status === "agreed") return "already_agreed";
     if (move.move === "may_propose") return { ...move, move: "may_propose", name: null, evidenceTurn: null };
     if (move.move !== "agree" || !name?.trim() || mode === null || evidenceTurn === null) return "missing_fields";
-    if (previous?.status === "withdrawn" && evidenceTurn <= previousAi) return "withdrawn_evidence_before_ai_turn";
+    if (previous?.status === "withdrawn") {
+      // Agreeing again on the withdrawn name needs evidence after the previous AI turn. Another name the partner made public after
+      // the withdrawn agreement (for example in the very turn that withdrew it) may be agreed; a proposal from before that agreement
+      // is not revived.
+      const sameName = name.normalize("NFKC").trim() === previous.name.normalize("NFKC").trim();
+      if (sameName && evidenceTurn <= previousAi) return "withdrawn_evidence_before_ai_turn";
+      if (!sameName && evidenceTurn <= (previous.agreementTurn ?? 0)) return "evidence_before_withdrawn_agreement";
+    }
     const candidate = offered.find(proposal => proposal.figureId === figureId && proposal.name === name &&
       proposal.proposalTurn === move.proposalTurn && proposal.proposedBy === move.proposedBy &&
       (proposal.proposedBy === "human" ? evidenceTurn === proposal.proposalTurn : evidenceTurn > proposal.proposalTurn));
