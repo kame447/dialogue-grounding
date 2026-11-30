@@ -136,15 +136,15 @@ test("v26.3 Terra gets every public utterance in its role, the latest memo, a di
         assert.ok(!messages.some(message => message.role === "system" && /^\s*[{[]/u.test(message.content)), `${label}: no JSON material`);
         assert.ok(messages.at(-1)!.content.endsWith(REPLY_INSTRUCTION), label);
         const directive = messages.find(isDirective);
-        const requested = turn.record.generation.privateRecord?.proposal !== "not_requested";
-        const close = turn.record.plan?.close === true || turn.record.plan?.humanLead === "close";
-        const naming = turn.record.plan?.naming.some(move => move.move === "agree" || move.move === "retract") ?? false;
+        const requested: boolean = turn.record.generation.privateRecord?.proposal !== "not_requested";
+        const close: boolean = turn.record.plan?.close === true || turn.record.plan?.humanLead === "close";
+        const settlesName: boolean = (turn.record.plan?.naming ?? []).some(move => move.move === "agree" || move.move === "retract");
         if (!directive) {
           assert.equal(turn.record.executed.length, 0, `${label}: handlings need a directive`);
           assert.ok(!requested && !close, label);
           quiet++;
         } else {
-          assert.ok(turn.record.executed.length > 0 || requested || close || naming, `${label}: a directive needs a reason`);
+          assert.ok(turn.record.executed.length > 0 || requested || close || settlesName, `${label}: a directive needs a reason`);
           for (const handling of turn.record.executed) {
             if (handling.humanLed || handling.handling === "practical") continue;
             assert.ok(directive.content.includes(HANDLING_INSTRUCTIONS[handling.handling]), `${label}: v26 handling wording`);

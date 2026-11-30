@@ -171,6 +171,12 @@ function humanRequestText(request: unknown): string {
   return kind ? `${kind}（手番 ${request.turn}）` : "";
 }
 
+/** v26.3: the private naming declaration when it is not a recorded proposal (a declared name already shows as 生成の名前の提案). */
+function privateProposalText(record: Data | undefined): string {
+  const proposal = record?.proposal;
+  return proposal === "none" ? "なし" : proposal === "missing" ? "欠落（記録しない）" : proposal === "malformed" ? "形式の崩れ（記録しない）" : "";
+}
+
 function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
   const { plan, planEvidence, intervention, generation } = t;
   // v26.3 keeps 2.0's per-trouble human request.
@@ -193,6 +199,9 @@ function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
     records(plan?.naming).map(move => line("命名の判断", values([move.figureId, move.move, move.name, move.mode, move.evidenceTurn]))).join("") +
     (obj(generation?.proposedName) ? line("生成の名前の提案", values([generation.proposedName.figure, generation.proposedName.name,
       generation.proposalRecorded ? "記録済み" : "記録なし"])) : "") +
+    line("命名の申告", privateProposalText(generation?.privateRecord)) +
+    line("伝えた見立ての申告", list(generation?.privateRecord?.construalLabels)) +
+    line("履歴の退避（公開発話の数）", number(generation?.foldedTurns) && generation.foldedTurns > 0 ? generation.foldedTurns : "") +
     line(unpublished ? "終了の相談（計画）" : "終了の相談", leader) + '</div>';
 }
 
