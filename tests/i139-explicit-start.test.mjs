@@ -97,20 +97,20 @@ async function ui(initial = null, handler) {
   await tick();
   const run = async (callbacks) => { for (const callback of callbacks) callback(); await tick(); };
   return { root, e, calls, frames,
-    timersAt: (delay) => [...timers].filter(([id]) => delays.get(id) === delay).map(([, callback]) => callback),
+    timersAt: (delay, name) => [...timers].filter(([id, callback]) => delays.get(id) === delay && (!name || callback.name === name)).map(([, callback]) => callback),
     frame: async () => { const callbacks = [...frames.values()]; frames.clear(); await run(callbacks); },
-    runTimers: async (delay) => {
+    runTimers: async (delay, name) => {
       now += delay;
       const callbacks = [];
-      for (const [id, callback] of timers) if (delays.get(id) === delay) { callbacks.push(callback); timers.delete(id); delays.delete(id); }
+      for (const [id, callback] of timers) if (delays.get(id) === delay && (!name || callback.name === name)) { callbacks.push(callback); timers.delete(id); delays.delete(id); }
       await run(callbacks);
     },
     poll: async () => {
-      const delay = [...delays.values()].find((value) => [700, 2000, 5000].includes(value));
+      const delay = [...timers].filter(([, callback]) => callback.name !== "reveal").map(([id]) => delays.get(id)).find((value) => [700, 2000, 5000].includes(value));
       if (delay === undefined) return;
       now += delay;
       const callbacks = [];
-      for (const [id, callback] of timers) if (delays.get(id) === delay) { callbacks.push(callback); timers.delete(id); delays.delete(id); }
+      for (const [id, callback] of timers) if (delays.get(id) === delay && callback.name !== "reveal") { callbacks.push(callback); timers.delete(id); delays.delete(id); }
       await run(callbacks);
     },
   };
@@ -292,10 +292,10 @@ for (const [label, initial, complete] of [
 
 
 const scriptedTrial = (id = "scripted-trial") => ({ ...trial(), sessionId: id, openingMode: "scripted_v1",
-  events: [{ id: id + "-opening", speaker: "ai", text: "どれから話しましょうか？", nonReferential: true }] });
+  events: [{ id: id + "-opening", speaker: "ai", text: "初めましてよろしくお願いします！どれから話していきますか？", nonReferential: true }] });
 const typingShown = (e) => e.history.children.at(-1)?.className === "ai typing-message";
 
-test("a new start shows the scene and the usual dots, then the saved opening one second after paint", async () => {
+test("a new start shows the scene and the usual dots, then the saved opening two seconds after paint", async () => {
   const x = await ui(null, ({ path, setState }) => {
     if (path === "/api/start") setState({ trial: scriptedTrial() });
   });
@@ -305,7 +305,7 @@ test("a new start shows the scene and the usual dots, then the saved opening one
   assert.equal(x.e["conversation-stage"].hidden, false);
   assert.ok(x.e.board.children.length);
   assert.ok(typingShown(x.e));
-  assert.doesNotMatch(x.e.history.textContent, /どれから話しましょうか/u);
+  assert.doesNotMatch(x.e.history.textContent, /初めましてよろしくお願いします！どれから話していきますか/u);
   assert.equal(x.e.utterance.disabled, false, "the participant can already write a draft");
   assert.equal(x.e["send-message"].disabled, true);
   assert.equal(x.e["finish-conversation"].disabled, true);
@@ -313,31 +313,31 @@ test("a new start shows the scene and the usual dots, then the saved opening one
   x.e["finish-conversation"].fire("click");
   assert.equal(x.calls.some(({ path }) => path === "/api/message"), false);
   assert.equal(x.e["conversation-stage"].hidden, false);
-  assert.equal(x.timersAt(1000).length, 0, "network completion alone must not start the display countdown");
+  assert.equal(x.timersAt(2000, "reveal").length, 0, "network completion alone must not start the display countdown");
   await x.frame();
-  assert.equal(x.timersAt(1000).length, 0, "allow the first rendered frame to paint");
+  assert.equal(x.timersAt(2000, "reveal").length, 0, "allow the first rendered frame to paint");
   await x.frame();
-  assert.equal(x.timersAt(1000).length, 1);
+  assert.equal(x.timersAt(2000, "reveal").length, 1);
   assert.ok(typingShown(x.e));
-  await x.runTimers(1000);
+  await x.runTimers(2000, "reveal");
   assert.equal(typingShown(x.e), false);
-  assert.match(x.e.history.textContent, /どれから話しましょうか/u);
+  assert.match(x.e.history.textContent, /初めましてよろしくお願いします！どれから話していきますか/u);
   assert.equal(x.e.history.children.length, 1);
   assert.equal(x.e["send-message"].disabled, false);
   assert.equal(x.e["finish-conversation"].disabled, false);
   assert.equal(x.e.utterance.value, "上の形から話したいです");
   await x.poll(); await x.frame();
   assert.equal(x.e.history.children.length, 1, "polling neither duplicates nor hides the greeting again");
-  assert.equal(x.timersAt(1000).length, 0);
+  assert.equal(x.timersAt(2000, "reveal").length, 0);
 });
 
 test("reloading an existing scripted opening shows its saved history immediately", async () => {
   const x = await ui(scriptedTrial());
-  assert.match(x.e.history.textContent, /どれから話しましょうか/u);
+  assert.match(x.e.history.textContent, /初めましてよろしくお願いします！どれから話していきますか/u);
   assert.equal(typingShown(x.e), false);
   assert.equal(x.e["send-message"].disabled, false);
   assert.equal(x.frames.size, 0);
-  assert.equal(x.timersAt(1000).length, 0);
+  assert.equal(x.timersAt(2000, "reveal").length, 0);
   assert.equal(starts(x.calls).length, 0);
 });
 
@@ -348,15 +348,15 @@ test("a trial switch cancels the opening timer and ignores an already dispatched
     if (path === "/api/state") return { body: { trial: serverTrial } };
   });
   x.e["start-trial"].fire("click"); await tick(); await x.frame(); await x.frame();
-  const stale = x.timersAt(1000)[0];
+  const stale = x.timersAt(2000, "reveal")[0];
   assert.equal(typeof stale, "function");
   serverTrial = { ...trial(), sessionId: "different-trial", events: [{ id: "different-opening", speaker: "ai", text: "別の試行の会話" }] };
-  await x.runTimers(2000);
+  await x.poll();
   assert.match(x.e.history.textContent, /別の試行の会話/u);
-  assert.equal(x.timersAt(1000).length, 0);
+  assert.equal(x.timersAt(2000, "reveal").length, 0);
   stale(); await tick();
   assert.match(x.e.history.textContent, /別の試行の会話/u);
-  assert.doesNotMatch(x.e.history.textContent, /どれから話しましょうか/u);
+  assert.doesNotMatch(x.e.history.textContent, /初めましてよろしくお願いします！どれから話していきますか/u);
   assert.equal(typingShown(x.e), false);
   assert.equal(x.e["send-message"].disabled, false);
 });
@@ -370,13 +370,13 @@ test("a failed start creates no presentation timer; automatic recovery presents 
   });
   x.e["start-trial"].fire("click"); await tick();
   assert.equal(x.frames.size, 0);
-  assert.equal(x.timersAt(1000).length, 0);
+  assert.equal(x.timersAt(2000, "reveal").length, 0);
   fail = false;
   await x.poll(); await x.poll();
   assert.equal(starts(x.calls).length, 1);
   await x.poll();
   assert.ok(typingShown(x.e));
-  await x.frame(); await x.frame(); await x.runTimers(1000);
+  await x.frame(); await x.frame(); await x.runTimers(2000, "reveal");
   assert.equal(x.e.history.children.length, 1);
   assert.equal(typingShown(x.e), false);
   assert.equal(starts(x.calls).length, 2);
@@ -393,7 +393,7 @@ test("a legacy generated opening is displayed immediately even after an explicit
   assert.equal(typingShown(x.e), false);
   assert.equal(x.e["send-message"].disabled, false);
   assert.equal(x.frames.size, 0);
-  assert.equal(x.timersAt(1000).length, 0);
+  assert.equal(x.timersAt(2000, "reveal").length, 0);
 });
 
 test("a state poll can reveal a newly started trial before its POST returns without replaying the opening", async () => {
@@ -411,13 +411,13 @@ test("a state poll can reveal a newly started trial before its POST returns with
   await x.runTimers(700);
   assert.equal(x.e.trial.hidden, false);
   assert.ok(typingShown(x.e));
-  assert.doesNotMatch(x.e.history.textContent, /どれから話しましょうか/u);
-  await x.frame(); await x.frame(); await x.runTimers(1000);
-  assert.match(x.e.history.textContent, /どれから話しましょうか/u);
+  assert.doesNotMatch(x.e.history.textContent, /初めましてよろしくお願いします！どれから話していきますか/u);
+  await x.frame(); await x.frame(); await x.runTimers(2000, "reveal");
+  assert.match(x.e.history.textContent, /初めましてよろしくお願いします！どれから話していきますか/u);
   held.release(); await tick(); await x.frame();
   assert.equal(x.e.history.children.length, 1);
   assert.equal(typingShown(x.e), false);
-  assert.equal(x.timersAt(1000).length, 0);
+  assert.equal(x.timersAt(2000, "reveal").length, 0);
   assert.equal(x.e["send-message"].disabled, false);
   assert.equal(starts(x.calls).length, 1);
 });

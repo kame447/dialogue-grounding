@@ -1,5 +1,5 @@
 import { isPartObservationVersion } from '../stimuli/part-geometry.ts';
-import { SCRIPTED_OPENING_MODE, SCRIPTED_OPENING_TEXT, isOpeningMode } from './opening-mode.ts';
+import { SCRIPTED_OPENING_MODE, SCRIPTED_OPENING_TEXT, LEGACY_SCRIPTED_OPENING_TEXT, isOpeningMode } from './opening-mode.ts';
 import { ParticipantUsageLedger } from '../web/participant-usage.ts';
 import { PARTICIPANT_USAGE_ONLY } from '../web/participant-usage-policy.ts';
 // v2 naming task: scattered unlabeled boards with opaque per-side ids, immediate
@@ -156,7 +156,10 @@ export async function createNamingTaskV2({
   }
   if (partObservationVersion !== undefined && (!isPartObservationVersion(partObservationVersion) || !jev)) throw new NamingTaskError('invalid_options');
   if (openingMode !== undefined && !isOpeningMode(openingMode)) throw new NamingTaskError('invalid_options');
-  const scriptedOpening = openingMode === SCRIPTED_OPENING_MODE ? SCRIPTED_OPENING_TEXT : SCRIPTED_OPENING;
+  // Preserve the actual greeting in previously saved scripted_v1 trials.
+  const scriptedOpening = openingMode === SCRIPTED_OPENING_MODE
+    ? (restore?.queueState?.events?.[0]?.text === LEGACY_SCRIPTED_OPENING_TEXT ? LEGACY_SCRIPTED_OPENING_TEXT : SCRIPTED_OPENING_TEXT)
+    : SCRIPTED_OPENING;
   const generatedOpening = openingMode === undefined && isGenerationV17(jev?.generationRetryVersion);
   const dialogueRecoveryEnabled = !!jev && !allowsOrientationFallback(jev.generationRetryVersion);
   let dialogueInterruption = restore?.dialogueInterruption;
