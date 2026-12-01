@@ -88,7 +88,7 @@ test('live page: version is read before the list, one self-hosted script, CSP ad
   assert.equal(LIVE_CSP, ADMIN_HEADERS['Content-Security-Policy'] + "; script-src 'self'; connect-src 'self'");
   assert.equal(response.headers.get('Content-Security-Policy'), LIVE_CSP);
   for (const [name, value] of Object.entries(ADMIN_HEADERS)) if (name !== 'Content-Security-Policy') assert.equal(response.headers.get(name), value, name);
-  assert.deepEqual(html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g), ['<script src="/admin/receptions.js" defer></script>']);
+  assert.deepEqual(html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g), ['<script src="/admin/receptions.js" defer></script>', '<script src="/admin/receptions-bulk.js" defer></script>']);
   assert.doesNotMatch(html, /\son\w+=/i);
   assert.match(html, new RegExp(`data-version="${'0'.repeat(63)}1"`)); assert.match(html, /data-since="\d{4}-\d{2}-\d{2}T[\d:.]+Z"/);
   assert.match(html, /<p id="reception-new" role="status" aria-live="polite"><\/p>/);

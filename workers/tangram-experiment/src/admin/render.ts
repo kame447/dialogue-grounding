@@ -13,6 +13,7 @@ import { renderTurnSheet } from "./turn-sheet.ts";
 import type { TrialTerminationExpectation } from './trial-termination.ts';
 import { isAdminTermination, isIncompleteTrialStatus } from '../../../../dialogue-model/runtime/v2/admin-termination.ts';
 import { renderQrSvg } from './qr.ts';
+import { RECEPTION_BULK_PANEL } from './receptions-bulk.ts';
 import { createTrialV2, participantView, ROTATION_MODES } from '../../../../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { FIGURE_BANK, FIGURE_BANK_VERSION, FIGURE_SETS, FIGURE_SET_SIZE, validateResolvedFigureSelection } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import type { FigurePreset } from './figure-presets.ts';
@@ -50,6 +51,11 @@ input[type="radio"],input[type="checkbox"]{width:18px;height:18px;margin:2px 0 0
 .reception-trials a{overflow-wrap:anywhere}.reception-trials>div+div{margin-top:4px}
 #reception-new{margin:12px 0;padding:8px 12px;border-left:3px solid var(--accent);background:var(--tint);font-weight:600}
 #reception-new:empty,#reception-sync:empty{display:none}tr.new>td{background:var(--tint)}
+#reception-bulk{margin:12px 0}#reception-bulk [hidden],#reception-bulk[hidden],#reception-bulk p:empty{display:none!important}#reception-bulk .actions{align-items:center}
+#reception-bulk[data-stage="select"]{position:sticky;top:0;z-index:1;padding:8px 0;background:#f7f7f4;border-bottom:1px solid var(--line)}
+#reception-bulk ol{margin:8px 0;padding-left:1.5em}#reception-bulk li{padding:3px 0}#reception-bulk li>*+*{margin-left:8px}#reception-bulk label{display:inline-grid;gap:2px;margin:6px 0}
+button.danger{border-color:#9b2c1f;color:#9b2c1f;font-weight:600}.pick{display:none}tr.picked>td{background:var(--tint)}
+#reception-list[data-bulk="approve"] .pick[data-pick="approve"],#reception-list[data-bulk="force-end"] .pick[data-pick="force-end"]{display:flex;gap:6px;align-items:center;margin:0 0 6px;font-weight:600}
 .experiment-preview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.experiment-preview section{min-width:0;background:#fff;border:1px solid var(--line);border-radius:6px;padding:12px}.experiment-preview h2{margin:0 0 12px}.experiment-preview svg{display:block;width:100%;height:auto;background:#fafafa}.experiment-preview svg path{fill:#333}.experiment-preview .chat{max-height:70vh;overflow:auto}@media(max-width:699px){.experiment-preview{grid-template-columns:1fr}}
 .history table{min-width:720px}.history td{overflow-wrap:anywhere}.entry-url{overflow-wrap:anywhere}.qr svg{display:block;width:100%;max-width:264px;height:auto}
 @media (max-width:699px){input:not([type="radio"]):not([type="checkbox"]),select{font-size:16px;min-height:44px}button{min-height:44px}
@@ -346,10 +352,16 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
 <label>条件順序 <select name="order" required><option value="">選んでください</option>${protocol.allowedOrders.map((order, index) =>
         `<option value="${index}">${escapeHtml(order.join(' → '))}</option>`).join('')}</select></label>${protocol.figureSelection?.mode === 'custom_per_trial'
           ? `<div class="state">1回目：${escapeHtml(protocol.figureSelection.trialFigureIds[0].join('、'))}<br>2回目：${escapeHtml(protocol.figureSelection.trialFigureIds[1].join('、'))} <a href="/admin/reception-settings">変更</a></div>` : ''}` : '';
-    return `<form method="post" action="/admin/reception/${escapeHtml(entry.receptionId)}/${action}">
+    return `${action === 'approve' ? pick(entry, 'approve') : ''}<form method="post" action="/admin/reception/${escapeHtml(entry.receptionId)}/${action}">
 <input type="hidden" name="expectedRevision" value="${escapeHtml(entry.revision)}">${choices}
 <label>確認（${escapeHtml(entry.number ?? entry.receptionId.slice(0, 8))} を入力） <input name="confirm" autocomplete="off" required></label>
 <button${action === 'approve' ? ' class="primary"' : ''}>${action === 'approve' ? '許可' : action === 'cancel' ? '受付を取消' : '受付を強制終了'}</button></form>`;
+  };
+  // The bulk selection box (live list only; its script shows it in the matching bulk mode). It carries the same
+  // confirmation the row form asks for; the revision and protocol version are read from the row form itself.
+  const pick = (entry: ReceptionAdminRow, action: 'approve' | 'force-end') => {
+    const confirm = escapeHtml(entry.number ?? entry.receptionId.slice(0, 8));
+    return live ? `<label class="pick" data-pick="${action}"><input type="checkbox" data-confirm="${confirm}" aria-label="${confirm} を選択"> 選択</label>` : '';
   };
   // A row is redrawn by the live update only when this key changes, so it covers everything its forms carry.
   const protocolKey = protocol.configured ? `${protocol.mode}:${protocol.protocolId}:${protocol.revision}:${protocol.sha256}` : `${protocol.mode}:none`;
@@ -360,7 +372,7 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
     const unstarted = !entry.trials.some(trial => trial.recordId !== null || trial.recordDeleted);
     const cancel = unstarted && (entry.status === 'pending' || entry.status === 'approved');
     const end = forceEnd && entry.status === 'in_progress'
-      ? `<details class="row-action danger"><summary>受付を強制終了</summary><p>進行中の試行を終了し、残りの開始を止めます。</p>${form(entry, 'force-end')}</details>` : '';
+      ? `${pick(entry, 'force-end')}<details class="row-action danger"><summary>受付を強制終了</summary><p>進行中の試行を終了し、残りの開始を止めます。</p>${form(entry, 'force-end')}</details>` : '';
     const trials = entry.trials.map(trial => ({
       recordId: !trial.recordDeleted && trial.recordId && RECORD_ID.test(trial.recordId) ? trial.recordId : null,
       deleted: trial.recordDeleted === true,
@@ -394,7 +406,7 @@ ${items.length ? `<div class="wrap cards" data-part="table"><table><thead>${head
 ${next ? `<p data-part="more"><a href="/admin/receptions?${escapeHtml(new URLSearchParams({ after: next }).toString())}">次のページ →</a></p>` : ''}</div>`;
   return page('受付一覧', `${adminNav('/admin/receptions')}<h1>受付一覧</h1>
 ${live ? '<p id="reception-new" role="status" aria-live="polite"></p><p id="reception-sync" class="muted" role="status"></p>' : ''}
-${list}${live ? '<script src="/admin/receptions.js" defer></script>' : ''}`);
+${live ? RECEPTION_BULK_PANEL : ''}${list}${live ? '<script src="/admin/receptions.js" defer></script><script src="/admin/receptions-bulk.js" defer></script>' : ''}`);
 }
 
 /** Researcher-only snapshot of the participant's own scene and public conversation. */
