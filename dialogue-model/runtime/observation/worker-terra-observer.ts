@@ -16,7 +16,8 @@ import type { ResearchLimits } from '../v2/research-timeouts.ts';
 type VisualRequest = { purpose: 'visual_observation'; messages: ObservationMessage[];
   initial_observation_generation?: InitialObservationGeneration };
 // This port accepts the private service's response before any client-side model fallback.
-type VisualPort = (request: VisualRequest, signal: AbortSignal) => Promise<{ status: number; data: unknown }>;
+/** `phase` (observation_initial or observation_targeted) lets the participant transport name the call for the Terra tier policy. */
+type VisualPort = (request: VisualRequest, signal: AbortSignal, phase: string) => Promise<{ status: number; data: unknown }>;
 export type WorkerTerraCacheEntry = {
   schemaVersion: 'terra_initial_observation_v1';
   key: string;
@@ -132,7 +133,7 @@ export function createWorkerTerraObserver({ modelPin, own, visual, cache, timeou
       const requestMessages: ObservationMessage[] = generation === INITIAL_OBSERVATION_STRUCTURED_V2
         ? [{ role: 'system', content: observationInitialInstructions(bound.ownAnchors.length, generation) }, ...messages.slice(1)] : messages;
       const response = await visual({ purpose: 'visual_observation', messages: requestMessages,
-        ...(generation ? { initial_observation_generation: generation } : {}) }, signal);
+        ...(generation ? { initial_observation_generation: generation } : {}) }, signal, phase);
       if (response?.status !== 200) {
         const error = object(response?.data)?.error;
         if (generation && (response?.status === 422 && error === 'upstream_output_limit' ||

@@ -37,6 +37,14 @@ Wrangler設定の UPSTREAM_PROVIDER は openai または gemini とし、実際�
 
 ## 契約と保護
 
+参加者の試行の Terra の処理階層（決定0010）は、このWorkerが決めます。
+
+- 実験Workerは、内部の経路（`participantUsageGeneration` と `participantUsageChat`）の第3引数で、受付が承認時に固定した方針の名前と呼び出しの段の名前だけを渡します。
+- Workerは固定の表（`dialogue-model/runtime/web/terra-service-tier.ts`）から階層を決め、Fast の段だけ上流への本文の末尾に `service_tier` を足します。
+- 応答の `serviceTier` には、指定した階層と、上流が実際に返した階層を入れます。
+- 公開の `POST /v1/chat/completions`、Luna の呼び出し、方針のない呼び出しは、今までと同じバイト列を送ります。クライアントが階層を指定することはできません。
+
+
 Workerは認証付き POST /v1/chat/completions、GET /v1/model-policy、GET /health と、既定OFFの比較専用 POST /v1/decisions・GET /v1/decision-policy を提供します。公開CORSは設定せず、上流の宛先とモデルを固定しています。リクエスト最大18MiB、メッセージ最大256件、PNG/JPEG/WebPのbase64画像のみ対応し、外部の画像URLは受け付けません。
 
 WorkerはAPIキー、対話本文、画像をログに残す処理を持たず、Observabilityも無効にしています。ただしCloudflare基盤側やAIプロバイダのログ・保存ポリシーまで否定できるわけではありません。実データを送る前に匿名化、外部サービス利用条件を確認してください。

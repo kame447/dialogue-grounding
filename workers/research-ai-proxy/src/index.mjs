@@ -4,6 +4,7 @@ import { OPENROUTER_DECISIONS_URL, DECISION_MODELS, decisionConfig, buildDecisio
 import { GROUNDING_CRITERIA_VERSION, GROUNDING_MODELS, GROUNDING_LEVELS, groundingConfig, buildGroundingPayload, sanitizeGroundingVerdict } from "./grounding.ts";
 import { isInitialObservationGeneration } from "../../../dialogue-model/runtime/observation/initial-observation-generation.ts";
 import { initialObservationFormatForMessages } from "./initial-observation-format.ts";
+import { servedServiceTier, terraServiceTierFor } from "../../../dialogue-model/runtime/web/terra-service-tier.ts";
 
 const UPSTREAM_URLS = Object.freeze({
   openai: "https://api.openai.com/v1/chat/completions",
@@ -106,7 +107,7 @@ function validateMessage(message) {
   return { role: message.role, content: parts };
 }
 
-function validatedPayload(body, selectedModel, env, generation) {
+function validatedPayload(body, selectedModel, env, generation, serviceTier = null) {
   if (!body || typeof body !== "object" || Array.isArray(body) ||
       !Array.isArray(body.messages) || body.messages.length === 0 ||
       body.messages.length > MAX_MESSAGES) return null;
@@ -127,7 +128,9 @@ function validatedPayload(body, selectedModel, env, generation) {
   const format = generation ? initialObservationFormatForMessages(messages, generation) : null;
   if (generation && !format) return null;
   return { model: selectedModel, messages, max_completion_tokens: requested,
-    ...(generation ? { response_format: format } : {}) };
+    ...(generation ? { response_format: format } : {}),
+    // Only the private participant routes can carry a tier, decided here from the reception's frozen policy and the call's phase.
+    ...(serviceTier ? { service_tier: serviceTier } : {}) };
 }
 
 function sanitizeResult(data, model, usageOnly) {
@@ -213,7 +216,7 @@ async function handleDecisions(request, env, fetchImpl, route = DECISION_ROUTE) 
 
 export async function handleRequest(request, env, fetchImpl = globalThis.fetch, expectedModel = /** @type {string|null} */ (null), usageOnly = false,
   /** @type {((usage: import('./participant-usage-fields.ts').VerifiedParticipantUsage) => void) | undefined} */ onRejectedUsage = undefined,
-  sendExactModel = false) {
+  sendExactModel = false, tierRequest = /** @type {unknown} */ (undefined)) {
   const pathname = new URL(request.url).pathname;
   if (!["/health", "/v1/chat/completions", "/v1/model-policy", "/v1/decisions", "/v1/decision-policy", "/v1/grounding-evidence", "/v1/grounding-policy"].includes(pathname)) {
     return reply(404, { error: "not_found" });
@@ -291,7 +294,12 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
     return reply(400, { error: "invalid_request" });
   }
   const model = sendExactModel && expectedModel !== null ? expectedModel : selected.model;
-  const payload = validatedPayload(body, model, env, generation);
+  // The public route never passes tierRequest; a client field such as service_tier is dropped by validatedPayload. Only the
+  // participant Terra calls (the exact generation model or a visual observation) can be tiered.
+  const tiered = tierRequest !== undefined && expectedModel !== null && usageOnly &&
+    (sendExactModel || selected.purpose === "visual_observation");
+  const serviceTier = tiered ? terraServiceTierFor(tierRequest) : null;
+  const payload = validatedPayload(body, model, env, generation, serviceTier);
   if (!payload) return reply(400, { error: "invalid_request" });
   if (expectedModel !== null && selected.purpose === "dialogue_turn" &&
       payload.messages.some(message => typeof message.content !== "string")) {
@@ -342,6 +350,8 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
       }
     }
     const result = sanitizeResult(data, model, expectedModel !== null && usageOnly);
+    // A downgraded Fast request reports what the upstream served (e.g. default); it is recorded, never refused.
+    if (result && tiered) result.serviceTier = { requested: serviceTier, served: servedServiceTier(data?.service_tier) };
     if (result && expectedModel !== null) {
       const { message, finish_reason } = result.choices[0];
       if (Array.isArray(message.content)) {
