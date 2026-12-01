@@ -337,8 +337,18 @@ const BETWEEN_LABELS: Record<string, string> = { none: '指定なし', questionn
 /** Present only when the reception list updates itself: the version it was rendered from and the render time. */
 export type ReceptionLive = { version: string; since: string };
 
+function shortDialogueVersion(profile: string | undefined): string {
+  if (profile === undefined) return '旧方式';
+  if (!isParticipantDialogueProfile(profile)) return '不明';
+  return profile.match(/^participant_dialogue_(v\d+)/u)![1];
+}
+function dialogueVersionLabel(profile: string | undefined): string {
+  const label = escapeHtml(shortDialogueVersion(profile));
+  return isParticipantDialogueProfile(profile) ? `<span title="${escapeHtml(profile)}">${label}</span>` : label;
+}
+
 export function renderReceptions(items: ReceptionAdminRow[], next: string | null, protocol: ReceptionProtocolStatus, live: ReceptionLive | null = null,
-  forceEnd = false, unavailableCount = 0): string {
+  forceEnd = false, unavailableCount = 0, participantDialogueProfile?: string): string {
   const form = (entry: ReceptionAdminRow, action: 'approve' | 'cancel' | 'force-end') => {
     // No preselected order: the researcher chooses one, and the form carries the protocol version it was shown with.
     const choices = action === 'approve' && protocol.configured
@@ -376,16 +386,16 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
     const recordIds = trials.flatMap(trial => trial.recordId === null ? [] : [trial.recordId]);
     const bulk = recordIds.length && RECORD_ID.test(entry.receptionId) ? `<details class="row-action"><summary>担当者種別を一括変更（${recordIds.length}件）</summary>
 ${participantRoleForm(`/admin/reception/${entry.receptionId}/participant-role`, recordIds)}</details>` : '';
-    const rowKey = JSON.stringify([entry.revision, protocolKey, trials]);
+    const rowKey = JSON.stringify([entry.revision, protocolKey, trials, entry.plan?.participantDialogueProfile]);
     return `<tr data-id="${escapeHtml(entry.receptionId)}" data-status="${escapeHtml(entry.status)}" data-created="${escapeHtml(entry.createdAt)}" data-key="${escapeHtml(rowKey)}">${td('受付番号', escapeHtml(entry.number ?? '未割当'))}${td('受付時刻', timeTag(entry.createdAt))}
-${td('状態', receptionBadge(entry.status) + (entry.termination ? ' ' + timeTag(entry.termination.at) : ''))}${td('条件順序', escapeHtml(entry.plan?.order.join(' → ') ?? ''))}
+${td('状態', receptionBadge(entry.status) + (entry.termination ? ' ' + timeTag(entry.termination.at) : ''))}${td('対話版', entry.plan ? dialogueVersionLabel(entry.plan.participantDialogueProfile) : '未確定')}${td('条件順序', escapeHtml(entry.plan?.order.join(' → ') ?? ''))}
 ${td('図形セット', escapeHtml(figureSetSummary(entry.plan?.figureSets ?? [])))}${td('回転', escapeHtml(entry.plan ? ROTATION_LABELS[entry.plan.rotationMode] ?? '' : ''))}${td('試行の間', escapeHtml(entry.plan ? BETWEEN_LABELS[entry.plan.betweenTrials] ?? '' : ''))}
 ${td('試行記録', trialLinks ? `<div class="reception-trials">${trialLinks}</div>${bulk}` : '')}
 ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(entry, 'approve') : ''}${cancel ? form(entry, 'cancel') : ''}${end}${open}${usage}`, ' class="ops"')}</tr>`;
   }).join('');
-  const names = ['受付番号', '受付時刻', '状態', '条件順序', '図形セット', '回転', '試行の間', '試行記録', '操作'];
+  const names = ['受付番号', '受付時刻', '状態', '対話版', '条件順序', '図形セット', '回転', '試行の間', '試行記録', '操作'];
   const list = `<div id="reception-list"${live ? ` data-version="${escapeHtml(live.version)}" data-since="${escapeHtml(live.since)}"` : ''}${unavailableCount ? ' data-incomplete="true"' : ''}>
-<div data-part="status">${protocol.configured ? `<p>プロトコル設定済み: ${escapeHtml(protocol.protocolId)} / revision ${escapeHtml(protocol.revision)}</p>`
+<div data-part="status"><p>新規受付の対話版：${dialogueVersionLabel(participantDialogueProfile)}</p>${protocol.configured ? `<p>プロトコル設定済み: ${escapeHtml(protocol.protocolId)} / revision ${escapeHtml(protocol.revision)}</p>`
     : '<p class="bad">プロトコルが未設定のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>'}
 ${protocol.configured && protocol.legacyFigures ? '<p class="bad">現在の設定は3図形ではないため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>' : ''}
 ${protocol.mode === 'off' ? '<p>受付を使わない設定です。許可済みの受付は、計画どおり続けられます。</p>' : ''}</div>

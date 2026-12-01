@@ -5,7 +5,7 @@ import type { ParticipantRole, ParticipantRoleResult, ParticipantRoleView } from
 import type { PreobservationUsage } from '../participant-preobservation.ts';
 import type { participantStartTiming } from './latency.ts';
 import type { AdminTermination } from '../../../../dialogue-model/runtime/v2/admin-termination.ts';
-import type { RotationMode } from '../../../../dialogue-model/runtime/v2/reception.ts';
+import type { ParticipantDialogueProfile, RotationMode } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { FigurePresetPort, FigurePresetReference } from './figure-presets.ts';
 
 /** Researcher-only projections. These types are not the persisted reception or protocol schema. */
@@ -20,7 +20,7 @@ export type ReceptionAdminRow = {
   termination?: AdminTermination;
   /** Frozen plan values; a v1 plan reads as relative_pm90 / none. */
   plan: { order: ReceptionStrategy[]; rotationMode: RotationMode; betweenTrials: 'none' | 'questionnaire_required';
-    /** Frozen figure set id per trial; plans before the figure bank read as the legacy set. */ figureSets?: string[] } | null;
+    /** Frozen figure set id per trial; plans before the figure bank read as the legacy set. */ figureSets?: string[]; participantDialogueProfile?: ParticipantDialogueProfile } | null;
   trials: { index: number; recordId: string | null; participantRole?: ParticipantRoleView; recordDeleted?: true }[];
   hasUnrecordedProductionAdmission?: true;
 };

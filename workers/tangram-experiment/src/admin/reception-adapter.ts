@@ -27,7 +27,7 @@ type Index = {
   recordRoles?(recordIds: string[], includeDeleted?: boolean): Promise<Record<string, ParticipantRole | 'deleted'>>;
   participantRoleRevision?(): Promise<string | null>;
 };
-type Options = { index: Index; owner(objectId: string): Owner | null; readSettings(): Promise<unknown> };
+type Options = { index: Index; owner(objectId: string): Owner | null; readSettings(): Promise<unknown>; participantDialogueProfile?: string };
 const PAGE_SIZE = 100;
 const OWNER_READ_CONCURRENCY = 4;
 
@@ -61,7 +61,9 @@ function project(r: Reception): ReceptionAdminRow {
   return { receptionId:r.receptionId, number:r.number, createdAt:r.createdAt, status:r.status, revision:r.revision,
     ...(r.termination ? { termination: r.termination } : {}),
     plan:r.plan ? { order:[...r.plan.order], rotationMode:effectiveRotationMode(r.plan, 0), betweenTrials:effectiveBetweenTrials(r.plan),
-      figureSets:r.plan.trials.map((_, index) => effectiveFigureSelection(r.plan!, index).setId ?? '') } : null,
+      figureSets:r.plan.trials.map((_, index) => effectiveFigureSelection(r.plan!, index).setId ?? ''),
+      ...(r.plan.schemaVersion !== 'reception_plan_v1' && r.plan.participantDialogueProfile
+        ? { participantDialogueProfile: r.plan.participantDialogueProfile } : {}) } : null,
     trials:r.trials.map(t => ({...t})),
     ...(r.plan && r.plan.schemaVersion !== 'reception_plan_v1' && r.plan.participantRuntimeProfile === PARTICIPANT_PRODUCTION_PROFILE &&
       r.trials.some(t => t.recordId === null) ? { hasUnrecordedProductionAdmission: true } : {}) };
@@ -206,7 +208,7 @@ export function createReceptionAdminPort(options: Options): ReceptionAdminPort {
       const material = JSON.stringify({ receptions: list.map(r => [r?.receptionId, r?.number, r?.status, r?.revision,
         Array.isArray(r?.trials) ? r.trials.map(t => t?.recordId ?? null) : null]),
         protocol: s.protocol ? [s.protocol.revision, s.protocol.sha256] : null, mode: [s.mode.value, s.mode.revision],
-        participantRoleRevision });
+        participantRoleRevision, participantDialogueProfile: options.participantDialogueProfile });
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material)));
       // Only the few index rows that could be new are confirmed with their owner, so a lost index update
       // (e.g. a cancellation) does not keep counting them.

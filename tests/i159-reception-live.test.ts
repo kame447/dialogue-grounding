@@ -390,3 +390,18 @@ for (const noAbort of [false, true]) for (const which of ['version', 'page'] as 
   assert.equal(c.timers[0].ms, VISIBLE_POLL_MS); assert.notEqual(c.sync(), ''); assert.equal(c.row(1), row); assert.equal(input.value, 'x');
   c.reply(() => null); await c.tick(); assert.equal(c.sync(), ''); assert.equal(c.requestTimers.length, 0);
 });
+
+test('a deployment dialogue profile change invalidates the reception list without reading owners', async () => {
+  const options = {
+    index: { async listReceptions() { return []; }, async getReception() { return null; } },
+    owner() { throw new Error('no owner read'); },
+    async readSettings() { return { protocol: null, mode: { value: 'unset', revision: 0 } }; },
+  };
+  const version = async (participantDialogueProfile: string) =>
+    (await createReceptionAdminPort({ ...options, participantDialogueProfile }).version!(null)).version;
+  assert.notEqual(await version('participant_dialogue_v27_role_history'), await version('participant_dialogue_v28_unified_judgment'));
+  const f = fixture();
+  f.deps.participantDialogueProfile = 'participant_dialogue_v28_unified_judgment';
+  const html = await (await handleAdmin(get('/admin/receptions'), f.deps)).text();
+  assert.match(html, /新規受付の対話版：<span[^>]*>v28<\/span>/u);
+});
