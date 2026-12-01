@@ -48,8 +48,8 @@ const update: UptakeUpdate = { figureId: a, noun: "頭が四角い動物", descr
 const options = { timeoutMs: 1000 };
 const pin = validateParticipantModelPin({ schemaVersion: "participant_model_pin_v3", terraModelId: "gpt-6.1-terra-2026-11-01",
   jevModelId: "typesafe/jev-1.14-20261014" });
-const PERCEPTUAL_UPTAKE = /図形は一色で塗った影絵です。領域は、その輪郭の出っ張りや折れ目から見分けた部分で/u;
-const PERCEPTUAL_GENERATION = /その形や大きさは自分に見えている形として答えてかまいません/u;
+const PERCEPTUAL_UPTAKE = /図形は一色で塗った影絵です。領域（regions）は、その輪郭の出っ張りや折れ目から見分けた部分で/u;
+const PERCEPTUAL_GENERATION = /その形や大きさは自分の見え方として答えてかまいません/u;
 const EARLIER_LINE_SENTENCE = "分割された領域の内部境界を、画像に見える線として扱わないでください。";
 const EARLIER_TERRA_CLAUSE = "補助上の分け方を画像に見える境界とせず、";
 const systemOf = (body: string) => (JSON.parse(body) as { messages: { role: string; content: string }[] }).messages[0].content;
@@ -78,7 +78,8 @@ test("the v29 uptake reads the regions perceptually and keeps an empty misfits l
   assert.ok(!sent[0].includes(EARLIER_LINE_SENTENCE));
   assert.doesNotMatch(sent[0], /境界|実線|内部線/u);
   assert.match(sent[0], /合わない点は、相手が述べた特徴と領域の値や輪郭が実際に違うときだけ書き、なければ空の配列にしてください。/u);
-  assert.match(sent[0], /自分の画像の輪郭を見直せば決まる点だけを、updates の根拠にせず undecidable に入れてください。/u);
+  assert.match(sent[0], /自分の画像の輪郭を見直せば決まるものだけを undecidable に入れてください（updates の根拠にはしません）。輪郭を見直しても決まらない点は、どこにも書きません。/u);
+  assert.match(sent[0], /上の説明で仮説としているのは見立て（whole・parts）で、regions の値は含みません。/u);
   assert.match(sent[0], /初めて出た名詞での命名は、新しい見立てとして検討してください。/u);
   const next = applyUptake(memory, perceptual, 3);
   assert.ok(next.own.some(entry => entry.noun === update.noun && entry.misfits.length === 0));
@@ -117,10 +118,12 @@ test("Terra's v29 memo shows the perceived parts and says a part may look square
     earlier[0].content.split("\n").filter(line => !line.includes(EARLIER_TERRA_CLAUSE)));
 });
 
-test("the v29 re-observation need question says a missing internal line alone is not a reason to look again", () => {
+test("the v29 re-observation need question skips what the memo values answer and inner-line-only points, and keeps outline points", () => {
   const candidate = [{ figureId: a, point: "頭の見え方を確認する" }];
-  assert.match(buildReobservationNeedQuestion(candidate, slots, true)!.prompt, /内部の境界線を実際に見る必要はありません/u);
-  assert.doesNotMatch(buildReobservationNeedQuestion(candidate, slots)!.prompt, /内部の境界線/u);
+  const perceptual = buildReobservationNeedQuestion(candidate, slots, true)!.prompt;
+  assert.match(perceptual, /メモの値だけで答えられる候補と、内側の線の有無だけを問う候補は選ばないでください（相手が内側の線そのものを尋ねているときは選べます）。/u);
+  assert.match(perceptual, /輪郭の見え方（長さの比、角の鋭さ、出っ張り方など）を問う候補は、画像で確かめられる点です。/u);
+  assert.doesNotMatch(buildReobservationNeedQuestion(candidate, slots)!.prompt, /影絵|内側の線/u);
 });
 
 test("the worker observer sends the perceptual request only for a v29 re-observation and the earlier bytes otherwise", async () => {

@@ -60,7 +60,8 @@ export type V26TurnOptions = {
   strategyPolicy?: V26StrategyPolicy;
   /** v27: the pinned runtime version (from the profile). Absent = the 1.x / 2.0 runtime named by strategyPolicy, as before.
    * V27_RUNTIME_VERSION (with 2.0's policy) selects the role-history Terra request; Jev's requests do not change.
-   * V28_RUNTIME_VERSION (with 2.0's policy) keeps v27's Terra request and adds the v28 recognition and records (contract.ts). */
+   * V28_RUNTIME_VERSION (with 2.0's policy) keeps v27's Terra request and adds the v28 recognition and records (contract.ts).
+   * V29_RUNTIME_VERSION (with 2.0's policy) is v28 plus the perceptual reading of the rotation memo's regions (decision 0009). */
   runtimeVersion?: V26RuntimeVersion;
 };
 
@@ -188,7 +189,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   const unified = hasUnifiedJudgment(options.runtimeVersion);
   const perceptualRuntime = isV29Runtime(options.runtimeVersion);
   const roleHistory = unified || isV27Runtime(options.runtimeVersion);
-  // v27 / v28 use 2.0's strategy policy; any other runtime must match its policy.
+  // v27 / v28 / v29 use 2.0's strategy policy; any other runtime must match its policy.
   if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
     throw new JevTurnError('invalid_state');
   }

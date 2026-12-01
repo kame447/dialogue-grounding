@@ -46,7 +46,7 @@ export function buildTerraMemo({ events, memory, figures, canPropose, aiTurn, ob
   figures: readonly FigureMaterial[];
   canPropose: readonly FigureId[];
   aiTurn: Turn;
-  /** Only v28's prepared-memo path supplies this; earlier prompts keep their original bytes. */
+  /** Only the v29 prepared-memo path supplies this (perceptual parts); earlier prompts keep their original bytes. */
   observationMemo?: ObservationMemo;
 }>): Readonly<{ publicTurns: readonly PublicTurn[]; memo: TerraGenerationMemo }> {
   const publicTurns = events.filter(event => event.turn < aiTurn).sort((a, b) => a.turn - b.turn)

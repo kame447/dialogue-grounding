@@ -126,6 +126,7 @@ const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | type
 export const roleHistoryAdapter = roleHistoryAdapterFor(V27_RUNTIME_VERSION);
 /** v28 (unified judgment) on the same scripted dependencies. */
 export const unifiedJudgmentAdapter = roleHistoryAdapterFor(V28_RUNTIME_VERSION);
-/** v28 or v29 (perceptual parts) with a rotation-memory memo, its Terra script and (optionally) the production observer. */
-export const rotationMemoAdapter = (runtimeVersion: typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION, options: AdapterOptions) =>
-  roleHistoryAdapterFor(runtimeVersion, options);
+/** v28 or v29 (perceptual parts) with a rotation-memory memo, its Terra script and the production observer. The observer is required:
+ * a plain createLunaObserver keeps observe.ts's bytes and silently sends the earlier re-observation request even on a v29 turn. */
+export const rotationMemoAdapter = (runtimeVersion: typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION,
+  options: AdapterOptions & { observer: NonNullable<AdapterOptions["observer"]> }) => roleHistoryAdapterFor(runtimeVersion, options);

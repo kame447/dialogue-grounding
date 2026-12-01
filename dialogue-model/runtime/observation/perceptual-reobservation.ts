@@ -1,9 +1,9 @@
 // v29 (perceptual parts, decision 0009): the re-observation request of a v29 turn whose memo carries a rotation memory.
 // observe.ts keeps its bytes (S4 binds the whole file for every earlier version), so the v29 request is built here and sent through
 // the same observer: the same input validation, deadline, abort and parsing (parseReobservation) as every re-observation.
-// Only two things differ from buildReobservationMessages: the usage sentences (the construals are imagined, the regions are parts of a
-// one-colour silhouette with certain geometry, supports and contradicts are facts seen on the outline), and the figures carry the
-// rotation memory's roles layer (each region's place and role in a whole).
+// Only two things differ from buildReobservationMessages: the usage sentences (the construals are prepared hypotheses, the regions are
+// parts of a one-colour silhouette that help find the asked part, supports and contradicts are facts seen on its outline, inner lines
+// only when asked), and the figures carry the rotation memory's roles layer (each region's place and role in a whole).
 import { hasRotationMemory, rotationLegendEntry, withRotationLayer } from "../decision/rotation-memory-guidance.ts";
 import { ownImageMessage } from "../judgment/instructions.mjs";
 import { observationContextMessages, OBSERVATION_TARGETED_INSTRUCTIONS } from "./observe.ts";
@@ -13,9 +13,9 @@ import { hasReviewedOwnParts, PART_OBSERVATION_INSTRUCTIONS, REVIEWED_PART_OBSER
 import type { ReobservationInput } from "./contract.ts";
 
 export const PERCEPTUAL_REOBSERVATION_LAYER = "roles";
-export const PERCEPTUAL_REOBSERVATION_USE = "figuresのrotationのうち、見立て（whole・parts）は向きを変えて見たと想像した記録で、今の画像上の根拠ではありません。" +
-  "図形は一色で塗った影絵で、領域はその輪郭の出っ張りや折れ目から見分けた部分です。領域の形・位置・接続は確かな値として使い、その部分が画像の輪郭でどう見えるかを確かめてください。" +
-  "supportsとcontradictsには、輪郭で確かめた事実だけを書いてください。線の有無を書くのは、線そのものを問われたときだけです。";
+export const PERCEPTUAL_REOBSERVATION_USE = "figuresのrotationのうち、見立て（whole・parts）は事前に用意した仮説で、今の画像上の根拠ではありません。" +
+  "図形は一色で塗った影絵で、領域はその輪郭の出っ張りや折れ目から見分けた部分です。領域の形・位置・接続は、問いが指す部分を画像の上で見つける手がかりに使ってください。" +
+  "supportsとcontradictsには、その部分の輪郭を画像で見て確かめた事実だけを書いてください。図形の内側に線があるかどうかを書くのは、内側の線そのものを問われたときだけです。";
 
 /** The v29 re-observation request. The caller (the observer) has already validated `input` with the re-observation's own checks. */
 export function buildPerceptualReobservationMessages(input: ReobservationInput): ObservationMessage[] {
