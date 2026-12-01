@@ -1,8 +1,8 @@
 {
   "schemaVersion": "parity_live_failure_capture_v1",
-  "baseCommit": "d10c17bba68b0d85c1bd46973fbbb18409904ca6",
+  "baseCommit": "35f75912ceafe3be030584e76e8dacbae7ef64ee",
   "execution": "mock",
-  "fixtureSha256": "5ce5dfa7d570c14189f6d3a0ba8f7e4e94dd2492d18b5400681136a3ad54f28b",
+  "fixtureSha256": "416c66c5d0e1d60d5ff7ae05f90c8daa717d6c9dfdee7453ab9dc8de246ae498",
   "sourceFiles": {
     "dialogue-model/runtime/client.mjs": "5a45abbdf6f2b9978185075df7f11c3d2d898b2b0b2ecf70962fccb21136e0b7",
     "dialogue-model/runtime/config.mjs": "2b6a4ea7a18c088e6ca6bf519537ef51039d71e81872ef26b93eba3739aa98ca",
@@ -61,7 +61,7 @@
     "dialogue-model/runtime/naming-error.mjs": "ce43da93189bd097b53840b9e161ac0bee39a307d30ab27d9ab09e6877f3be08",
     "dialogue-model/runtime/naming-task.mjs": "f8c989a9139a6fe2e2ed89acbb5cb65bb17ab7ccc414196ad03ea66a9d2522c7",
     "dialogue-model/runtime/observation/cache.ts": "adf496011492236e0d4210f0a81177b8aa9a4a69a66618805730c84c098453b5",
-    "dialogue-model/runtime/observation/contract.ts": "94596401c87be7e6db6475a694b26f0360527597b73a4bb9202cebc5a53e01ed",
+    "dialogue-model/runtime/observation/contract.ts": "4536ba0341b6393e99c9b5fe0770c7ed78eb9076ec82259cf8dae70b29083547",
     "dialogue-model/runtime/observation/initial-observation-generation.ts": "56f0c08301c7c3fa244b044d7290d25c5f747cd1e68dff848f78db3fbcb12897",
     "dialogue-model/runtime/observation/observe.ts": "c8f624c73ee69123092219153b9352f4bfe57168a266b5873f921e391dadb9ab",
     "dialogue-model/runtime/observation/part-consumers.ts": "f48c05b8b8cce2b077702d65fac541f87465d5226e867a2d4c669ab39da33ef1",
@@ -101,7 +101,7 @@
     "dialogue-model/runtime/v2/opening-mode.ts": "b6d3bc3fe583f5cb21013bdebf50c8566a0e155a8f6aad22b5b3eaf5523b877c",
     "dialogue-model/runtime/v2/participant-model-pin.ts": "d886915f3179eeddcd3b8b3c35d18a84cf8bcbea811cfb1ad4d2aee5af14d18c",
     "dialogue-model/runtime/v2/prepared-observations.ts": "6ba335e548fd1d106e2a728c1557daf8d86d0dc468b33ff6a964888aec8e16e2",
-    "dialogue-model/runtime/v2/reception.ts": "e196b3a2576c7f3938d671d2d0a9b48b34b3e6b39fec487f480fa26d41c63ca9",
+    "dialogue-model/runtime/v2/reception.ts": "240eea99f2e97b201f6981bf9e95c9ffee5bafb9b85d24531253f2fd9bdfb04e",
     "dialogue-model/runtime/v2/research-deadline-options.ts": "cd1bf3b49547c8d566d2d5f133aec9f8a2aeb146fc6fa5f509d5ca472182eaf6",
     "dialogue-model/runtime/v2/research-generation-client.ts": "9e3511793a2801ec6dc06c9e75daa0654bf47b623db93907547c7e4f8c12ce0f",
     "dialogue-model/runtime/v2/research-profile.ts": "333dfeaf1cdca05cd97d9719c94a5d4b28c75ba3541794a83a855fb97c229e68",
