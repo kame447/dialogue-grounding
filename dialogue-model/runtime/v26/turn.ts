@@ -34,7 +34,7 @@ import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, gateUnifiedNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
-import { hasUnifiedJudgment, isV27Runtime, isV29Runtime } from './profile.ts';
+import { hasPerceptualParts, hasUnifiedJudgment, isV27Runtime, isV30Runtime } from './profile.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
 import { createV26PrivateState, v26DeferredPublicTurns, v26Events, v26Ledger, v26PublicTurns, validateV26PrivateState } from './state.ts';
 import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './state.ts';
@@ -187,7 +187,9 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   // records; every v28 difference below is behind `unified`, so v27 keeps its bytes. v29 = v28 plus the perceptual reading of the
   // rotation memo's regions; every v29 difference is behind `perceptual`, so v28 keeps its bytes.
   const unified = hasUnifiedJudgment(options.runtimeVersion);
-  const perceptualRuntime = isV29Runtime(options.runtimeVersion);
+  const perceptualRuntime = hasPerceptualParts(options.runtimeVersion);
+  // v30 = v29 plus the own image in Terra's generation request and the feature-based naming criterion in Jev's plan (decision 0011).
+  const ownImageRuntime = isV30Runtime(options.runtimeVersion);
   const roleHistory = unified || isV27Runtime(options.runtimeVersion);
   // v27 / v28 / v29 use 2.0's strategy policy; any other runtime must match its policy.
   if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
@@ -442,6 +444,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
           ...(unified ? { unresolvedClaims: memory.unresolvedClaims } : {}) }), publicTurns: planHistory, openIssues,
         eliminationIdentified, namingCandidates: priorNames, slots, agreedNames, strategyPolicy,
         ...(unified ? { unifiedJudgment: true, namedIssues } : {}),
+        ...(ownImageRuntime ? { featureNaming: true as const } : {}),
       }, sharedCall);
       timings.plan = planResponse.evidence.latencyMs ?? 0;
       trace.planEvidence = planResponse.evidence;
@@ -479,7 +482,9 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
           // v27: Terra's own projection (the whole public history in roles and the latest compact memo). Jev's materials above are
           // the shared buildGenerationContext, unchanged; the topic cue reflects this turn's verified partner claims.
           const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn, ...(perceptual ? { observationMemo: memo } : {}) });
-          generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo },
+          generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo,
+            // v30: the trial's own view only (the same image and anchors the observer is bound to), with the perceptual memo.
+            ...(ownImageRuntime && perceptual ? { ownView: { image: own.ownImage, anchors: own.ownAnchors } } : {}) },
             { timeoutMs: timeouts.generationMs, signal });
         } else {
           const restrictions = buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, aiTurn, canPropose });
