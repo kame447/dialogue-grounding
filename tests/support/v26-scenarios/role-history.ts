@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createJevLocalTestClassifier } from "../../../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { createLunaObserver } from "../../../dialogue-model/runtime/observation/observe.ts";
-import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION, V28_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
+import type { ObservationMemo, ObservationObserver } from "../../../dialogue-model/runtime/observation/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION, V28_RUNTIME_VERSION, V29_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26Runtime, V26RuntimeVersion, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26AiPublicResearch } from "../../../dialogue-model/runtime/v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../../../dialogue-model/runtime/v26/state.ts";
@@ -17,8 +18,8 @@ type IntegratedRuntime = ReturnType<typeof createV26TurnRuntime>;
 const timeoutMs = 10_000;
 
 /** v27 Terra answers in plain text. The scripted proposal goes on the private line; a permitted turn without one says "なし". */
-function roleHistoryChat(transport: ReplayTransport) {
-  const shared = scriptedChat(transport);
+function roleHistoryChat(transport: ReplayTransport, chat: Chat) {
+  const shared = chat(transport);
   const plain = transport.chat((phase, body, script) => {
     assert.ok(script.generated, "a generation send needs a scripted answer");
     const { text, proposedName } = script.generated;
@@ -47,12 +48,17 @@ function publicationTrace(runtime: V26Runtime, state: V26PrivateState, runtimeVe
   return record;
 }
 
-/** The same scripted dependencies as the 2.0 adapter, with the v27 (or v28) runtime and its per-question Q classification. Every
+type Chat = (transport: ReplayTransport) => ReturnType<typeof scriptedChat>;
+/** A test that needs a rotation memory pins another memo, scripts Terra's other phases and may supply the production observer. */
+type AdapterOptions = Readonly<{ memo?: ObservationMemo; chat?: Chat; observer?: (transport: ReplayTransport) => ObservationObserver }>;
+
+/** The same scripted dependencies as the 2.0 adapter, with the v27 (or v28 / v29) runtime and its per-question Q classification. Every
  * claim comes from the production path: no AI claim is added by the adapter (v28 records the AI's name proposal itself). */
-const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION): ReplayAdapter => ({
+const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION,
+  { memo = observationMemo, chat = scriptedChat, observer: observerFor }: AdapterOptions = {}): ReplayAdapter => ({
   createRuntime({ strategy, transport }) {
-    const client = roleHistoryChat(transport);
-    const observer = createLunaObserver(scriptedChat(transport), { timeoutMs, now: () => new Date(observationMemo.observedAt) });
+    const client = roleHistoryChat(transport, chat);
+    const observer = observerFor?.(transport) ?? createLunaObserver(chat(transport), { timeoutMs, now: () => new Date(memo.observedAt) });
     const classifier = createJevLocalTestClassifier({ enabled: true,
       ...scriptedJev(transport, "local_classification", (payload, key) => localChoice(payload, key, transport.currentScript().claims)),
     });
@@ -71,7 +77,7 @@ const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | type
     const runtime = createV26TurnRuntime({
       own: { ownImage, ownAnchors: anchors }, strategy, profileSha256: replayProfileSha256, client, classifier,
       strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, runtimeVersion,
-      observer: { ...observer, async observeAll() { return structuredClone(observationMemo); } },
+      observer: { ...observer, async observeAll() { return structuredClone(memo); } },
       planTransport: { choose(input, options) {
         const destination = Object.hasOwn(input.questions, "human_referent") ? prestage : plan;
         return destination.choose(input, options);
@@ -120,3 +126,7 @@ const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | type
 export const roleHistoryAdapter = roleHistoryAdapterFor(V27_RUNTIME_VERSION);
 /** v28 (unified judgment) on the same scripted dependencies. */
 export const unifiedJudgmentAdapter = roleHistoryAdapterFor(V28_RUNTIME_VERSION);
+/** v28 or v29 (perceptual parts) with a rotation-memory memo, its Terra script and the production observer. The observer is required:
+ * a plain createLunaObserver keeps observe.ts's bytes and silently sends the earlier re-observation request even on a v29 turn. */
+export const rotationMemoAdapter = (runtimeVersion: typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION,
+  options: AdapterOptions & { observer: NonNullable<AdapterOptions["observer"]> }) => roleHistoryAdapterFor(runtimeVersion, options);

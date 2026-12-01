@@ -44,12 +44,21 @@ export const V28_PARTICIPANT_PROFILE = "participant_dialogue_v28_unified_judgmen
 export const V28_RUNTIME_VERSION = "dialogue_v28_unified_judgment_v1";
 export const V28_STATE_VERSION = "dialogue_v28_state_v1";
 export const V28_MEMORY_VERSION = "v28_memory_v1";
+/** v29 (2026-12-01, perceptual parts, decision 0009): v28 plus one change of how the prepared rotation memo is read. Its regions are
+ * perceived groupings of the silhouette, not drawn lines, so the AI may say a part looks like a square or a parallelogram from the outer
+ * shape; only a question about the lines themselves (or a real difference of appearance) is about lines. The uptake may leave misfits
+ * empty instead of inventing one, the re-observation and its need question say the same, and Terra's memo shows the perceived parts.
+ * Separate profile, runtime and generation versions, so v28 receptions, requests and records keep their bytes; the state and memory
+ * versions and the strategy policy are v28's (an empty misfits list of a partner reading is the only new memory value). */
+export const V29_PARTICIPANT_PROFILE = "participant_dialogue_v29_perceptual_parts";
+export const V29_RUNTIME_VERSION = "dialogue_v29_perceptual_parts_v1";
+export const V29_GENERATION_VERSION = "terra_generation_v29_perceptual_parts_v1";
 export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE |
-  typeof V27_PARTICIPANT_PROFILE | typeof V28_PARTICIPANT_PROFILE;
+  typeof V27_PARTICIPANT_PROFILE | typeof V28_PARTICIPANT_PROFILE | typeof V29_PARTICIPANT_PROFILE;
 export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION |
-  typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION;
+  typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION;
 export type V26StrategyPolicy = typeof V26_STRATEGY_POLICY | typeof V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
-export type V26GenerationVersion = typeof V26_GENERATION_VERSION | typeof V27_GENERATION_VERSION;
+export type V26GenerationVersion = typeof V26_GENERATION_VERSION | typeof V27_GENERATION_VERSION | typeof V29_GENERATION_VERSION;
 export type V26StateVersion = typeof V26_STATE_VERSION | typeof V27_STATE_VERSION | typeof V28_STATE_VERSION;
 export type V26MemoryVersion = typeof V26_MEMORY_VERSION | typeof V28_MEMORY_VERSION;
 
@@ -483,8 +492,11 @@ export type BuildTroubleCandidates = (input: Readonly<{
 export type RunUptake = (client: ChatClientLike, input: Readonly<{
   latestHuman: readonly PublicTurn[]; recent: readonly PublicTurn[]; rotationMemory: unknown; memory: V26Memory;
   slots: readonly FigureId[]; aiTurn: Turn;
+  /** v29 only: set by the turn runtime of a v29 reception whose memo carries a rotation memory (the perceptual reading of its regions).
+   * Absent, the request and the reading of the reply keep the earlier bytes. */
+  perceptualParts?: true;
 }>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<UptakeResult>;
-export type BuildReobservationNeedQuestion = (undecidable: UptakeResult["undecidable"], slots: readonly FigureId[]) =>
+export type BuildReobservationNeedQuestion = (undecidable: UptakeResult["undecidable"], slots: readonly FigureId[], perceptualParts?: boolean) =>
   Readonly<{ key: string; prompt: string; choices: readonly string[] }> | null;
 export type ReadReobservationNeed = (answer: unknown, undecidable: UptakeResult["undecidable"]) => ReobservationNeed;
 
@@ -511,6 +523,7 @@ export type HumanSignal = Readonly<{ turn: Turn; status: "ok" | "failed"; signal
 export type RunPrestageJev = (transport: PlanTransport, input: Readonly<{
   latestHuman: HumanBatchTurn; publicTurns: readonly PublicTurn[]; memoState: string; slots: readonly FigureId[];
   undecidable: UptakeResult["undecidable"];
+  perceptualParts?: boolean;
   /** v1.10: every human utterance since the last AI publication (one signal question each; usually one). */
   batch: readonly HumanBatchTurn[];
 }>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<Readonly<{

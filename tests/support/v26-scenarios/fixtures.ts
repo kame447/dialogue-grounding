@@ -29,7 +29,9 @@ export type ScriptedTurn = Readonly<{
   claims: readonly ScriptedClaim[];
   humanSignals?: readonly HumanSignalKind[];
   uptake?: (humanTurn: number) => Omit<UptakeResult, "latencyMs"> | string;
-  reobservation?: "fail";
+  /** The prestage Jev asks for a re-observation of the first candidate; "fail" makes the scripted Terra answer unreadable, "ok" leaves
+   * the answer to a test's own observer. */
+  reobservation?: "fail" | "ok";
   plan?: Readonly<{ trouble?: TroubleMove; issueLeads?: readonly ScriptedIssueLead[]; destinationFigure?: string;
     naming?: ScriptedName; humanLead?: V26Plan["humanLead"]; close?: boolean; failed?: true }>;
   generated?: Readonly<{ text: string | Readonly<Record<Strategy, string>>; proposedName: { figure: string; name: string } | null }>;

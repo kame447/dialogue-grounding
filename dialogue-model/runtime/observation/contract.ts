@@ -47,6 +47,9 @@ export type ReobservationInput = ObservationInput & {
   memo: ObservationMemo;
   figureIds: readonly string[];
   issue: ObservationIssue;
+  /** v29 only (a v29 turn whose memo carries a rotation memory): the observer sends the perceptual request
+   * (perceptual-reobservation.ts). Absent, the request keeps the earlier bytes. */
+  perceptualParts?: true;
 };
 export type ObservationOptions = { signal?: AbortSignal; timeoutMs?: number };
 export type ObservationObserver = {

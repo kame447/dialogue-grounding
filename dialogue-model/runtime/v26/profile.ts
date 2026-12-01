@@ -6,6 +6,7 @@ import {
   V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
   V27_GENERATION_VERSION, V27_PARTICIPANT_PROFILE, V27_RUNTIME_VERSION,
   V27_STATE_VERSION, V28_MEMORY_VERSION, V28_PARTICIPANT_PROFILE, V28_RUNTIME_VERSION, V28_STATE_VERSION,
+  V29_GENERATION_VERSION, V29_PARTICIPANT_PROFILE, V29_RUNTIME_VERSION,
 } from './contract.ts';
 import type {
   V26GenerationVersion, V26MemoryVersion, V26ParticipantProfileId, V26RuntimeVersion, V26StateVersion, V26StrategyPolicy,
@@ -16,9 +17,10 @@ type V26ProfileVersions = Readonly<{
   memoryVersion: V26MemoryVersion;
 }>;
 
-/** The versions a reception on the v26 runtime (v26 1.x / 2.0, v27 and v28) pins at approval. 1.x and 2.0 keep their values; v27 (role
- * history) keeps 2.0's strategy policy (the same Jev questions and intervention) with its own runtime, generation and state versions;
- * v28 (unified judgment) keeps v27's generation version and strategy policy with its own runtime, state and memory versions. */
+/** The versions a reception on the v26 runtime (v26 1.x / 2.0, v27, v28 and v29) pins at approval. 1.x and 2.0 keep their values; v27
+ * (role history) keeps 2.0's strategy policy (the same Jev questions and intervention) with its own runtime, generation and state
+ * versions; v28 (unified judgment) keeps v27's generation version and strategy policy with its own runtime, state and memory versions;
+ * v29 (perceptual parts) keeps v28's strategy policy, state and memory versions with its own runtime and generation versions. */
 const PROFILE_VERSIONS: Readonly<Record<V26ParticipantProfileId, V26ProfileVersions>> = Object.freeze({
   [V26_PARTICIPANT_PROFILE]: Object.freeze({ runtimeVersion: V26_RUNTIME_VERSION, generationVersion: V26_GENERATION_VERSION,
     strategyPolicy: V26_STRATEGY_POLICY, stateVersion: V26_STATE_VERSION, memoryVersion: V26_MEMORY_VERSION }),
@@ -31,11 +33,14 @@ const PROFILE_VERSIONS: Readonly<Record<V26ParticipantProfileId, V26ProfileVersi
   [V28_PARTICIPANT_PROFILE]: Object.freeze({ runtimeVersion: V28_RUNTIME_VERSION,
     generationVersion: V27_GENERATION_VERSION, strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
     stateVersion: V28_STATE_VERSION, memoryVersion: V28_MEMORY_VERSION }),
+  [V29_PARTICIPANT_PROFILE]: Object.freeze({ runtimeVersion: V29_RUNTIME_VERSION,
+    generationVersion: V29_GENERATION_VERSION, strategyPolicy: V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY,
+    stateVersion: V28_STATE_VERSION, memoryVersion: V28_MEMORY_VERSION }),
 });
 
 export function isV26ParticipantProfile(value: unknown): value is V26ParticipantProfileId {
   return value === V26_PARTICIPANT_PROFILE || value === V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE ||
-    value === V27_PARTICIPANT_PROFILE || value === V28_PARTICIPANT_PROFILE;
+    value === V27_PARTICIPANT_PROFILE || value === V28_PARTICIPANT_PROFILE || value === V29_PARTICIPANT_PROFILE;
 }
 
 export function v26ProfileVersions(profile: V26ParticipantProfileId = V26_PARTICIPANT_PROFILE): V26ProfileVersions {
@@ -43,7 +48,7 @@ export function v26ProfileVersions(profile: V26ParticipantProfileId = V26_PARTIC
   return PROFILE_VERSIONS[profile];
 }
 
-/** 1.x / 2.0 only (the policy alone names the runtime there); v27 and v28 share 2.0's policy, so their callers pass the runtime version. */
+/** 1.x / 2.0 only (the policy alone names the runtime there); v27, v28 and v29 share 2.0's policy, so their callers pass the runtime version. */
 export function v26RuntimeVersion(policy: V26StrategyPolicy): V26RuntimeVersion {
   return policy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
 }
@@ -55,6 +60,16 @@ export function isV27Runtime(version: unknown): version is typeof V27_RUNTIME_VE
 /** v28 (unified judgment): the role-history Terra request of v27 plus the v28 recognition and records. */
 export function isV28Runtime(version: unknown): version is typeof V28_RUNTIME_VERSION {
   return version === V28_RUNTIME_VERSION;
+}
+
+/** v29 (perceptual parts): v28 plus the perceptual reading of the rotation memo's regions. */
+export function isV29Runtime(version: unknown): version is typeof V29_RUNTIME_VERSION {
+  return version === V29_RUNTIME_VERSION;
+}
+
+/** Every runtime with the v28 recognition and records (v28 and v29). */
+export function hasUnifiedJudgment(version: unknown): version is typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION {
+  return isV28Runtime(version) || isV29Runtime(version);
 }
 
 export function v26ParticipantProfile(profile: Pick<ResearchTrialProfileV3, 'lunaRequest' | 'timeouts'>,

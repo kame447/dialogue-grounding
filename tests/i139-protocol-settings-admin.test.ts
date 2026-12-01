@@ -78,6 +78,7 @@ test('settings show the deployment dialogue version for new approvals without sa
     ['participant_dialogue_v26_issue_independence', 'v26_issue_independence'],
     ['participant_dialogue_v27_role_history', 'v27_role_history'],
     ['participant_dialogue_v28_unified_judgment', 'v28_unified_judgment'],
+    ['participant_dialogue_v29_perceptual_parts', 'v29_perceptual_parts'],
     [undefined, '未設定（旧方式）'],
     ['<invalid-profile>', '不明（設定値不正）'],
   ] as const) {

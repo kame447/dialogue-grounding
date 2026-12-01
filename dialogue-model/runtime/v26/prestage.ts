@@ -202,7 +202,7 @@ export const runPrestageJev: RunPrestageJev = async (transport, input, options) 
     if (options.signal?.aborted || input.slots.includes(NONE) || input.slots.includes(MULTIPLE) || new Set(input.slots).size !== input.slots.length) return failed();
     const figures = input.slots.map((figureId, index) => ({ label: `figure_${index}`, figureId }));
     const choices = [...figures.map(figure => figure.label), NONE, MULTIPLE];
-    const need = buildReobservationNeedQuestion(input.undecidable, input.slots);
+    const need = buildReobservationNeedQuestion(input.undecidable, input.slots, input.perceptualParts);
     const humanBatch = input.batch.map(({ turn, text }) => ({ turn, text }));
     const signalKeys = humanBatch.map((_, index) => `human_signal_${index}`);
     const questions = {

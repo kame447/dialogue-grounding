@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { jevChoiceAnswersValid } from '../decision/jev-choice-response.ts';
+import { hasRotationMemory } from '../decision/rotation-memory-guidance.ts';
 import { stageMemory } from '../judgment/memory.mjs';
 import { literalSpan } from '../judgment/public-evidence.mjs';
 import type { AiPublicResearch, LocalClaimView, LocalGroundingOptions } from '../local-grounding/contract.ts';
@@ -33,7 +34,7 @@ import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, gateUnifiedNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
-import { isV27Runtime, isV28Runtime } from './profile.ts';
+import { hasUnifiedJudgment, isV27Runtime, isV29Runtime } from './profile.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
 import { createV26PrivateState, v26DeferredPublicTurns, v26Events, v26Ledger, v26PublicTurns, validateV26PrivateState } from './state.ts';
 import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './state.ts';
@@ -59,7 +60,8 @@ export type V26TurnOptions = {
   strategyPolicy?: V26StrategyPolicy;
   /** v27: the pinned runtime version (from the profile). Absent = the 1.x / 2.0 runtime named by strategyPolicy, as before.
    * V27_RUNTIME_VERSION (with 2.0's policy) selects the role-history Terra request; Jev's requests do not change.
-   * V28_RUNTIME_VERSION (with 2.0's policy) keeps v27's Terra request and adds the v28 recognition and records (contract.ts). */
+   * V28_RUNTIME_VERSION (with 2.0's policy) keeps v27's Terra request and adds the v28 recognition and records (contract.ts).
+   * V29_RUNTIME_VERSION (with 2.0's policy) is v28 plus the perceptual reading of the rotation memo's regions (decision 0009). */
   runtimeVersion?: V26RuntimeVersion;
 };
 
@@ -182,10 +184,12 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   const issueScoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
   const policyRuntime = issueScoped ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
   // v28 = v27 (2.0's Jev questions and intervention with the role-history Terra request) plus the unified-judgment recognition and
-  // records; every v28 difference below is behind `unified`, so v27 keeps its bytes.
-  const unified = isV28Runtime(options.runtimeVersion);
+  // records; every v28 difference below is behind `unified`, so v27 keeps its bytes. v29 = v28 plus the perceptual reading of the
+  // rotation memo's regions; every v29 difference is behind `perceptual`, so v28 keeps its bytes.
+  const unified = hasUnifiedJudgment(options.runtimeVersion);
+  const perceptualRuntime = isV29Runtime(options.runtimeVersion);
   const roleHistory = unified || isV27Runtime(options.runtimeVersion);
-  // v27 / v28 use 2.0's strategy policy; any other runtime must match its policy.
+  // v27 / v28 / v29 use 2.0's strategy policy; any other runtime must match its policy.
   if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
     throw new JevTurnError('invalid_state');
   }
@@ -262,6 +266,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       abortIf(signal);
       let memo = state.observationMemo;
       if (!memo || state.deferredAiExtraction) throw new JevTurnError('invalid_state');
+      const perceptual = perceptualRuntime && hasRotationMemory(memo);
       const lastAi = events.filter(event => event.speaker === 'ai').at(-1)?.seq ?? 0;
       const turns = v26PublicTurns(events, turnIndex);
       const humanBatch = events.filter(event => event.seq > lastAi && event.speaker === 'human')
@@ -329,10 +334,12 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
           getMemo: () => memo!, timeoutMs: timeouts.localMs, researchLimits: options.researchLimits, holistic: true,
         }),
       };
+      const uptakeInput = { latestHuman: recent.filter(turn => turn.turn > lastAi && turn.speaker === 'human'),
+        recent, rotationMemory: memo, memory, slots, aiTurn, ...(perceptual ? { perceptualParts: true as const } : {}) };
+      const uptakeOptions = { timeoutMs: timeouts.localMs, signal };
       const [extraction, uptake] = await Promise.all([
         extractHumanBatch({ localGrounding: local }, { batch: humanBatch, publicTurns: turns, observationMemo: memo, graph: state.graph, slots, signal }),
-        runUptake(countedClient, { latestHuman: recent.filter(turn => turn.turn > lastAi && turn.speaker === 'human'),
-          recent, rotationMemory: memo, memory, slots, aiTurn }, { timeoutMs: timeouts.localMs, signal }),
+        runUptake(countedClient, uptakeInput, uptakeOptions),
       ]);
       trace.local = projectedLocal(extraction);
       trace.uptake = uptake;
@@ -374,6 +381,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       const prestage = await runPrestageJev(countedTransport, {
         latestHuman: humanBatch.at(-1)!, batch: humanBatch, publicTurns: recent,
         memoState: JSON.stringify({ memo: view().memo, claims: verifiedHuman, agreedNames }), slots, undecidable: uptake.undecidable,
+        ...(perceptual ? { perceptualParts: true } : {}),
       }, sharedCall);
       trace.prestage = prestage;
       trace.reobservationNeed = prestage.reobservationNeed;
@@ -387,7 +395,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
           const issue = { aspect: 'construal' as const, question: need.point, partnerConstrual: null };
           const deadline = AbortSignal.timeout(timeouts.observationMs);
           counts.terra++;
-          const result = await observer.reobserve({ ...own, memo: structuredClone(memo), figureIds: [need.figureId], issue }, {
+          const result = await observer.reobserve({ ...own, memo: structuredClone(memo), figureIds: [need.figureId], issue, ...(perceptual ? { perceptualParts: true as const } : {}) }, {
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline, timeoutMs: timeouts.observationMs,
           });
           abortIf(signal);
@@ -470,7 +478,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         if (roleHistory) {
           // v27: Terra's own projection (the whole public history in roles and the latest compact memo). Jev's materials above are
           // the shared buildGenerationContext, unchanged; the topic cue reflects this turn's verified partner claims.
-          const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn });
+          const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn, ...(perceptual ? { observationMemo: memo } : {}) });
           generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo },
             { timeoutMs: timeouts.generationMs, signal });
         } else {
