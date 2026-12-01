@@ -15,11 +15,12 @@ import { pathToFileURL } from "node:url";
 import { V26_GENERATION_VERSION, V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION,
   V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_PARTICIPANT_PROFILE, V27_GENERATION_VERSION, V27_PARTICIPANT_PROFILE,
   V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION, V26_STATE_VERSION, V26_STRATEGY_POLICY,
-  V28_PARTICIPANT_PROFILE, V28_RUNTIME_VERSION, V28_STATE_VERSION } from "../v26/contract.ts";
+  V28_PARTICIPANT_PROFILE, V28_RUNTIME_VERSION, V28_STATE_VERSION, V29_GENERATION_VERSION, V29_PARTICIPANT_PROFILE,
+  V29_RUNTIME_VERSION } from "../v26/contract.ts";
 
 const ACTIONS = Object.freeze(["accept", "propose_name", "confirm", "repair", "defer", "revisit", "agree", "move_on", "close"]);
 const isV26Runtime = (version) => version === V26_RUNTIME_VERSION || version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION ||
-  version === V27_RUNTIME_VERSION || version === V28_RUNTIME_VERSION;
+  version === V27_RUNTIME_VERSION || version === V28_RUNTIME_VERSION || version === V29_RUNTIME_VERSION;
 const isV26Policy = (policy) => policy === V26_STRATEGY_POLICY || policy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
 
 /** Version markers are sufficient even for a run with no completed turns. */
@@ -31,8 +32,9 @@ export function hasV26ActionRecord(record) {
   return options?.participantDialogueProfile === V26_PARTICIPANT_PROFILE ||
     options?.participantDialogueProfile === V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE ||
     options?.participantDialogueProfile === V27_PARTICIPANT_PROFILE || options?.participantDialogueProfile === V28_PARTICIPANT_PROFILE ||
-    isV26Runtime(options?.runtimeVersion) ||
+    options?.participantDialogueProfile === V29_PARTICIPANT_PROFILE || isV26Runtime(options?.runtimeVersion) ||
     options?.generationVersion === V26_GENERATION_VERSION || options?.generationVersion === V27_GENERATION_VERSION ||
+    options?.generationVersion === V29_GENERATION_VERSION ||
     isV26Policy(options?.strategyPolicy) ||
     state?.schemaVersion === V26_STATE_VERSION || state?.schemaVersion === V27_STATE_VERSION ||
     state?.schemaVersion === V28_STATE_VERSION || isV26Policy(state?.strategyPolicy) ||

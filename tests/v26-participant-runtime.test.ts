@@ -7,13 +7,14 @@ import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scat
 import { rotationMemoryPin } from '../dialogue-model/runtime/stimuli/rotation-memory.ts';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
 import { approveReception, canonicalReceptionProtocolV2, createReception, PILOT012_V25_PARTICIPANT_PROFILE, PILOT012_V26_PARTICIPANT_PROFILE,
-  PILOT012_V27_PARTICIPANT_PROFILE, PILOT012_V28_PARTICIPANT_PROFILE, receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
+  PILOT012_V27_PARTICIPANT_PROFILE, PILOT012_V28_PARTICIPANT_PROFILE, PILOT012_V29_PARTICIPANT_PROFILE, receptionProtocolSha256,
+  validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
 import { SCRIPTED_OPENING_MODE } from '../dialogue-model/runtime/v2/opening-mode.ts';
 import { researchTrialProfileV3 } from '../dialogue-model/runtime/v2/research-profile.ts';
 import { V26_PARTICIPANT_PROFILE, V27_PARTICIPANT_PROFILE as roleHistoryProfile,
   V26_STATE_VERSION, V27_GENERATION_VERSION, V28_MEMORY_VERSION, V28_PARTICIPANT_PROFILE, V28_RUNTIME_VERSION,
-  V28_STATE_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
+  V28_STATE_VERSION, V29_GENERATION_VERSION, V29_PARTICIPANT_PROFILE, V29_RUNTIME_VERSION } from '../dialogue-model/runtime/v26/contract.ts';
 import type { V26ParticipantProfileId } from '../dialogue-model/runtime/v26/contract.ts';
 import { validateV26Record } from '../dialogue-model/runtime/v26/state.ts';
 import { ParticipantUsageLedger } from '../dialogue-model/runtime/web/participant-usage.ts';
@@ -343,6 +344,7 @@ test('the reception module and the v26 contract name the same profile', () => {
   assert.equal(PILOT012_V26_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE);
   assert.equal(PILOT012_V27_PARTICIPANT_PROFILE, roleHistoryProfile);
   assert.equal(PILOT012_V28_PARTICIPANT_PROFILE, V28_PARTICIPANT_PROFILE);
+  assert.equal(PILOT012_V29_PARTICIPANT_PROFILE, V29_PARTICIPANT_PROFILE);
 });
 
 test('v28 approval pins rotation memory and the Worker initializes and restores the v28 state', async t => {
@@ -362,6 +364,31 @@ test('v28 approval pins rotation memory and the Worker initializes and restores 
   assert.equal(matchesWorkerDialogueProfile(V28_PARTICIPANT_PROFILE, initial), true);
   assert.equal(matchesWorkerDialogueProfile(roleHistoryProfile, initial), false);
   validateV26Record(initial, 'repair-first', initial.options.profileSha256, V28_PARTICIPANT_PROFILE);
+  task.stopForAdmin();
+
+  const restored = await fixture.create(initial);
+  t.after(() => restored.stopForAdmin());
+  assert.deepEqual(fixture.read().queueState.privateState, initial.queueState.privateState);
+  assert.deepEqual(fixture.calls, []);
+});
+
+test('v29 approval pins rotation memory and the Worker initializes v29 on the v28 state and restores it', async t => {
+  const fixture = await setup(V29_PARTICIPANT_PROFILE);
+  const { rotationMemory, ...unpinned } = fixture.plan;
+  assert.equal(fixture.plan.participantDialogueProfile, V29_PARTICIPANT_PROFILE);
+  assert.deepEqual(rotationMemory, rotationMemoryPin());
+  assert.throws(() => validateReceptionPlan(unpinned));
+
+  const task = await fixture.create();
+  t.after(() => task.stopForAdmin());
+  const initial = fixture.read();
+  assert.equal(initial.options.runtimeVersion, V29_RUNTIME_VERSION);
+  assert.equal(initial.options.generationVersion, V29_GENERATION_VERSION);
+  assert.equal(initial.queueState.privateState.schemaVersion, V28_STATE_VERSION);
+  assert.equal(initial.queueState.privateState.memory.version, V28_MEMORY_VERSION);
+  assert.equal(matchesWorkerDialogueProfile(V29_PARTICIPANT_PROFILE, initial), true);
+  assert.equal(matchesWorkerDialogueProfile(V28_PARTICIPANT_PROFILE, initial), false);
+  validateV26Record(initial, 'repair-first', initial.options.profileSha256, V29_PARTICIPANT_PROFILE);
   task.stopForAdmin();
 
   const restored = await fixture.create(initial);

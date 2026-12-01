@@ -34,14 +34,14 @@ import { buildGenerationContext } from './memo-view.ts';
 import { gateNamingMoves, gateUnifiedNamingMoves, matchesEliminationScope } from './naming-gate.ts';
 import { requestPlan } from './plan.ts';
 import { extractHumanBatch, runPrestageJev, withVerifiedAnswerQuotes } from './prestage.ts';
-import { isV27Runtime, isV28Runtime } from './profile.ts';
+import { hasUnifiedJudgment, isV27Runtime, isV29Runtime } from './profile.ts';
 import { linkQuestionsAndAnswers } from './qa-link.ts';
 import { createV26PrivateState, v26DeferredPublicTurns, v26Events, v26Ledger, v26PublicTurns, validateV26PrivateState } from './state.ts';
 import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './state.ts';
 import { requestTerraGeneration } from './terra-generation.ts';
 import { buildTerraMemo } from './terra-memo.ts';
 import { buildTroubleCandidates } from './troubles.ts';
-import { runSelectiveUptake, runUptake } from './uptake.ts';
+import { runUptake } from './uptake.ts';
 
 export type V26TurnOptions = {
   own: ObservationInput;
@@ -183,8 +183,10 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
   const issueScoped = strategyPolicy === V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
   const policyRuntime = issueScoped ? V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION : V26_RUNTIME_VERSION;
   // v28 = v27 (2.0's Jev questions and intervention with the role-history Terra request) plus the unified-judgment recognition and
-  // records; every v28 difference below is behind `unified`, so v27 keeps its bytes.
-  const unified = isV28Runtime(options.runtimeVersion);
+  // records; every v28 difference below is behind `unified`, so v27 keeps its bytes. v29 = v28 plus the perceptual reading of the
+  // rotation memo's regions; every v29 difference is behind `perceptual`, so v28 keeps its bytes.
+  const unified = hasUnifiedJudgment(options.runtimeVersion);
+  const perceptualRuntime = isV29Runtime(options.runtimeVersion);
   const roleHistory = unified || isV27Runtime(options.runtimeVersion);
   // v27 / v28 use 2.0's strategy policy; any other runtime must match its policy.
   if (roleHistory ? !issueScoped : options.runtimeVersion !== undefined && options.runtimeVersion !== policyRuntime) {
@@ -263,7 +265,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       abortIf(signal);
       let memo = state.observationMemo;
       if (!memo || state.deferredAiExtraction) throw new JevTurnError('invalid_state');
-      const perceptual = unified && hasRotationMemory(memo);
+      const perceptual = perceptualRuntime && hasRotationMemory(memo);
       const lastAi = events.filter(event => event.speaker === 'ai').at(-1)?.seq ?? 0;
       const turns = v26PublicTurns(events, turnIndex);
       const humanBatch = events.filter(event => event.seq > lastAi && event.speaker === 'human')
@@ -332,19 +334,16 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         }),
       };
       const uptakeInput = { latestHuman: recent.filter(turn => turn.turn > lastAi && turn.speaker === 'human'),
-        recent, rotationMemory: memo, memory, slots, aiTurn };
+        recent, rotationMemory: memo, memory, slots, aiTurn, ...(perceptual ? { perceptualParts: true as const } : {}) };
       const uptakeOptions = { timeoutMs: timeouts.localMs, signal };
       const [extraction, uptake] = await Promise.all([
         extractHumanBatch({ localGrounding: local }, { batch: humanBatch, publicTurns: turns, observationMemo: memo, graph: state.graph, slots, signal }),
-        perceptual ? runSelectiveUptake(countedTransport, countedClient, uptakeInput,
-          { ...uptakeOptions, gateTimeoutMs: Math.min(1000, timeouts.decisionMs) })
-          : runUptake(countedClient, uptakeInput, uptakeOptions),
+        runUptake(countedClient, uptakeInput, uptakeOptions),
       ]);
       trace.local = projectedLocal(extraction);
       trace.uptake = uptake;
       timings.local = extraction.latencyMs ?? 0;
       timings.uptake = uptake.latencyMs ?? 0;
-      if (uptake.gateLatencyMs !== undefined) timings.uptakeGate = uptake.gateLatencyMs;
       abortIf(signal);
       let graph = extraction.graphUpdate as V26Graph;
       if (graph.lastTurn < first.turn) graph = previewReferenceUpdate(graph, pre.update, { publicTurns: throughFirst });

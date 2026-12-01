@@ -5,6 +5,7 @@ import {
   OBSERVATION_MEMO_VERSION, snapshotObservationInput, validateObservationMemo,
 } from './observe.ts';
 import type { ObservationMessage } from './observe.ts';
+import { buildPerceptualReobservationMessages } from './perceptual-reobservation.ts';
 import type { ObservationInput, ObservationMemo, ObservationObserver, ObservationOptions } from './contract.ts';
 import { INITIAL_OBSERVATION_STRUCTURED_V2,
   type InitialObservationGeneration } from './initial-observation-generation.ts';
@@ -125,8 +126,8 @@ export function createWorkerTerraObserver({ modelPin, own, visual, cache, timeou
   const checkOwn = (input: ObservationInput) => {
     if (JSON.stringify(ownProjection(input)) !== boundJson) throw new ObservationError('invalid_input');
   };
-  const observer = createLunaObserver({
-    async complete(messages, { signal, phase }) {
+  const client = {
+    async complete(messages: ObservationMessage[], { signal, phase }: { signal: AbortSignal; phase: string }) {
       const generation = phase === 'observation_initial' ? initialObservationGeneration : undefined;
       const requestMessages: ObservationMessage[] = generation === INITIAL_OBSERVATION_STRUCTURED_V2
         ? [{ role: 'system', content: observationInitialInstructions(bound.ownAnchors.length, generation) }, ...messages.slice(1)] : messages;
@@ -142,7 +143,8 @@ export function createWorkerTerraObserver({ modelPin, own, visual, cache, timeou
       }
       return { text: providerText(response.data, terraModelId, generation) };
     },
-  }, { timeoutMs, now, researchLimits });
+  };
+  const observer = createLunaObserver(client, { timeoutMs, now, researchLimits });
 
   let keyPromise: Promise<string> | undefined;
 
@@ -186,8 +188,12 @@ export function createWorkerTerraObserver({ modelPin, own, visual, cache, timeou
     async reobserve(input, options) {
       checkAbort(options);
       checkOwn(input);
-      return observer.reobserve({ ...bound, memo: input.memo, figureIds: input.figureIds, issue: input.issue,
-        ...(input.perceptualParts === true ? { perceptualParts: true as const } : {}) }, options);
+      const target = { ...bound, memo: input.memo, figureIds: input.figureIds, issue: input.issue };
+      if (input.perceptualParts !== true) return observer.reobserve(target, options);
+      // v29: the same observer (validation, deadline, abort, parsing); its client sends the perceptual request instead of the
+      // earlier one, built from the target the observer has just validated. observe.ts keeps its bytes for every earlier version.
+      return createLunaObserver({ complete: (_earlier, call) => client.complete(buildPerceptualReobservationMessages(target), call) },
+        { timeoutMs, now, researchLimits }).reobserve(target, options);
     },
   };
 }
