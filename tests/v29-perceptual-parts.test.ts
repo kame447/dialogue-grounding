@@ -48,8 +48,10 @@ const update: UptakeUpdate = { figureId: a, noun: "頭が四角い動物", descr
 const options = { timeoutMs: 1000 };
 const pin = validateParticipantModelPin({ schemaVersion: "participant_model_pin_v3", terraModelId: "gpt-6.1-terra-2026-11-01",
   jevModelId: "typesafe/jev-1.14-20261014" });
-const PERCEPTUAL_UPTAKE = /内部に実線がないことだけを反証やundecidableにしない/u;
-const PERCEPTUAL_GENERATION = /内部線が見えなくてもそのように見えると答えられます/u;
+const PERCEPTUAL_UPTAKE = /図形は一色で塗った影絵です。領域は、その輪郭の出っ張りや折れ目から見分けた部分で/u;
+const PERCEPTUAL_GENERATION = /その形や大きさは自分に見えている形として答えてかまいません/u;
+const EARLIER_LINE_SENTENCE = "分割された領域の内部境界を、画像に見える線として扱わないでください。";
+const EARLIER_TERRA_CLAUSE = "補助上の分け方を画像に見える境界とせず、";
 const systemOf = (body: string) => (JSON.parse(body) as { messages: { role: string; content: string }[] }).messages[0].content;
 
 test("v29 registers its own profile, runtime and generation versions on v28's state, memory and strategy policy", () => {
@@ -71,10 +73,13 @@ test("the v29 uptake reads the regions perceptually and keeps an empty misfits l
   const perceptual = await runUptake(client({ status: "ok", updates: [update], undecidable: [] }), { ...input, perceptualParts: true }, options);
   assert.equal(perceptual.status, "ok");
   assert.match(sent[0], PERCEPTUAL_UPTAKE);
-  // The one sentence that required a misfit for every reading is replaced (not left beside the new one).
-  assert.doesNotMatch(sent[0], /どちらも合う点と合わない点を一つ以上書いてください。/u);
-  assert.match(sent[0], /相手の見方と実際に食い違う点だけをmisfitsに書いてください。なければ空配列です。/u);
-  assert.match(sent[0], /名前だけでもその見方で自分の図形を見直してください/u);
+  // Written out in full: the sentences that required a misfit and that named internal lines are gone, not left beside the new ones.
+  assert.ok(!sent[0].includes("どちらも合う点と合わない点を一つ以上書いてください。"));
+  assert.ok(!sent[0].includes(EARLIER_LINE_SENTENCE));
+  assert.doesNotMatch(sent[0], /境界|実線|内部線/u);
+  assert.match(sent[0], /合わない点は、相手が述べた特徴と領域の値や輪郭が実際に違うときだけ書き、なければ空の配列にしてください。/u);
+  assert.match(sent[0], /自分の画像の輪郭を見直せば決まる点だけを、updates の根拠にせず undecidable に入れてください。/u);
+  assert.match(sent[0], /初めて出た名詞での命名は、新しい見立てとして検討してください。/u);
   const next = applyUptake(memory, perceptual, 3);
   assert.ok(next.own.some(entry => entry.noun === update.noun && entry.misfits.length === 0));
   assert.doesNotThrow(() => validateV26Memory(next, slots, V28_MEMORY_VERSION));
@@ -83,7 +88,8 @@ test("the v29 uptake reads the regions perceptually and keeps an empty misfits l
     { ...input, perceptualParts: true }, options)).status, "failed");
   // v28 (no flag) keeps its request and still requires a misfit.
   assert.equal((await runUptake(client({ status: "ok", updates: [update], undecidable: [] }), input, options)).status, "failed");
-  assert.doesNotMatch(sent.at(-1)!, /内部に実線/u);
+  assert.ok(sent.at(-1)!.includes(EARLIER_LINE_SENTENCE));
+  assert.doesNotMatch(sent.at(-1)!, PERCEPTUAL_UPTAKE);
 });
 
 test("Terra's v29 memo shows the perceived parts and says a part may look square without a drawn line", () => {
@@ -96,13 +102,19 @@ test("Terra's v29 memo shows the perceived parts and says a part may look square
   };
   const messages = terraMessages(memo);
   assert.match(messages[0].content, PERCEPTUAL_GENERATION);
-  assert.match(messages[0].content, /相手の見方と違うなら、実際に異なる点を自然に伝えてください/u);
-  assert.match(messages.at(-1)!.content, /見た目の部分（実線ではないまとまり）：P1：右上寄りの正方形/u);
+  assert.ok(!messages[0].content.includes(EARLIER_TERRA_CLAUSE));
+  // No instruction about voicing a disagreement: the turn directive keeps the weight it had (the bypass condition's hold and carry).
+  assert.doesNotMatch(messages[0].content, /違うなら|異なる点を/u);
+  assert.match(messages.at(-1)!.content, /\n部分：P1：右上寄りの正方形/u);
   assert.match(messages.at(-1)!.content, /接する部分：P2/u);
   // Without the v29 memo (v27 / v28) Terra keeps the earlier instructions and shape line.
   const earlier = terraMessages();
   assert.doesNotMatch(earlier[0].content, PERCEPTUAL_GENERATION);
+  assert.ok(earlier[0].content.includes(EARLIER_TERRA_CLAUSE));
   assert.match(earlier.at(-1)!.content, /形：補助メモ上の分け方では/u);
+  // Apart from the one common line, v29 and v28 send the same instruction messages.
+  assert.deepEqual(messages[0].content.split("\n").filter(line => !PERCEPTUAL_GENERATION.test(line)),
+    earlier[0].content.split("\n").filter(line => !line.includes(EARLIER_TERRA_CLAUSE)));
 });
 
 test("the v29 re-observation need question says a missing internal line alone is not a reason to look again", () => {
@@ -199,4 +211,29 @@ test("a v29 partner reading with no real misfit is kept and the next turn restor
     assert.equal(next.record.version, V29_RUNTIME_VERSION);
     assert.ok(next.memory.own.some(entry => entry.id === lens.id && entry.misfits.length === 0));
   }
+});
+
+test("on a hold turn the v29 turn directive is byte-identical to v28's in both conditions (no new instruction weighs against it)", async () => {
+  const difficulty = "今の説明だけだと形が思い浮かびません。";
+  const hold = { kind: "understanding_difficulty", figures: [], handling: "hold", ifRefused: "repair_now" } as const;
+  const scenario: Scenario = { id: "perceptual-hold", turns: [{
+    human: [difficulty], claims: [claim(difficulty, "construal", [], "assert")], humanSignals: ["difficulty"], plan: { trouble: hold },
+    generated: generation({ "bypass-enabled": "まだ重ならない感じですね。", "repair-first": "細い帯の端に三角が接しています。" }),
+  }] };
+  const directives = (turn: ReplayedTurn) => {
+    const request = published(turn).requests.find(call => call.phase === "generation");
+    assert.ok(request);
+    return (JSON.parse(request.body) as { messages: { role: string; content: string }[] }).messages
+      .filter(message => message.role === "system" && message.content.startsWith("【この手番の指示】")).map(message => message.content);
+  };
+  // The pairing helper masks only the S3 generation body; the v27+ role-history body is compared here directly instead.
+  const [v28, v29] = await Promise.all(([V28_RUNTIME_VERSION, V29_RUNTIME_VERSION] as const).map(runtimeVersion =>
+    replayScenario(scenario, rotationMemoAdapter(runtimeVersion, { memo, chat: scriptedChat, observer: workerObserver }), { assertPair() {} })));
+  for (const strategy of ["bypass-enabled", "repair-first"] as const) {
+    assert.ok(directives(v28[0][strategy]).length > 0);
+    assert.deepEqual(directives(v29[0][strategy]), directives(v28[0][strategy]));
+    assert.deepEqual(published(v29[0][strategy]).record.executed, published(v28[0][strategy]).record.executed);
+  }
+  // The intervention itself still differs between the conditions (hold is replaced only under repair-first).
+  assert.notDeepEqual(directives(v29[0]["bypass-enabled"]), directives(v29[0]["repair-first"]));
 });

@@ -1,8 +1,9 @@
 // v29 (perceptual parts, decision 0009): the re-observation request of a v29 turn whose memo carries a rotation memory.
 // observe.ts keeps its bytes (S4 binds the whole file for every earlier version), so the v29 request is built here and sent through
 // the same observer: the same input validation, deadline, abort and parsing (parseReobservation) as every re-observation.
-// Only two things differ from buildReobservationMessages: the usage sentence says the regions are perceived groupings of the
-// silhouette (not drawn lines), and the figures carry the rotation memory's roles layer (each region's place and role in a whole).
+// Only two things differ from buildReobservationMessages: the usage sentences (the construals are imagined, the regions are parts of a
+// one-colour silhouette with certain geometry, supports and contradicts are facts seen on the outline), and the figures carry the
+// rotation memory's roles layer (each region's place and role in a whole).
 import { hasRotationMemory, rotationLegendEntry, withRotationLayer } from "../decision/rotation-memory-guidance.ts";
 import { ownImageMessage } from "../judgment/instructions.mjs";
 import { observationContextMessages, OBSERVATION_TARGETED_INSTRUCTIONS } from "./observe.ts";
@@ -12,9 +13,9 @@ import { hasReviewedOwnParts, PART_OBSERVATION_INSTRUCTIONS, REVIEWED_PART_OBSER
 import type { ReobservationInput } from "./contract.ts";
 
 export const PERCEPTUAL_REOBSERVATION_LAYER = "roles";
-export const PERCEPTUAL_REOBSERVATION_USE = "figuresのrotationの領域は、自分の図形を見たときのまとまりの候補で、内部に描かれた線を示すものではありません。" +
-  "形・位置・つながりを手掛かりに、画像の外形からその部分が何の形に見えるかを判断してください。" +
-  "内部の線が描かれていないことだけを、contradictsやunknownの理由にしないでください。線そのものを問われたときは、実際に見える線と推定したまとまりを区別してください。";
+export const PERCEPTUAL_REOBSERVATION_USE = "figuresのrotationのうち、見立て（whole・parts）は向きを変えて見たと想像した記録で、今の画像上の根拠ではありません。" +
+  "図形は一色で塗った影絵で、領域はその輪郭の出っ張りや折れ目から見分けた部分です。領域の形・位置・接続は確かな値として使い、その部分が画像の輪郭でどう見えるかを確かめてください。" +
+  "supportsとcontradictsには、輪郭で確かめた事実だけを書いてください。線の有無を書くのは、線そのものを問われたときだけです。";
 
 /** The v29 re-observation request. The caller (the observer) has already validated `input` with the re-observation's own checks. */
 export function buildPerceptualReobservationMessages(input: ReobservationInput): ObservationMessage[] {

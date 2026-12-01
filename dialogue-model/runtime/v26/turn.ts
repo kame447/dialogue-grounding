@@ -377,15 +377,10 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       memory = applyQuestionAnswers(memory, qa);
       const agreedNames = agreedNamesFromLedger(state.ledger);
       const view = () => buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, canPropose: [], aiTurn });
-      // Only reuse a completed observation of exactly the same question on the same static own figure.
-      // Unknown or changed points remain eligible for observation.
-      const undecidable = perceptual ? uptake.undecidable.filter(item =>
-        !memo!.figures.find(figure => figure.id === item.figureId)?.reobservations.some(entry =>
-          entry.issue.question === item.point && entry.unknown.length === 0 &&
-          (entry.supports.length > 0 || entry.contradicts.length > 0))) : uptake.undecidable;
       const prestage = await runPrestageJev(countedTransport, {
         latestHuman: humanBatch.at(-1)!, batch: humanBatch, publicTurns: recent,
-        memoState: JSON.stringify({ memo: view().memo, claims: verifiedHuman, agreedNames }), slots, undecidable, ...(perceptual ? { perceptualParts: true } : {}),
+        memoState: JSON.stringify({ memo: view().memo, claims: verifiedHuman, agreedNames }), slots, undecidable: uptake.undecidable,
+        ...(perceptual ? { perceptualParts: true } : {}),
       }, sharedCall);
       trace.prestage = prestage;
       trace.reobservationNeed = prestage.reobservationNeed;
@@ -393,7 +388,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       abortIf(signal);
       const need = prestage.reobservationNeed;
       if (need.status === 'ok' && need.needed && need.figureId && need.point && slots.includes(need.figureId) &&
-          undecidable.some(item => item.figureId === need.figureId && item.point === need.point)) {
+          uptake.undecidable.some(item => item.figureId === need.figureId && item.point === need.point)) {
         const reobserveStarted = performance.now();
         try {
           const issue = { aspect: 'construal' as const, question: need.point, partnerConstrual: null };
