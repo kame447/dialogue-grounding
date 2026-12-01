@@ -1,8 +1,8 @@
 {
   "schemaVersion": "parity_live_failure_capture_v1",
-  "baseCommit": "13fe749a5ca2e91ba0dd4759f7adece6ff17a714",
+  "baseCommit": "33a4d9d61fbbb7b3c15312eccb4cf656ceedcbf4",
   "execution": "mock",
-  "fixtureSha256": "adb7aa414e3c3215dab77cda3e4411d2edbd7dc44c39202e56444f31e22969b9",
+  "fixtureSha256": "e83f79f398f111f76e30bad6ab289efe630194687ab7167dec403ba73e4897b1",
   "sourceFiles": {
     "dialogue-model/runtime/client.mjs": "5a45abbdf6f2b9978185075df7f11c3d2d898b2b0b2ecf70962fccb21136e0b7",
     "dialogue-model/runtime/config.mjs": "2b6a4ea7a18c088e6ca6bf519537ef51039d71e81872ef26b93eba3739aa98ca",
@@ -101,7 +101,7 @@
     "dialogue-model/runtime/v2/opening-mode.ts": "b6d3bc3fe583f5cb21013bdebf50c8566a0e155a8f6aad22b5b3eaf5523b877c",
     "dialogue-model/runtime/v2/participant-model-pin.ts": "d886915f3179eeddcd3b8b3c35d18a84cf8bcbea811cfb1ad4d2aee5af14d18c",
     "dialogue-model/runtime/v2/prepared-observations.ts": "6ba335e548fd1d106e2a728c1557daf8d86d0dc468b33ff6a964888aec8e16e2",
-    "dialogue-model/runtime/v2/reception.ts": "02a44821dfb4f0a0c1df3455159a8feda2a5a5f6784839d06d27e47d314c3636",
+    "dialogue-model/runtime/v2/reception.ts": "afb876bb392f7944479c992fd2927ec25db39bbaf83e498cdb6e1c94c7bc4b92",
     "dialogue-model/runtime/v2/research-deadline-options.ts": "cd1bf3b49547c8d566d2d5f133aec9f8a2aeb146fc6fa5f509d5ca472182eaf6",
     "dialogue-model/runtime/v2/research-generation-client.ts": "9e3511793a2801ec6dc06c9e75daa0654bf47b623db93907547c7e4f8c12ce0f",
     "dialogue-model/runtime/v2/research-profile.ts": "333dfeaf1cdca05cd97d9719c94a5d4b28c75ba3541794a83a855fb97c229e68",
