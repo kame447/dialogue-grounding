@@ -47,6 +47,8 @@ export type ReobservationInput = ObservationInput & {
   memo: ObservationMemo;
   figureIds: readonly string[];
   issue: ObservationIssue;
+  /** v28 rotation-memo turn: infer visual groupings without claiming hidden lines are drawn. */
+  perceptualParts?: true;
 };
 export type ObservationOptions = { signal?: AbortSignal; timeoutMs?: number };
 export type ObservationObserver = {

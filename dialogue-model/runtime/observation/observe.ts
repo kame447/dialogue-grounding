@@ -152,7 +152,8 @@ function snapshotTargeted(input: ReobservationInput): ReobservationInput {
   if (!Array.isArray(input.figureIds) || input.figureIds.length < 1 || input.figureIds.length > OBSERVATION_LIMITS.figures ||
       ![...input.figureIds].every(id => own.ownAnchors.some(a => a.id === id)) || new Set(input.figureIds).size !== input.figureIds.length ||
       !issue(input.issue)) fail("invalid_input");
-  return { ...own, memo, figureIds: [...input.figureIds], issue: structuredClone(input.issue) };
+  return { ...own, memo, figureIds: [...input.figureIds], issue: structuredClone(input.issue),
+    ...(input.perceptualParts === true ? { perceptualParts: true as const } : {}) };
 }
 function json(raw: unknown, image: string): unknown {
   if (typeof raw !== "string" || raw.length > OBSERVATION_LIMITS.responseChars || raw.includes(image)) fail("invalid_response");
@@ -210,12 +211,17 @@ export function buildReobservationMessages(input: ReobservationInput): Observati
   const shown = (hasReviewedOwnParts(own.ownParts) ? withPartDescriptions(own.memo).figures : own.memo.figures).filter(f => ids.has(f.id));
   // The requested figures that carry a rotation memory show its nouns layer with its legend and one sentence saying it is not evidence in the image; the others keep the old bytes.
   const rotation = hasRotationMemory({ figures: shown });
-  return [{ role: "system", content: OBSERVATION_TARGETED_INSTRUCTIONS + (rotation ? "\n" + REOBSERVATION_ROTATION_USE : "") },
+  const perceptual = rotation && own.perceptualParts === true;
+  const layer = perceptual ? "roles" : ROTATION_LAYER_OF_CALL.reobservation;
+  const guidance = perceptual
+    ? "rotationの領域は自分の図形を見たときのまとまりの候補で、内部の実線を示すものではありません。形・位置・つながりを手掛かりに、画像の外形からその部分が何の形に見えるかを判断してください。内部の線が描かれていないことだけを反証やunknownにしないでください。線そのものの質問では、実際に見える線と推定した部分を区別します。"
+    : REOBSERVATION_ROTATION_USE;
+  return [{ role: "system", content: OBSERVATION_TARGETED_INSTRUCTIONS + (rotation ? "\n" + guidance : "") },
     ...(own.ownParts ? [{ role: "user" as const, content: hasReviewedOwnParts(own.ownParts) ? REVIEWED_PART_OBSERVATION_INSTRUCTIONS : PART_OBSERVATION_INSTRUCTIONS }] : []),
     ...observationContextMessages(JSON.stringify({
     figureIds: own.figureIds, issue: own.issue, ownAnchors: own.ownAnchors.filter(a => ids.has(a.id)),
-    ...(rotation ? rotationLegendEntry({ figures: shown }, ROTATION_LAYER_OF_CALL.reobservation) : {}),
-    figures: rotation ? withRotationLayer({ figures: shown }, ROTATION_LAYER_OF_CALL.reobservation).figures : shown,
+    ...(rotation ? rotationLegendEntry({ figures: shown }, layer) : {}),
+    figures: rotation ? withRotationLayer({ figures: shown }, layer).figures : shown,
   })), ...ownImageMessage(own.ownImage) as ImageMessage[]];
 }
 export function parseInitialObservation(raw: unknown, input: ObservationInput, { observedAt }: { observedAt: string }): ObservationMemo {

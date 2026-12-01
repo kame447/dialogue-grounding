@@ -186,7 +186,8 @@ export function createWorkerTerraObserver({ modelPin, own, visual, cache, timeou
     async reobserve(input, options) {
       checkAbort(options);
       checkOwn(input);
-      return observer.reobserve({ ...bound, memo: input.memo, figureIds: input.figureIds, issue: input.issue }, options);
+      return observer.reobserve({ ...bound, memo: input.memo, figureIds: input.figureIds, issue: input.issue,
+        ...(input.perceptualParts === true ? { perceptualParts: true as const } : {}) }, options);
     },
   };
 }

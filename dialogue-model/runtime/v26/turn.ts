@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { jevChoiceAnswersValid } from '../decision/jev-choice-response.ts';
+import { hasRotationMemory } from '../decision/rotation-memory-guidance.ts';
 import { stageMemory } from '../judgment/memory.mjs';
 import { literalSpan } from '../judgment/public-evidence.mjs';
 import type { AiPublicResearch, LocalClaimView, LocalGroundingOptions } from '../local-grounding/contract.ts';
@@ -40,7 +41,7 @@ import type { V26CommittedTurn, V26Event, V26Graph, V26PrivateState } from './st
 import { requestTerraGeneration } from './terra-generation.ts';
 import { buildTerraMemo } from './terra-memo.ts';
 import { buildTroubleCandidates } from './troubles.ts';
-import { runUptake } from './uptake.ts';
+import { runSelectiveUptake, runUptake } from './uptake.ts';
 
 export type V26TurnOptions = {
   own: ObservationInput;
@@ -262,6 +263,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       abortIf(signal);
       let memo = state.observationMemo;
       if (!memo || state.deferredAiExtraction) throw new JevTurnError('invalid_state');
+      const perceptual = unified && hasRotationMemory(memo);
       const lastAi = events.filter(event => event.speaker === 'ai').at(-1)?.seq ?? 0;
       const turns = v26PublicTurns(events, turnIndex);
       const humanBatch = events.filter(event => event.seq > lastAi && event.speaker === 'human')
@@ -329,15 +331,20 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
           getMemo: () => memo!, timeoutMs: timeouts.localMs, researchLimits: options.researchLimits, holistic: true,
         }),
       };
+      const uptakeInput = { latestHuman: recent.filter(turn => turn.turn > lastAi && turn.speaker === 'human'),
+        recent, rotationMemory: memo, memory, slots, aiTurn };
+      const uptakeOptions = { timeoutMs: timeouts.localMs, signal };
       const [extraction, uptake] = await Promise.all([
         extractHumanBatch({ localGrounding: local }, { batch: humanBatch, publicTurns: turns, observationMemo: memo, graph: state.graph, slots, signal }),
-        runUptake(countedClient, { latestHuman: recent.filter(turn => turn.turn > lastAi && turn.speaker === 'human'),
-          recent, rotationMemory: memo, memory, slots, aiTurn }, { timeoutMs: timeouts.localMs, signal }),
+        perceptual ? runSelectiveUptake(countedTransport, countedClient, uptakeInput,
+          { ...uptakeOptions, gateTimeoutMs: Math.min(1000, timeouts.decisionMs) })
+          : runUptake(countedClient, uptakeInput, uptakeOptions),
       ]);
       trace.local = projectedLocal(extraction);
       trace.uptake = uptake;
       timings.local = extraction.latencyMs ?? 0;
       timings.uptake = uptake.latencyMs ?? 0;
+      if (uptake.gateLatencyMs !== undefined) timings.uptakeGate = uptake.gateLatencyMs;
       abortIf(signal);
       let graph = extraction.graphUpdate as V26Graph;
       if (graph.lastTurn < first.turn) graph = previewReferenceUpdate(graph, pre.update, { publicTurns: throughFirst });
@@ -371,9 +378,15 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       memory = applyQuestionAnswers(memory, qa);
       const agreedNames = agreedNamesFromLedger(state.ledger);
       const view = () => buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, canPropose: [], aiTurn });
+      // Only reuse a completed observation of exactly the same question on the same static own figure.
+      // Unknown or changed points remain eligible for observation.
+      const undecidable = perceptual ? uptake.undecidable.filter(item =>
+        !memo!.figures.find(figure => figure.id === item.figureId)?.reobservations.some(entry =>
+          entry.issue.question === item.point && entry.unknown.length === 0 &&
+          (entry.supports.length > 0 || entry.contradicts.length > 0))) : uptake.undecidable;
       const prestage = await runPrestageJev(countedTransport, {
         latestHuman: humanBatch.at(-1)!, batch: humanBatch, publicTurns: recent,
-        memoState: JSON.stringify({ memo: view().memo, claims: verifiedHuman, agreedNames }), slots, undecidable: uptake.undecidable,
+        memoState: JSON.stringify({ memo: view().memo, claims: verifiedHuman, agreedNames }), slots, undecidable, ...(perceptual ? { perceptualParts: true } : {}),
       }, sharedCall);
       trace.prestage = prestage;
       trace.reobservationNeed = prestage.reobservationNeed;
@@ -381,13 +394,13 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
       abortIf(signal);
       const need = prestage.reobservationNeed;
       if (need.status === 'ok' && need.needed && need.figureId && need.point && slots.includes(need.figureId) &&
-          uptake.undecidable.some(item => item.figureId === need.figureId && item.point === need.point)) {
+          undecidable.some(item => item.figureId === need.figureId && item.point === need.point)) {
         const reobserveStarted = performance.now();
         try {
           const issue = { aspect: 'construal' as const, question: need.point, partnerConstrual: null };
           const deadline = AbortSignal.timeout(timeouts.observationMs);
           counts.terra++;
-          const result = await observer.reobserve({ ...own, memo: structuredClone(memo), figureIds: [need.figureId], issue }, {
+          const result = await observer.reobserve({ ...own, memo: structuredClone(memo), figureIds: [need.figureId], issue, ...(perceptual ? { perceptualParts: true as const } : {}) }, {
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline, timeoutMs: timeouts.observationMs,
           });
           abortIf(signal);
@@ -470,7 +483,7 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
         if (roleHistory) {
           // v27: Terra's own projection (the whole public history in roles and the latest compact memo). Jev's materials above are
           // the shared buildGenerationContext, unchanged; the topic cue reflects this turn's verified partner claims.
-          const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn });
+          const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn, ...(perceptual ? { observationMemo: memo } : {}) });
           generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo },
             { timeoutMs: timeouts.generationMs, signal });
         } else {

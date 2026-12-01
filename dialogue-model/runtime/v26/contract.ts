@@ -198,6 +198,9 @@ export type UptakeResult = Readonly<{
   /** Points that the geometry and memo cannot decide (material for the reobservation-need question). */
   undecidable: readonly Readonly<{ figureId: FigureId; point: string }>[];
   latencyMs: number | null;
+  /** v28 rotation memo: execution routing only (not a dialogue decision). */
+  gate?: "skipped" | "needed" | "failed";
+  gateLatencyMs?: number;
 }>;
 export type ReobservationNeed = Readonly<{
   status: "ok" | "failed";
@@ -484,7 +487,7 @@ export type RunUptake = (client: ChatClientLike, input: Readonly<{
   latestHuman: readonly PublicTurn[]; recent: readonly PublicTurn[]; rotationMemory: unknown; memory: V26Memory;
   slots: readonly FigureId[]; aiTurn: Turn;
 }>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<UptakeResult>;
-export type BuildReobservationNeedQuestion = (undecidable: UptakeResult["undecidable"], slots: readonly FigureId[]) =>
+export type BuildReobservationNeedQuestion = (undecidable: UptakeResult["undecidable"], slots: readonly FigureId[], perceptualParts?: boolean) =>
   Readonly<{ key: string; prompt: string; choices: readonly string[] }> | null;
 export type ReadReobservationNeed = (answer: unknown, undecidable: UptakeResult["undecidable"]) => ReobservationNeed;
 
@@ -511,6 +514,7 @@ export type HumanSignal = Readonly<{ turn: Turn; status: "ok" | "failed"; signal
 export type RunPrestageJev = (transport: PlanTransport, input: Readonly<{
   latestHuman: HumanBatchTurn; publicTurns: readonly PublicTurn[]; memoState: string; slots: readonly FigureId[];
   undecidable: UptakeResult["undecidable"];
+  perceptualParts?: boolean;
   /** v1.10: every human utterance since the last AI publication (one signal question each; usually one). */
   batch: readonly HumanBatchTurn[];
 }>, options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>) => Promise<Readonly<{

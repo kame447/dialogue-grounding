@@ -108,7 +108,7 @@ export const applyUptake: ApplyUptake = (memory, uptake, aiTurn) => {
   let own = memory.own;
   for (const [index, update] of uptake.updates.entries()) {
     if (update.relation === "does_not_fit") continue;
-    if (!strings(update.fits) || !update.fits.length || !strings(update.misfits) || !update.misfits.length ||
+    if (!strings(update.fits) || !update.fits.length || !strings(update.misfits) || memory.version !== V28_MEMORY_VERSION && !update.misfits.length ||
         !nonempty(update.description) || !turnNumber(update.triggerTurn) || update.triggerTurn >= aiTurn) continue;
     const { figureId, noun, description, fits, misfits, triggerTurn } = update;
     own = putConstrual(own, {
@@ -376,7 +376,7 @@ export const validateV26Memory: ValidateV26Memory = (value, slots, version = V26
       nullableTurn(entry.publiclyStated) && (entry.updatedTurn === 0 || turnNumber(entry.updatedTurn)));
     requireMemory(entry.triggerTurn === null || entry.triggerTurn < entry.updatedTurn);
     requireMemory(entry.source !== "initial_memo" || entry.triggerTurn === null);
-    requireMemory(entry.source !== "partner_reinterpretation" || entry.triggerTurn !== null && entry.fits.length > 0 && entry.misfits.length > 0);
+    requireMemory(entry.source !== "partner_reinterpretation" || entry.triggerTurn !== null && entry.fits.length > 0 && (v28 || entry.misfits.length > 0));
     requireMemory(entry.updatedTurn !== 0 || entry.source === "initial_memo" && entry.status === "current");
     if (entry.status === "current") currentFigures.push(entry.figureId);
     return entry.id;
