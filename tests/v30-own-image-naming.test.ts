@@ -90,10 +90,16 @@ test("Terra's v30 request presents only the AI's own image with its memo IDs' po
   assert.equal(imageParts(v30), 1, "exactly one image: the AI's own");
   assert.deepEqual(v30.slice(2), v29.slice(1), "the history, memo and directives are v29's");
   assert.ok(!JSON.stringify(v30).includes("partner"), "no partner view is part of the request");
-  assert.throws(() => buildTerraGenerationMessages({ figureCount: slots.length, publicTurns: [], handlings: [], agreements: [], retractions: [],
-    close: null, memo: { ...buildTerraMemo({ events: latestHuman, memory, figures: buildGenerationContext({ events: latestHuman, memory,
-      agreedNames: {}, observationMemo: memo, canPropose: [], aiTurn: 3 }).memo.figures, canPropose: [], aiTurn: 3 }).memo },
-    ownView: { image: ownImage, anchors } }), /Invalid v30 generation input/u);
+  // A trial whose rotation memory is missing (the projection fell back) keeps the own image and the basis sentence: only the memo changes.
+  const context = buildGenerationContext({ events: latestHuman, memory, agreedNames: {}, observationMemo: memo, canPropose: [], aiTurn: 3 });
+  const plain = buildTerraMemo({ events: latestHuman, memory, figures: context.memo.figures, canPropose: [], aiTurn: 3 });
+  const plainInput = { figureCount: slots.length, publicTurns: plain.publicTurns, memo: plain.memo, handlings: [], agreements: [], retractions: [], close: null };
+  const earlier = buildTerraGenerationMessages(plainInput);
+  const fallback = buildTerraGenerationMessages({ ...plainInput, ownView: { image: ownImage, anchors } });
+  assert.equal(fallback[0].content, earlier[0].content.replace(MEMO_ONLY_BASIS, IMAGE_AND_MEMO_BASIS));
+  assert.ok(typeof fallback[0].content === "string" && fallback[0].content.includes(IMAGE_AND_MEMO_BASIS) && !fallback[0].content.includes(MEMO_ONLY_BASIS));
+  assert.deepEqual(fallback[1], v30[1], "the same own image message");
+  assert.deepEqual(fallback.slice(2), earlier.slice(1));
 });
 
 async function planQuestions(featureNaming: boolean) {
@@ -186,6 +192,17 @@ test("on the production path v30 adds the own image only to the generation, in b
     }
   }
   assert.equal(generations[0], generations[1], "both conditions present the same basis and image");
+  // A v30 trial whose rotation memory projection is missing still presents the own image with the image-and-memo basis.
+  const fallback = await replayScenario({ ...headQuestion, turns: [{ ...headQuestion.turns[0], reobservation: undefined }] },
+    rotationMemoAdapter(V30_RUNTIME_VERSION, { memo: structuredClone(observationMemo), chat: scriptedChat, observer: workerObserver }));
+  for (const strategy of ["bypass-enabled", "repair-first"] as const) {
+    const turn = fallback[0][strategy];
+    const call = turn.requests.find(request => request.phase === "generation");
+    assert.ok(call, `${strategy}: a generation was sent`);
+    const { messages } = JSON.parse(call.body) as { messages: Array<{ role: string; content: unknown }> };
+    assert.equal(imageParts(messages), 1);
+    assert.ok((messages[0].content as string).includes(IMAGE_AND_MEMO_BASIS));
+  }
 });
 
 const env = { RESEARCH_PROXY_TOKEN: "synthetic-proxy-token-for-v30-tests-0001", UPSTREAM_API_KEY: "synthetic-upstream-key-v30",

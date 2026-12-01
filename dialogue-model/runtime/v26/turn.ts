@@ -483,8 +483,9 @@ export function createV26TurnRuntime(options: V26TurnOptions) {
           // the shared buildGenerationContext, unchanged; the topic cue reflects this turn's verified partner claims.
           const terra = buildTerraMemo({ events: turns, memory, figures: context.memo.figures, canPropose, aiTurn, ...(perceptual ? { observationMemo: memo } : {}) });
           generation = await requestTerraGeneration(countedClient, { ...turnDirective, publicTurns: terra.publicTurns, memo: terra.memo,
-            // v30: the trial's own view only (the same image and anchors the observer is bound to), with the perceptual memo.
-            ...(ownImageRuntime && perceptual ? { ownView: { image: own.ownImage, anchors: own.ownAnchors } } : {}) },
+            // v30: the trial's own view only (the same image and anchors the observer is bound to). The runtime alone decides it:
+            // a missing rotation memory changes only the memo, uptake and re-observation, never the image or the basis sentence.
+            ...(ownImageRuntime ? { ownView: { image: own.ownImage, anchors: own.ownAnchors } } : {}) },
             { timeoutMs: timeouts.generationMs, signal });
         } else {
           const restrictions = buildGenerationContext({ events: turns, memory, agreedNames, observationMemo: memo, aiTurn, canPropose });
