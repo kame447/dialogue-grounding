@@ -305,7 +305,9 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
     ? { error, serviceTier: { requested: serviceTier, served: servedServiceTier(data?.service_tier) } } : { error });
   const payload = validatedPayload(body, model, env, generation, serviceTier);
   if (!payload) return reply(400, { error: "invalid_request" });
-  if (expectedModel !== null && selected.purpose === "dialogue_turn" &&
+  // A participant dialogue turn is text only, except on the exact-Terra generation route, which may carry the trial's own figure
+  // image (v30, decision 0011). Images are validated above like a visual observation's (PNG/JPEG/WebP base64 only).
+  if (expectedModel !== null && selected.purpose === "dialogue_turn" && !sendExactModel &&
       payload.messages.some(message => typeof message.content !== "string")) {
     return reply(400, { error: "invalid_request" });
   }

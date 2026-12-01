@@ -10,7 +10,7 @@ import type { DeferredAiExtractionJob } from '../v2/deferred-ai-extraction.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V26_MEMORY_VERSION,
   V26_PARTICIPANT_PROFILE, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION, V26_STATE_VERSION,
-  V26_STRATEGY_POLICY, V28_MEMORY_VERSION, V28_RUNTIME_VERSION, V28_STATE_VERSION, V29_RUNTIME_VERSION } from './contract.ts';
+  V26_STRATEGY_POLICY, V28_MEMORY_VERSION, V28_RUNTIME_VERSION, V28_STATE_VERSION, V29_RUNTIME_VERSION, V30_RUNTIME_VERSION } from './contract.ts';
 import type { PublicTurn, QuestionAnswer, Strategy, V26Memory, V26ParticipantProfileId, V26RuntimeVersion,
   V26StateVersion, V26StrategyPolicy, V26TurnRecord } from './contract.ts';
 import { applyQuestionAnswers, createV26Memory, validateV26Memory } from './memory.ts';
@@ -268,7 +268,8 @@ function validPlanFields(value: Pick<V26TurnRecord, 'version' | 'plan' | 'interv
         (events === undefined || request.turn < aiTurn && events[request.turn - 1]?.speaker === 'human');
     })) &&
     Array.isArray(value.plan.naming) && typeof value.plan.close === 'boolean' &&
-    (value.version === V28_RUNTIME_VERSION || value.version === V29_RUNTIME_VERSION ? Array.isArray(value.plan.parentCoverage) && [...value.plan.parentCoverage].every(
+    (value.version === V28_RUNTIME_VERSION || value.version === V29_RUNTIME_VERSION || value.version === V30_RUNTIME_VERSION
+      ? Array.isArray(value.plan.parentCoverage) && [...value.plan.parentCoverage].every(
       decision => exact(decision, ['issueId', 'decision']) && typeof decision.issueId === 'string' &&
         (decision.decision === 'covered' || decision.decision === 'keep')) : !Object.hasOwn(value.plan, 'parentCoverage')) &&
     ['none', 'move_on', 'hold', 'close'].includes(value.plan.humanLead) &&
@@ -281,7 +282,8 @@ function validPlanFields(value: Pick<V26TurnRecord, 'version' | 'plan' | 'interv
 function hasV26TraceVersion(value: unknown, expected?: V26RuntimeVersion) {
   return object(value) && (expected === undefined
     ? value.version === V26_RUNTIME_VERSION || value.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION ||
-      value.version === V27_RUNTIME_VERSION || value.version === V28_RUNTIME_VERSION || value.version === V29_RUNTIME_VERSION
+      value.version === V27_RUNTIME_VERSION || value.version === V28_RUNTIME_VERSION || value.version === V29_RUNTIME_VERSION ||
+      value.version === V30_RUNTIME_VERSION
     : value.version === expected);
 }
 
