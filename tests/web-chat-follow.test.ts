@@ -150,6 +150,20 @@ const ancestorsOf = (target: string) => {
   visit(root, []); return path;
 };
 
+test("participant-facing chat labels are neutral without changing the recorded speaker", async () => {
+  const { e, state, arrive } = await ui(trial(0));
+  await arrive("こんにちは。");
+  assert.equal(e.history.children.at(-1)?.querySelectorAll("strong")[0]?.textContent, "相手");
+  assert.equal(state.trial.events.at(-1)?.speaker, "ai");
+  send(e, "こんにちは。");
+  const own = e.history.children.find(node => bodyOf(node) === "こんにちは。" && node.className.startsWith("human"));
+  assert.equal(own?.querySelectorAll("strong")[0]?.textContent, "あなた");
+  assert.match(html, /aria-label="対話相手との会話履歴"/u);
+  assert.match(html, /この入力は対話相手には見えません。/u);
+  assert.doesNotMatch(html, /AI/u);
+  assert.match(css, /content:"相手と会話して、図形の名前を一緒に決めましょう。"/u);
+});
+
 test("load and reload start at the bottom of a long log", async () => {
   for (let reload = 0; reload < 2; reload++) {
     const { e } = await ui(trial(40));
@@ -236,10 +250,10 @@ test("typing dots are a transient AI bubble at the end of the log; status, reduc
   const bubble = e.history.children.at(-1)!;
   assert.ok(isTyping(bubble), "the dots are the newest bubble, on the AI side");
   assert.equal(bodyOf(e.history.children.at(-2)), "質問");
-  assert.equal(bubble.textContent, "AI", "labelled like every AI message; the dots carry no text");
+  assert.equal(bubble.textContent, "相手", "labelled like every AI message; the dots carry no text");
   assert.equal(bubble.querySelectorAll("span").length, 3);
   assert.equal(bubble.getAttribute("aria-hidden"), "true", "#chat-status announces the wait instead");
-  assert.equal(e["chat-status"].textContent, "AIが返答を作成しています");
+  assert.equal(e["chat-status"].textContent, "相手の返答を待っています");
   assert.ok(e.history.atBottom);
   await tick(); await poll();
   assert.equal(typing(e).length, 1, "one bubble across acknowledgement and polling");

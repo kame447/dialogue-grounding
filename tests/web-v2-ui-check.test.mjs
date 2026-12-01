@@ -125,7 +125,7 @@ const itemTexts = (list) => list.children.map((item) => item.querySelectorAll("s
 const INTERNAL = /AIの返答|AIに接続|AIの提出を再試行|採点|エラー|通信|サーバー|[0-9]{3}|JSON|Unexpected|Failed|fetch|Bad Gateway|ai_|_error|scoring|record_write|PRIVATE/u;
 const visibleText = (root) => root.textContent;
 const DELAYED = "応答に時間がかかっています。入力した内容は保持されています。";
-const WAITING = "名前を提出しました。AIの提出を待っています。";
+const WAITING = "名前を提出しました。相手の提出を待っています。";
 const manualPaths = ["/api/retry", "/api/interrupt", "/api/ai-submit"];
 const submittedTrial = (extra) => ({ ...trial(), submitted: true, closed: true, status: "submitting",
   humanSubmission: Object.fromEntries(trial().scene.shapes.map((shape, i) => [shape.id, "名前" + i])), ...extra });
@@ -172,8 +172,8 @@ test("confirmation and results add a readable thumbnail list with the same names
   assert.equal(e.results.hidden, false);
   const texts = itemTexts(e["result-list"]);
   assert.equal(texts.length, 6);
-  assert.equal(texts[0], "あなた：名前0\nAI：未合意・わからない · 一致");
-  assert.equal(texts[5], "あなた：未合意・わからない\nAI：鳥 · 不一致");
+  assert.equal(texts[0], "あなた：名前0\n相手：未合意・わからない · 一致");
+  assert.equal(texts[5], "あなた：未合意・わからない\n相手：鳥 · 不一致");
   const visible = e["result-list"].textContent + e["confirm-list"].textContent;
   for (const id of ["s-a81c", "s-f120", "s-119e", "s-cc02", "s-a620", "s-67b4"]) assert.ok(!visible.includes(id));
 });

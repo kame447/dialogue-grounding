@@ -67,7 +67,7 @@
               <button id="finish-conversation" type="button" class="secondary">会話を終了して名前を決める <span aria-hidden="true">→</span></button>
             </div>
             <div class="transcript">
-              <ol id="history" role="log" tabindex="0" aria-live="polite" aria-label="AIとの会話履歴"></ol>
+              <ol id="history" role="log" tabindex="0" aria-live="polite" aria-label="対話相手との会話履歴"></ol>
               <button id="new-messages" type="button" class="new-messages" hidden><span aria-hidden="true">↓</span> 新しいメッセージ</button>
             </div>
             <form id="chat"><div id="chat-recovery" class="chat-recovery" hidden><p id="chat-recovery-message"></p></div>
@@ -85,7 +85,7 @@
           <section id="questionnaire-stage" class="stage" aria-labelledby="questionnaire-title" hidden>
             <div class="panel-head"><h2 id="questionnaire-title" tabindex="-1">アンケート</h2><span class="provisional-badge">試行用・研究者未承認</span></div>
             <p id="questionnaire-notice" class="muted"></p>
-            <p id="questionnaire-lock" class="questionnaire-lock" hidden>結果（照合・AIの名前）は、このアンケートの提出後に表示します。</p>
+            <p id="questionnaire-lock" class="questionnaire-lock" hidden>結果（照合・相手の名前）は、このアンケートの提出後に表示します。</p>
             <p id="questionnaire-loading" class="muted" role="status" aria-live="polite"></p>
             <form id="questionnaire-form" novalidate hidden>
               <div id="questionnaire-items"></div>
@@ -97,7 +97,7 @@
           </section>
           <section id="results" class="stage" aria-labelledby="results-title" hidden>
             <h2 id="results-title" tabindex="-1">照合結果（暫定）</h2>
-            <p class="muted">各図形のそばに、あなたとAIが提出した名前と照合結果（暫定）を表示しています。正式な採点規則は検討中です。</p>
+            <p class="muted">各図形のそばに、あなたと相手が提出した名前と照合結果（暫定）を表示しています。正式な採点規則は検討中です。</p>
             <div id="result-body"></div>
             <div id="result-list" class="summary-list" aria-label="照合結果の一覧"></div>
           </section>
@@ -109,7 +109,7 @@
     <form id="name-form">
       <h2 id="name-title">この図形の名前</h2>
       <svg id="figure-preview" class="figure-preview" aria-label="選択した図形の拡大" xmlns="http://www.w3.org/2000/svg"></svg>
-      <p id="name-privacy" class="muted">会話で共有できたと思う名前を入力してください。この入力は会話相手のAIには見えません。</p>
+      <p id="name-privacy" class="muted">会話で共有できたと思う名前を入力してください。この入力は対話相手には見えません。</p>
       <label for="figure-name">会話で共有した名前<input id="figure-name" maxlength="200" autocomplete="off" aria-describedby="name-error"></label>
       <p id="name-error" class="field-error" role="alert"></p>
       <div class="modal-actions"><button id="name-unknown" type="button" class="secondary">未合意・わからない</button><button id="name-cancel" type="button" class="quiet">キャンセル</button><button type="submit">メモを保存</button></div>

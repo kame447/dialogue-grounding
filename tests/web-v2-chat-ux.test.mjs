@@ -346,7 +346,7 @@ test("three decorative dots and hidden polite status show during thinking, then 
   assert.ok(typingShown(e));
   assert.equal(e.history.children.at(-1).querySelectorAll("span").length, 3);
   assert.equal(e.history.children.at(-1).getAttribute("aria-hidden"), "true");
-  assert.equal(e["chat-status"].textContent, "AIが返答を作成しています");
+  assert.equal(e["chat-status"].textContent, "相手の返答を待っています");
   assert.equal(e["chat-status"].getAttribute("class"), "sr-only");
   assert.equal(e["chat-status"].getAttribute("aria-live"), "polite");
   getState().trial.events.push({ id: "event-2", speaker: "ai", text: "新しい返答" });

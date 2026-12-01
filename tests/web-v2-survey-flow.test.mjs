@@ -183,7 +183,7 @@ test("names -> questionnaire -> results with read-only review and a draft that s
   await app.poll();
   assert.deepEqual(visibleStage(e), ["questionnaire-stage"]);
   assert.equal(e["questionnaire-title"].focused, true);
-  assert.doesNotMatch(e.board.textContent, /AI：/u, "AI names and matches stay hidden until the results stage");
+  assert.doesNotMatch(e.board.textContent, /相手：/u, "AI names and matches stay hidden until the results stage");
   assert.equal(app.calls.filter((call) => call.path === "/api/state").length > 0, true);
   assert.equal(e["questionnaire-lock"].hidden, false);
   assert.equal(e["questionnaire-to-results"].hidden, true);
@@ -239,7 +239,7 @@ test("names -> questionnaire -> results with read-only review and a draft that s
   assert.deepEqual(submit[0].body.answers, { q_one: 4, q_two: 6 });
   assert.deepEqual(visibleStage(e), ["results"]);
   assert.equal(e["results-title"].focused, true);
-  assert.match(e.board.textContent, /AI：名前 · 一致/u, "the result arrives by refetch after submit");
+  assert.match(e.board.textContent, /相手：名前 · 一致/u, "the result arrives by refetch after submit");
   assert.equal(e["result-list"].children.length, 2);
   assert.equal(local.has("joint-naming-survey:rec-active"), false, "browser copy removed after submission");
   assert.equal(e["survey-prompt"].hidden, true);
@@ -338,7 +338,7 @@ test("earlier completed trials are reachable while a newer trial is in dialogue;
   assert.equal(calls.filter((call) => call.path === "/api/state").length, stateCalls, "the active trial never replaces the review");
   assert.equal(storage.has("joint-naming-v2-draft"), true, "the active trial's name memo is untouched");
   // The earlier record follows the same lock: results only after its submit.
-  assert.doesNotMatch(e.board.textContent, /AI：/u);
+  assert.doesNotMatch(e.board.textContent, /相手：/u);
   e["stage-nav"].querySelectorAll("button").find((b) => b.getAttribute("data-stage") === "results").fire("click");
   assert.deepEqual(visibleStage(e), ["questionnaire-stage"]);
   assert.equal(radios(e, 0)[5].checked, true, "the unsynced browser copy is restored for the earlier record");
@@ -346,7 +346,7 @@ test("earlier completed trials are reachable while a newer trial is in dialogue;
   e["questionnaire-form"].fire("submit"); await tick(); await tick();
   assert.deepEqual(calls.filter((call) => call.body?.submit === true).map((call) => call.path), ["/api/records/rec-earlier/questionnaire"]);
   assert.deepEqual(visibleStage(e), ["results"]);
-  assert.match(e.board.textContent, /AI：名前 · 一致/u);
+  assert.match(e.board.textContent, /相手：名前 · 一致/u);
   assert.equal(calls.some((call) => ["/api/names", "/api/message", "/api/retry", "/api/ai-submit"].includes(call.path)), false, "nothing from the review reaches active-trial routes");
   e["exit-review"].fire("click"); await tick();
   assert.deepEqual(visibleStage(e), ["conversation-stage"]);

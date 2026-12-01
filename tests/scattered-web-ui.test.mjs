@@ -234,7 +234,7 @@ test("final results appear beside own figures without correspondence IDs", async
   const state = trial(); state.submitted = true;
   state.result = { figures: [{ figureId: "PRIVATE-GOLD", human: { slot: "s-a81c", rawName: "帆" }, ai: { rawName: "船" }, matched: false }] };
   const { e } = await ui(state);
-  assert.match(e.board.textContent, /あなた：帆/u); assert.match(e.board.textContent, /AI：船 · 不一致/u);
+  assert.match(e.board.textContent, /あなた：帆/u); assert.match(e.board.textContent, /相手：船 · 不一致/u);
   assert.doesNotMatch(e.board.textContent + e["result-body"].textContent, /PRIVATE-GOLD|s-a81c|figureId/u);
 });
 
