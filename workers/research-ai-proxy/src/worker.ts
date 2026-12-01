@@ -25,7 +25,7 @@ interface InternalResult {
 
 // A module function, not a method: every public method of the entrypoint is callable over RPC.
 async function forward(env: ProxyEnvironment, path: '/v1/chat/completions' | '/v1/grounding-evidence', payload: unknown, expectedModel: string | null = null, usageOnly = false,
-  sendExactModel = false): Promise<InternalResult> {
+  sendExactModel = false, tier: unknown = undefined): Promise<InternalResult> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 400, data: { error: 'invalid_request' } };
   }
@@ -42,7 +42,7 @@ async function forward(env: ProxyEnvironment, path: '/v1/chat/completions' | '/v
     body,
   });
   let verifiedUsage: VerifiedParticipantUsage | undefined;
-  const result = await handleRequest(request, env, globalThis.fetch, expectedModel, usageOnly, value => { verifiedUsage = value; }, sendExactModel);
+  const result = await handleRequest(request, env, globalThis.fetch, expectedModel, usageOnly, value => { verifiedUsage = value; }, sendExactModel, tier);
   return { status: result.status, data: await result.json(), ...(verifiedUsage ? { verifiedUsage } : {}) };
 }
 
@@ -62,14 +62,15 @@ export class InternalResearchProxy extends WorkerEntrypoint<ProxyEnvironment> {
   }
 }
 
-async function participantChat(env: ProxyEnvironment, payload: unknown, expectedModel: string, usageOnly: boolean): Promise<InternalResult> {
+async function participantChat(env: ProxyEnvironment, payload: unknown, expectedModel: string, usageOnly: boolean,
+  tier: unknown = undefined): Promise<InternalResult> {
   const pin = configuredParticipantPin(env);
   if (!pin) return { status: 503, data: { error: 'service_unconfigured' } };
   const purpose = payload && typeof payload === 'object' && Object.hasOwn(payload, 'purpose')
     ? (payload as { purpose: unknown }).purpose : undefined;
   const expected = purpose === 'dialogue_turn' ? pin.lunaModelId : purpose === 'visual_observation' ? pin.terraModelId : null;
   if (expected === null || expected !== expectedModel) return { status: 409, data: { error: 'model_mismatch' } };
-  return forward(env, '/v1/chat/completions', payload, expected, usageOnly);
+  return forward(env, '/v1/chat/completions', payload, expected, usageOnly, false, tier);
 }
 
 /** Named capability for pinned participant trials only. */
@@ -98,7 +99,8 @@ export class InternalParticipantProxy extends WorkerEntrypoint<ProxyEnvironment>
     return configuredParticipantAllTerraPin(this.env);
   }
 
-  async participantUsageGeneration(payload: unknown, expectedModel: string): Promise<InternalResult> {
+  /** `tier` names the reception's frozen Terra tier policy and the call's phase; this Worker alone decides the service tier. */
+  async participantUsageGeneration(payload: unknown, expectedModel: string, tier?: unknown): Promise<InternalResult> {
     const pin = configuredParticipantGenerationPin(this.env);
     if (!pin) return { status: 503, data: { error: 'service_unconfigured' } };
     if (expectedModel !== pin.generationModelId) return { status: 409, data: { error: 'model_mismatch' } };
@@ -106,11 +108,11 @@ export class InternalParticipantProxy extends WorkerEntrypoint<ProxyEnvironment>
         (payload as { purpose: unknown }).purpose !== 'dialogue_turn') {
       return { status: 400, data: { error: 'invalid_request' } };
     }
-    return forward(this.env, '/v1/chat/completions', payload, pin.generationModelId, true, true);
+    return forward(this.env, '/v1/chat/completions', payload, pin.generationModelId, true, true, tier);
   }
 
-  async participantUsageChat(payload: unknown, expectedModel: string): Promise<InternalResult> {
-    return participantChat(this.env, payload, expectedModel, true);
+  async participantUsageChat(payload: unknown, expectedModel: string, tier?: unknown): Promise<InternalResult> {
+    return participantChat(this.env, payload, expectedModel, true, tier);
   }
 
   async participantUsageChoices(payload: unknown, expectedModel: string): Promise<InternalResult> {

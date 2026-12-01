@@ -4,6 +4,7 @@ import { ReceptionError, isParticipantDialogueProfile, isPilot012ParticipantDial
   validateParticipantLimits } from '../../../dialogue-model/runtime/v2/reception.ts';
 import type { ParticipantPlanSettings, ReceptionProtocol, ReceptionProtocolV2, ReceptionProtocolV3 } from '../../../dialogue-model/runtime/v2/reception.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../../../dialogue-model/runtime/web/participant-usage-policy.ts';
+import { isTerraServiceTierPolicy } from '../../../dialogue-model/runtime/web/terra-service-tier.ts';
 import { workerParticipantPolicy } from './participant-runtime.ts';
 import type { ParticipantService } from './participant-runtime.ts';
 
@@ -13,6 +14,8 @@ export type ParticipantConfigurationEnv = {
   PARTICIPANT_TERRA_ALL_ROLES_ENABLED?: string;
   PARTICIPANT_TERRA_PROFILE?: string;
   PARTICIPANT_DIALOGUE_PROFILE?: string;
+  /** The Terra service-tier policy new receptions freeze at approval; unset, empty or "off" means Standard throughout. */
+  PARTICIPANT_TERRA_SERVICE_TIER_POLICY?: string;
   PARTICIPANT_TERRA_LIMITS_JSON?: string;
   PARTICIPANT_TERRA_INITIAL_OBSERVATION_GENERATION?: string;
   PARTICIPANT_AI_PROXY?: ParticipantService;
@@ -34,6 +37,9 @@ export async function resolveParticipantConfiguration(env: ParticipantConfigurat
     if (dialogueProfile !== undefined && (!isParticipantDialogueProfile(dialogueProfile) || !protocol.referenceMemory || !allTerraPin ||
         env.PARTICIPANT_TERRA_ENABLED !== 'on' || env.PARTICIPANT_TERRA_PROFILE !== PARTICIPANT_PRODUCTION_PROFILE)) throw new Error();
     if ((generationPin || allTerraPin) && env.PARTICIPANT_TERRA_ENABLED !== 'on') throw new Error();
+    const tierSetting = env.PARTICIPANT_TERRA_SERVICE_TIER_POLICY;
+    const tierPolicy = tierSetting === undefined || tierSetting === '' || tierSetting === 'off' ? undefined : tierSetting;
+    if (tierPolicy !== undefined && (!isTerraServiceTierPolicy(tierPolicy) || dialogueProfile === undefined)) throw new Error();
     if (env.PARTICIPANT_TERRA_ENABLED === 'on') {
       const configuredProfile = env.PARTICIPANT_TERRA_PROFILE;
       const configuredObservation = env.PARTICIPANT_TERRA_INITIAL_OBSERVATION_GENERATION;
@@ -49,7 +55,8 @@ export async function resolveParticipantConfiguration(env: ParticipantConfigurat
       proxy = policy.proxy;
       participant = { participantModelPin: policy.pin, ...(initialObservationGeneration ? { initialObservationGeneration } : {}),
         ...(participantLimits ? { participantLimits } : { participantRuntimeProfile: PARTICIPANT_PRODUCTION_PROFILE }),
-        ...(dialogueProfile ? { participantDialogueProfile: dialogueProfile } : {}) };
+        ...(dialogueProfile ? { participantDialogueProfile: dialogueProfile } : {}),
+        ...(tierPolicy ? { terraServiceTierPolicy: tierPolicy } : {}) };
     }
     return { participant: { ...participant,
       ...(protocol.schemaVersion !== 'reception_protocol_v1' ? { openingMode: SCRIPTED_OPENING_MODE } : {}),

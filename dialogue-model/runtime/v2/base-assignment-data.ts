@@ -145,6 +145,10 @@ export function assignmentParticipantDialogueProfile(a: BaseAssignment) {
   return a.source.kind === 'reception_plan_v2' || a.source.kind === 'reception_plan_v3'
     ? a.source.plan.participantDialogueProfile : undefined;
 }
+export function assignmentTerraServiceTierPolicy(a: BaseAssignment) {
+  return a.source.kind === 'reception_plan_v2' || a.source.kind === 'reception_plan_v3'
+    ? a.source.plan.terraServiceTierPolicy : undefined;
+}
 const angles = (value: unknown) => { const o = data(value); if (Object.values(o).some(v => typeof v !== 'number' || !Number.isFinite(v))) throw new Error('angle'); };
 /**
  * New records carry both options.rotationMode and the generated stimulus; only
@@ -230,6 +234,10 @@ export function validateBoundBaseRecord(record: unknown, assignment: unknown): v
     const postGenerationCheck = plan?.postGenerationCheck;
     if (postGenerationCheck === undefined ? Object.hasOwn(options, 'postGenerationCheck')
       : options.postGenerationCheck !== postGenerationCheck) throw new Error('post_generation_check');
+    // The record carries exactly the plan's tier policy: older receptions and records never gain one.
+    const tierPolicy = assignmentTerraServiceTierPolicy(a);
+    if (tierPolicy === undefined ? Object.hasOwn(options, 'terraServiceTierPolicy')
+      : options.terraServiceTierPolicy !== tierPolicy) throw new Error('terra_service_tier_policy');
     if (generation ? options.initialObservationGeneration !== generation : Object.hasOwn(options, 'initialObservationGeneration')) {
       throw new Error('observation_generation');
     }

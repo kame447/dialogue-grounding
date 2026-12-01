@@ -1,5 +1,7 @@
 import type { PreparedTrialObservationReference } from '../../../dialogue-model/runtime/v2/prepared-observations.ts';
 import { ParticipantUsageLedger, type ParticipantDispatchResult } from '../../../dialogue-model/runtime/web/participant-usage.ts';
+import { MAX_TERRA_SERVICE_TIER_CALLS, terraServiceTierOutcome, type TerraServiceTierCall, type TerraServiceTierPolicy,
+  type TerraServiceTierRequest } from '../../../dialogue-model/runtime/web/terra-service-tier.ts';
 import { PARTICIPANT_USAGE_ONLY } from '../../../dialogue-model/runtime/web/participant-usage-policy.ts';
 import { MODEL_CONTRACT_V2 } from '../../../dialogue-model/runtime/model-identity-contract.ts';
 import { createChatClient } from '../../../dialogue-model/runtime/client.mjs';
@@ -32,15 +34,18 @@ import { hasPostGenerationCheckProfile, isPilot012ParticipantDialogueProfile, pa
   type ParticipantDialogueProfile } from '../../../dialogue-model/runtime/v2/reception.ts';
 
 type Dispatch = (payload: unknown, expectedModelId: string) => Promise<ParticipantDispatchResult>;
+type TierDispatch = (payload: unknown, expectedModelId: string, tier?: TerraServiceTierRequest) => Promise<ParticipantDispatchResult>;
+/** A reception's frozen Terra tier policy and the trial's call log (new receptions only; the proxy decides the tier). */
+export type ParticipantTerraServiceTier = { policy: TerraServiceTierPolicy; calls: TerraServiceTierCall[] };
 export interface ParticipantService {
   participantPolicy(): Promise<unknown>;
   participantChat: Dispatch;
   participantChoices: Dispatch;
   participantUsagePolicy?(): Promise<unknown>;
-  participantUsageChat?: Dispatch;
+  participantUsageChat?: TierDispatch;
   participantUsagePolicyV2?(): Promise<unknown>;
   participantUsagePolicyV3?(): Promise<unknown>;
-  participantUsageGeneration?: Dispatch;
+  participantUsageGeneration?: TierDispatch;
   participantUsageChoices?: Dispatch;
   participantInitialObservationPolicy?(generation?: InitialObservationGeneration): Promise<unknown>;
 }
@@ -244,12 +249,26 @@ function participantChat(proxy: ParticipantService, usageOnly: boolean): Dispatc
   return (payload, expected) => usageOnly ? proxy.participantUsageChat!(payload, expected) : proxy.participantChat(payload, expected);
 }
 
-export function createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation }:
-  ParticipantObservationOptions & { usage?: ParticipantUsageLedger }) {
+/** Names the call's phase for the proxy and records what it applied and what the upstream served. A downgrade is only recorded. */
+function tieredDispatch(invoke: TierDispatch, tier: ParticipantTerraServiceTier, phase: string): Dispatch {
+  return async (payload, expected) => {
+    const result = await invoke(payload, expected, { policy: tier.policy, phase });
+    if (tier.calls.length < MAX_TERRA_SERVICE_TIER_CALLS) {
+      tier.calls.push({ phase, status: result.status,
+        ...terraServiceTierOutcome((result.data as { serviceTier?: unknown } | null)?.serviceTier), at: new Date().toISOString() });
+    }
+    return result;
+  };
+}
+
+export function createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation, terraServiceTier }:
+  ParticipantObservationOptions & { usage?: ParticipantUsageLedger; terraServiceTier?: ParticipantTerraServiceTier }) {
   const chat = participantChat(proxy, Boolean(usage));
+  const visualChat = (phase: string): Dispatch => terraServiceTier && usage
+    ? tieredDispatch((payload, expected, tier) => proxy.participantUsageChat!(payload, expected, tier), terraServiceTier, phase) : chat;
   const terra = createWorkerTerraObserver({
     modelPin: pin, own, cache, ...(preparedObservation ? { requiredInitialMemo: { key: preparedObservation.cacheKey, memoSha256: preparedObservation.memoSha256 } } : {}), timeoutMs: profile.timeouts.observationMs, researchLimits, initialObservationGeneration,
-    visual: (payload, signal) => usage ? usage.dispatch('terra', chat, payload, signal) : chat(payload, pin.terraModelId),
+    visual: (payload, signal, phase) => usage ? usage.dispatch('terra', visualChat(phase), payload, signal) : chat(payload, pin.terraModelId),
     ...(usage ? { onCacheHit: () => usage.cacheHit() } : {}),
   });
   if (!usage) return terra;
@@ -262,8 +281,9 @@ export function createParticipantTerraObserver({ pin, own, proxy, cache, usage, 
 }
 
 export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits, usage, historicalLimits, initialObservationGeneration, participantDialogueProfile,
-  preparedObservation, postGenerationCheck }:
-  ParticipantObservationOptions & { participantDialogueProfile?: ParticipantDialogueProfile; postGenerationCheck?: PostGenerationCheck } &
+  preparedObservation, postGenerationCheck, terraServiceTier }:
+  ParticipantObservationOptions & { participantDialogueProfile?: ParticipantDialogueProfile; postGenerationCheck?: PostGenerationCheck;
+    terraServiceTier?: ParticipantTerraServiceTier } &
   ({ limits: Readonly<BudgetLimits>; usage?: never; historicalLimits?: never } |
    { limits?: never; usage?: never; historicalLimits: Readonly<BudgetLimits> | null } |
    { limits?: never; usage: ParticipantUsageLedger; historicalLimits?: never })) {
@@ -278,6 +298,8 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
   }
   const runtimeProfile = dialogue?.profile ?? profile;
   const v26 = isV26ParticipantProfile(participantDialogueProfile);
+  // A tier policy exists only on new v26-family receptions with the all-Terra pin and usage metering.
+  if (terraServiceTier && (!v26 || pin.schemaVersion !== 'participant_model_pin_v3' || !usage)) throw new NamingTaskError('invalid_options');
   const usageOnly = Boolean(usage) || historicalLimits !== undefined;
   const ledger = usage ?? (historicalLimits === undefined ? new RunBudget(limits!) : new LegacyParticipantUsageLedger(historicalLimits));
   const chat = participantChat(proxy, usageOnly);
@@ -301,10 +323,23 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
     : createChatClient(chatConfig, meteredFetch(chat, 'luna', pin.lunaModelId));
   const terraClient = pin.schemaVersion === 'participant_model_pin_v1' ? null : createChatClient(chatConfig,
     meteredFetch((payload, expected) => proxy.participantUsageGeneration!(payload, expected), 'terra', pin.terraModelId));
+  // Under a tier policy each phase gets its own client that names the phase; without one the existing client is used unchanged.
+  const tierClients = new Map<string, NonNullable<typeof terraClient>>();
+  const terraClientFor = (phase: unknown) => {
+    if (!terraServiceTier || !terraClient) return terraClient;
+    const name = typeof phase === 'string' ? phase : '';
+    let tiered = tierClients.get(name);
+    if (!tiered) {
+      tiered = createChatClient(chatConfig, meteredFetch(tieredDispatch((payload, expected, tier) =>
+        proxy.participantUsageGeneration!(payload, expected, tier), terraServiceTier, name), 'terra', pin.terraModelId));
+      tierClients.set(name, tiered);
+    }
+    return tiered;
+  };
   const client = terraClient ? {
     complete(messages: Parameters<NonNullable<typeof lunaClient>['complete']>[0],
       options?: Parameters<NonNullable<typeof lunaClient>['complete']>[1] & { phase?: string }) {
-      const selected = participantChatProvider(pin, options?.phase) === 'terra' ? terraClient : lunaClient;
+      const selected = participantChatProvider(pin, options?.phase) === 'terra' ? terraClientFor(options?.phase) : lunaClient;
       if (!selected) throw new NamingTaskError('invalid_options');
       return selected.complete(messages, options);
     },
@@ -334,7 +369,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
     ...(dialogue ?? {}), profile: runtimeProfile, ledger,
     ...(v26 ? { v26: { planTransport: createV26PlanTransport(transport), participantDialogueProfile } } : {}),
     ...(postGenerationCheck === undefined ? {} : { postGenerationCheck }),
-    observer: createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation }),
+    observer: createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation, terraServiceTier }),
     jevDecision: createJevDecisionClient({ ...transport, enabled: true, questionLayout: runtimeProfile.questionLayout,
       participantTargetMenu: !dialogue, participantPrompts: dialogue !== null })!,
     localGrounding: {
