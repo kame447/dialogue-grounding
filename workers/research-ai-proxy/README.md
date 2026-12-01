@@ -41,7 +41,7 @@ Wrangler設定の UPSTREAM_PROVIDER は openai または gemini とし、実際�
 
 - 実験Workerは、内部の経路（`participantUsageGeneration` と `participantUsageChat`）の第3引数で、受付が承認時に固定した方針の名前と呼び出しの段の名前だけを渡します。
 - Workerは固定の表（`dialogue-model/runtime/web/terra-service-tier.ts`）から階層を決め、Fast の段だけ上流への本文の末尾に `service_tier` を足します。
-- 応答の `serviceTier` には、指定した階層と、上流が実際に返した階層を入れます。
+- 応答の `serviceTier` には、指定した階層と、上流が実際に返した階層を入れます。上流の失敗による失敗の応答にも入れます。状態コードは変えません。
 - 公開の `POST /v1/chat/completions`、Luna の呼び出し、方針のない呼び出しは、今までと同じバイト列を送ります。クライアントが階層を指定することはできません。
 
 

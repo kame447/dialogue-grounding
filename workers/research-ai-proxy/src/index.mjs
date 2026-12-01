@@ -299,6 +299,10 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
   const tiered = tierRequest !== undefined && expectedModel !== null && usageOnly &&
     (sendExactModel || selected.purpose === "visual_observation");
   const serviceTier = tiered ? terraServiceTierFor(tierRequest) : null;
+  // A tiered call reports the tier it sent and, when the upstream answered, the tier served, on a failure too (private routes only;
+  // statuses, retries and stop rules are unchanged). The public route keeps its error bodies.
+  const failed = (status, error, data = null) => reply(status, tiered
+    ? { error, serviceTier: { requested: serviceTier, served: servedServiceTier(data?.service_tier) } } : { error });
   const payload = validatedPayload(body, model, env, generation, serviceTier);
   if (!payload) return reply(400, { error: "invalid_request" });
   if (expectedModel !== null && selected.purpose === "dialogue_turn" &&
@@ -324,22 +328,20 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
       ...(expectedModel !== null || selected.purpose === "visual_observation" ? { redirect: "manual" } : {}),
     });
     if (!response.ok) {
-      return reply(response.status === 429 ? 429 : 502, {
-        error: response.status === 429 ? "upstream_rate_limited" : "upstream_error",
-      });
+      return failed(response.status === 429 ? 429 : 502, response.status === 429 ? "upstream_rate_limited" : "upstream_error");
     }
     const data = await response.json();
-    if (expectedModel !== null && data?.model !== expectedModel) return reply(502, { error: "model_mismatch" });
+    if (expectedModel !== null && data?.model !== expectedModel) return failed(502, "model_mismatch", data);
     // Vision provenance must be reported by the upstream itself. Never label
     // missing or unexpected identity as the configured model.
     if (selected.purpose === "visual_observation" &&
         !(typeof data?.model === "string" && (data.model === selected.model ||
           (data.model.startsWith(selected.model + "-") && /^\d{4}-\d{2}-\d{2}$|^\d{8}$/.test(data.model.slice(selected.model.length + 1)))))) {
-      return reply(502, { error: "invalid_upstream_model" });
+      return failed(502, "invalid_upstream_model", data);
     }
     const rejected = (status, error) => {
       if (expectedModel !== null && usageOnly) onRejectedUsage?.(verifiedParticipantUsage(expectedModel, data?.usage));
-      return reply(status, { error });
+      return failed(status, error, data);
     };
     if (structured) {
       const choice = data?.choices?.[0];
@@ -373,9 +375,7 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
       rejected(422, "upstream_output_limit") :
       rejected(502, "invalid_upstream_response");
   } catch {
-    return reply(controller.signal.aborted ? 504 : 502, {
-      error: controller.signal.aborted ? "upstream_timeout" : "upstream_unavailable",
-    });
+    return failed(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "upstream_timeout" : "upstream_unavailable");
   } finally {
     clearTimeout(timeout);
   }

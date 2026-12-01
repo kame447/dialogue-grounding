@@ -55,16 +55,17 @@ test('the policy runs only the pre-publication Terra phases in Fast mode and tre
 const proxyEnv = { RESEARCH_PROXY_TOKEN: 'synthetic-proxy-token-for-tier-tests-0001', UPSTREAM_API_KEY: 'synthetic-upstream-key-tier-tests',
   DIALOGUE_MODEL: 'gpt-6-luna', VISION_MODEL: 'gpt-6.1-terra', MAX_COMPLETION_TOKENS: '8192' };
 async function proxied(body: Record<string, unknown>, { expected = null as string | null, usageOnly = false, exact = false, tier = undefined as unknown,
-  served = undefined as unknown } = {}) {
+  served = undefined as unknown, upstream = undefined as undefined | (() => Response) } = {}) {
   const sent: string[] = [];
   const request = new Request('https://proxy.invalid/v1/chat/completions', { method: 'POST',
     headers: { Authorization: 'Bearer ' + proxyEnv.RESEARCH_PROXY_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const response = await handleRequest(request, proxyEnv, async (_url: string, init: RequestInit) => {
-    sent.push(String(init.body));
-    const upstreamTier = JSON.parse(String(init.body)).service_tier;
+  const response = await handleRequest(request, proxyEnv, (async (_url: unknown, init?: RequestInit) => {
+    sent.push(String(init?.body));
+    if (upstream) return upstream();
+    const upstreamTier = JSON.parse(String(init?.body)).service_tier;
     return Response.json({ model: expected ?? terra, service_tier: served === undefined ? (upstreamTier ? 'fast' : 'default') : served,
       choices: [{ message: { content: 'synthetic' }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } });
-  }, expected, usageOnly, undefined, exact, tier);
+  }) as typeof fetch, expected, usageOnly, undefined, exact, tier);
   return { status: response.status, data: await response.json() as Record<string, unknown>, sent };
 }
 const text = { purpose: 'dialogue_turn', messages: [{ role: 'user', content: 'synthetic' }] };
@@ -114,6 +115,25 @@ test('only participant Terra calls are tiered; the public route and Luna ignore 
   assert.equal(Object.hasOwn(publicCall.data, 'serviceTier'), false);
 });
 
+test('a failed Fast call still reports the tier it sent and any tier the upstream reported, with unchanged statuses', async () => {
+  const generation = { expected: terra, usageOnly: true, exact: true, tier: { policy, phase: 'generation' } };
+  const limited = () => new Response('{"error":{"type":"rate_limit"}}', { status: 429, headers: { 'Content-Type': 'application/json' } });
+  const rateLimited = await proxied(text, { ...generation, upstream: limited });
+  assert.equal(JSON.parse(rateLimited.sent[0]).service_tier, 'fast');
+  assert.deepEqual([rateLimited.status, rateLimited.data], [429, { error: 'upstream_rate_limited', serviceTier: { requested: 'fast', served: null } }]);
+  const capped = await proxied(text, { ...generation, upstream: () => Response.json({ model: terra, service_tier: 'default',
+    choices: [{ message: { content: '' }, finish_reason: 'length' }], usage: { prompt_tokens: 7, completion_tokens: 8192 } }) });
+  assert.deepEqual([capped.status, capped.data], [422, { error: 'upstream_output_limit', serviceTier: { requested: 'fast', served: 'default' } }]);
+  const broken = await proxied(text, { ...generation, upstream: () => { throw new Error('synthetic network failure'); } });
+  assert.deepEqual([broken.status, broken.data], [502, { error: 'upstream_unavailable', serviceTier: { requested: 'fast', served: null } }]);
+  const standard = await proxied(text, { ...generation, tier: { policy, phase: 'ai_extraction' }, upstream: limited });
+  assert.deepEqual(standard.data, { error: 'upstream_rate_limited', serviceTier: { requested: null, served: null } });
+  for (const options of [{}, { expected: terra, usageOnly: true, exact: true }]) {
+    const plain = await proxied(text, { ...options, upstream: limited });
+    assert.deepEqual([plain.status, plain.data], [429, { error: 'upstream_rate_limited' }], 'routes without a policy keep their error body');
+  }
+});
+
 function usageStore() {
   let ledger: unknown;
   return { async read() { return structuredClone(ledger); },
@@ -160,6 +180,19 @@ test('a policy reception names each Terra phase; the reply decides what is recor
     { phase: 'final_submission', status: 200, requested: null, served: 'default' },
   ]);
   assert.ok(tier.calls.every(call => !Number.isNaN(Date.parse(call.at))));
+});
+
+test('a failed tiered call is recorded with its status and the tier the proxy reports, and the failure itself is unchanged', async () => {
+  const { proxy } = fakeProxy();
+  const failing = { ...proxy, async participantUsageGeneration(_payload: unknown, _model: string, tier?: unknown) {
+    return { status: 429, data: { error: 'upstream_rate_limited', serviceTier: { requested: terraServiceTierFor(tier), served: null } } };
+  } };
+  const usage = await ParticipantUsageLedger.open(usageStore(), '98c8c7e9-289a-4699-b1a0-46924140101a', pin3);
+  const tier: ParticipantTerraServiceTier = { policy, calls: [] };
+  const runtime = createWorkerParticipantRuntime({ pin: pin3, own, proxy: failing, usage, ...runtimeOptions, terraServiceTier: tier });
+  await assert.rejects(runtime.client.complete([{ role: 'user', content: 'synthetic' }], { phase: 'generation' }));
+  assert.ok(tier.calls.length >= 1);
+  assert.ok(tier.calls.every(call => call.phase === 'generation' && call.status === 429 && call.requested === 'fast' && call.served === null));
 });
 
 test('a reception without a policy calls the proxy exactly as before, and a policy needs the v26-family production setup', async () => {
@@ -212,16 +245,18 @@ const pending = () => createReception({ receptionId: '1cf03261-d957-43ca-bbef-20
 
 test('a new reception freezes the policy in its plan; older plans and unsupported combinations never carry one', async () => {
   const { plan } = await approveReception(pending(), { ...approval, terraServiceTierPolicy: policy });
-  assert.equal(plan?.terraServiceTierPolicy, policy);
+  if (plan?.schemaVersion !== 'reception_plan_v2') throw new Error('expected a reception_plan_v2');
+  assert.equal(plan.terraServiceTierPolicy, policy);
   assert.deepEqual(validateReceptionPlan(structuredClone(plan)), plan);
   const { plan: older } = await approveReception(pending(), approval);
-  assert.equal(Object.hasOwn(older!, 'terraServiceTierPolicy'), false);
+  if (older?.schemaVersion !== 'reception_plan_v2') throw new Error('expected a reception_plan_v2');
+  assert.equal(Object.hasOwn(older, 'terraServiceTierPolicy'), false);
   assert.deepEqual(validateReceptionPlan(structuredClone(older)), older);
   for (const broken of [{ ...plan, terraServiceTierPolicy: 'terra_tier_all_fast' }, { ...plan, terraServiceTierPolicy: null },
-    { ...plan, participantDialogueProfile: PILOT012_V25_PARTICIPANT_PROFILE }]) {
+    { ...plan, participantDialogueProfile: PILOT012_V25_PARTICIPANT_PROFILE }] as Record<string, unknown>[]) {
     assert.throws(() => validateReceptionPlan(structuredClone(broken)), JSON.stringify(broken.terraServiceTierPolicy));
   }
-  const { participantDialogueProfile: _profile, ...withoutProfile } = plan!;
+  const { participantDialogueProfile: _profile, ...withoutProfile } = plan;
   assert.throws(() => validateReceptionPlan(structuredClone(withoutProfile)));
 });
 
