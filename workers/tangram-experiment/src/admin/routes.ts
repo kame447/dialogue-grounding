@@ -4,6 +4,7 @@
 // GET /admin/record/<recordId>.json downloads that one full record as JSON.
 import { checkAdmin, presentedToken } from "./auth.ts";
 import { RECEPTIONS_LIVE_JS } from './receptions-live.ts';
+import { RECEPTIONS_BULK_JS } from './receptions-bulk.ts';
 import { LOG_LIVE_JS } from './log-live.ts';
 import { ADMIN_CSS, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigureMemo, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
 import { FIGURE_SETS, FIGURE_BANK, isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
@@ -430,7 +431,7 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
   if (presetPath && !deps.receptionSettings?.figurePresets) return notFound();
   const observationsPath = url.pathname === '/admin/reception-settings/observations';
   if (observationsPath && !deps.preparedObservations) return notFound();
-  if (!deps.receptions && (url.pathname === '/admin/receptions' || url.pathname === '/admin/entry' || url.pathname === '/admin/receptions.js')) return notFound();
+  if (!deps.receptions && (url.pathname === '/admin/receptions' || url.pathname === '/admin/entry' || url.pathname === '/admin/receptions.js' || url.pathname === '/admin/receptions-bulk.js')) return notFound();
   if (!deps.receptions?.version && url.pathname === '/admin/receptions/version') return notFound();
   if (!deps.receptionSettings && url.pathname === '/admin/reception-settings') return notFound();
   if (request.method === "POST" ? !deletePath && !forceEndPath && !nextPath && !receptionPath && !settingsPath && !observationsPath && !rolePath && !presetPath : request.method !== "GET" && request.method !== "HEAD") return notFound();
@@ -531,6 +532,7 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
     } catch { return receptionError(503, 'reception_unavailable'); }
   }
   if (deps.receptions && url.pathname === '/admin/receptions.js') return respond(200, RECEPTIONS_LIVE_JS, 'text/javascript; charset=utf-8');
+  if (deps.receptions && url.pathname === '/admin/receptions-bulk.js') return respond(200, RECEPTIONS_BULK_JS, 'text/javascript; charset=utf-8');
   if (deps.receptions && url.pathname === '/admin/entry') {
     try { return respond(200, renderEntry(new URL('/', url).href)); }
     catch { return receptionFailure(request, '参加用URL・QRコード', 503, 'reception_unavailable'); }
