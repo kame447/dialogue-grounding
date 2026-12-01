@@ -54,7 +54,7 @@ input[type="radio"],input[type="checkbox"]{width:18px;height:18px;margin:2px 0 0
 #reception-bulk{margin:12px 0}#reception-bulk [hidden],#reception-bulk[hidden],#reception-bulk p:empty{display:none!important}#reception-bulk .actions{align-items:center}
 #reception-bulk[data-stage="select"]{position:sticky;top:0;z-index:1;padding:8px 0;background:#f7f7f4;border-bottom:1px solid var(--line)}
 #reception-bulk ol{margin:8px 0;padding-left:1.5em}#reception-bulk li{padding:3px 0}#reception-bulk li>*+*{margin-left:8px}#reception-bulk label{display:inline-grid;gap:2px;margin:6px 0}
-button.danger{border-color:#9b2c1f;color:#9b2c1f;font-weight:600}.pick{display:none}tr.picked>td{background:var(--tint)}
+button.danger{border-color:#9b2c1f;color:#9b2c1f;font-weight:600}#reception-list .pick{display:none}tr.picked>td{background:var(--tint)}
 #reception-list[data-bulk="approve"] .pick[data-pick="approve"],#reception-list[data-bulk="force-end"] .pick[data-pick="force-end"]{display:flex;gap:6px;align-items:center;margin:0 0 6px;font-weight:600}
 .experiment-preview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.experiment-preview section{min-width:0;background:#fff;border:1px solid var(--line);border-radius:6px;padding:12px}.experiment-preview h2{margin:0 0 12px}.experiment-preview svg{display:block;width:100%;height:auto;background:#fafafa}.experiment-preview svg path{fill:#333}.experiment-preview .chat{max-height:70vh;overflow:auto}@media(max-width:699px){.experiment-preview{grid-template-columns:1fr}}
 .history table{min-width:720px}.history td{overflow-wrap:anywhere}.entry-url{overflow-wrap:anywhere}.qr svg{display:block;width:100%;max-width:264px;height:auto}

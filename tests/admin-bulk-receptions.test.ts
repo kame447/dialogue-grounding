@@ -8,7 +8,7 @@ import { handleAdmin, ADMIN_HEADERS } from '../workers/tangram-experiment/src/ad
 import type { AdminDeps } from '../workers/tangram-experiment/src/admin/routes.ts';
 import { RECEPTIONS_LIVE_JS, REQUEST_TIMEOUT_MS } from '../workers/tangram-experiment/src/admin/receptions-live.ts';
 import { RECEPTIONS_BULK_JS, BULK_REQUEST_TIMEOUT_MS } from '../workers/tangram-experiment/src/admin/receptions-bulk.ts';
-import { renderReceptions } from '../workers/tangram-experiment/src/admin/render.ts';
+import { ADMIN_CSS, renderReceptions } from '../workers/tangram-experiment/src/admin/render.ts';
 import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
 import type { ReceptionAdminRow, ReceptionProtocolStatus } from '../workers/tangram-experiment/src/admin/reception-port.ts';
 import { FakeDocument, FakeElement, parse } from './support/i159-fake-dom.ts';
@@ -143,6 +143,8 @@ test('the live list offers a selection box only where the row form offers the ac
   assert.match(html, /<section id="reception-bulk"[^>]*hidden>/u);
   assert.deepEqual(html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g), ['<script src="/admin/receptions.js" defer></script>', '<script src="/admin/receptions-bulk.js" defer></script>']);
   assert.doesNotMatch(html, /\son\w+=/i);
+  // The row cell styles its labels as grids, so the hidden rule for the boxes must be more specific than `.ops label`.
+  assert.match(ADMIN_CSS, /#reception-list \.pick\{display:none\}/u);
   // Without the live list there is no script, so neither the panel nor the boxes are rendered.
   const plain = renderReceptions(structuredClone(f.rows), null, ORDERS, null, true);
   assert.doesNotMatch(plain, /reception-bulk|data-pick/u);
