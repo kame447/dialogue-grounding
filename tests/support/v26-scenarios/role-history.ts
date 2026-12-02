@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createJevLocalTestClassifier } from "../../../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { createLunaObserver } from "../../../dialogue-model/runtime/observation/observe.ts";
 import type { ObservationMemo, ObservationObserver } from "../../../dialogue-model/runtime/observation/contract.ts";
-import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION, V28_RUNTIME_VERSION, V29_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
+import { V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY, V27_RUNTIME_VERSION, V28_RUNTIME_VERSION, V29_RUNTIME_VERSION, V30_RUNTIME_VERSION } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26Runtime, V26RuntimeVersion, V26TurnRecord } from "../../../dialogue-model/runtime/v26/contract.ts";
 import type { V26AiPublicResearch } from "../../../dialogue-model/runtime/v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../../../dialogue-model/runtime/v26/state.ts";
@@ -54,7 +54,8 @@ type AdapterOptions = Readonly<{ memo?: ObservationMemo; chat?: Chat; observer?:
 
 /** The same scripted dependencies as the 2.0 adapter, with the v27 (or v28 / v29) runtime and its per-question Q classification. Every
  * claim comes from the production path: no AI claim is added by the adapter (v28 records the AI's name proposal itself). */
-const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION,
+const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION |
+  typeof V30_RUNTIME_VERSION,
   { memo = observationMemo, chat = scriptedChat, observer: observerFor }: AdapterOptions = {}): ReplayAdapter => ({
   createRuntime({ strategy, transport }) {
     const client = roleHistoryChat(transport, chat);
@@ -128,5 +129,5 @@ export const roleHistoryAdapter = roleHistoryAdapterFor(V27_RUNTIME_VERSION);
 export const unifiedJudgmentAdapter = roleHistoryAdapterFor(V28_RUNTIME_VERSION);
 /** v28 or v29 (perceptual parts) with a rotation-memory memo, its Terra script and the production observer. The observer is required:
  * a plain createLunaObserver keeps observe.ts's bytes and silently sends the earlier re-observation request even on a v29 turn. */
-export const rotationMemoAdapter = (runtimeVersion: typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION,
+export const rotationMemoAdapter = (runtimeVersion: typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION | typeof V30_RUNTIME_VERSION,
   options: AdapterOptions & { observer: NonNullable<AdapterOptions["observer"]> }) => roleHistoryAdapterFor(runtimeVersion, options);

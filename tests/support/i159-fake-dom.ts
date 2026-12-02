@@ -9,10 +9,14 @@ export class FakeNode {
   remove() { this.parentNode?.removeChild(this); }
 }
 export class FakeText extends FakeNode { data: string; constructor(data: string) { super(); this.data = data; } }
+export type FakeEvent = { type: string; target?: FakeElement; defaultPrevented?: boolean; returnValue?: string; preventDefault?: () => void };
 export class FakeElement extends FakeNode {
   childNodes: FakeNode[] = [];
   attributes = new Map<string, string>();
+  listeners = new Map<string, ((event: FakeEvent) => void)[]>();
   value = '';
+  checked = false;
+  disabled = false;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
   tagName: string;
@@ -22,6 +26,19 @@ export class FakeElement extends FakeNode {
   get lastElementChild(): FakeElement | null { return this.children.at(-1) ?? null; }
   getAttribute(name: string) { return this.attributes.get(name) ?? null; }
   setAttribute(name: string, value: string) { this.attributes.set(name, String(value)); }
+  removeAttribute(name: string) { this.attributes.delete(name); }
+  get hidden() { return this.attributes.has('hidden'); }
+  set hidden(on: boolean) { if (on) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
+  get className() { return this.getAttribute('class') ?? ''; }
+  set className(value: string) { this.setAttribute('class', value); }
+  addEventListener(type: string, fn: (event: FakeEvent) => void) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]); }
+  /** Bubbles from this element to the document, like a DOM event that bubbles. */
+  dispatchEvent(event: FakeEvent) {
+    event.target ??= this;
+    for (let n: FakeElement | null = this; n; n = n.parentNode) for (const fn of n.listeners.get(event.type) ?? []) fn(event);
+    this.ownerDocument?.dispatchEvent(event);
+    return !event.defaultPrevented;
+  }
   get id() { return this.getAttribute('id') ?? ''; }
   get classList() {
     const read = () => (this.getAttribute('class') ?? '').split(/\s+/).filter(Boolean);
@@ -80,7 +97,7 @@ export class FakeDocument {
   body: FakeElement;
   title = '';
   visibilityState: 'visible' | 'hidden' = 'visible';
-  listeners = new Map<string, (() => void)[]>();
+  listeners = new Map<string, ((event?: FakeEvent) => void)[]>();
   constructor(html: string) {
     this.root = parse(html, this);
     this.body = this.root.querySelector('body') ?? this.root;
@@ -88,11 +105,13 @@ export class FakeDocument {
     this.activeElement = this.body;
   }
   getElementById(id: string) { return this.root.getElementById(id); }
+  createElement(tag: string) { const el = new FakeElement(tag.toLowerCase()); el.ownerDocument = this; return el; }
+  dispatchEvent(event: FakeEvent) { for (const fn of this.listeners.get(event.type) ?? []) fn(event); return true; }
   adoptNode<T extends FakeNode>(node: T): T {
     node.parentNode?.removeChild(node);
     const walk = (n: FakeNode) => { n.ownerDocument = this; if (n instanceof FakeElement) n.childNodes.forEach(walk); }; walk(node); return node;
   }
   lostNode(node: FakeNode) { if (this.activeElement && node instanceof FakeElement && node.contains(this.activeElement)) this.activeElement = this.body; }
-  addEventListener(type: string, fn: () => void) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]); }
+  addEventListener(type: string, fn: (event?: FakeEvent) => void) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]); }
   dispatch(type: string) { for (const fn of this.listeners.get(type) ?? []) fn(); }
 }

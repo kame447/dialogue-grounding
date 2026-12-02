@@ -1,8 +1,8 @@
 {
   "schemaVersion": "parity_live_failure_capture_v1",
-  "baseCommit": "35f75912ceafe3be030584e76e8dacbae7ef64ee",
+  "baseCommit": "33a4d9d61fbbb7b3c15312eccb4cf656ceedcbf4",
   "execution": "mock",
-  "fixtureSha256": "416c66c5d0e1d60d5ff7ae05f90c8daa717d6c9dfdee7453ab9dc8de246ae498",
+  "fixtureSha256": "e83f79f398f111f76e30bad6ab289efe630194687ab7167dec403ba73e4897b1",
   "sourceFiles": {
     "dialogue-model/runtime/client.mjs": "5a45abbdf6f2b9978185075df7f11c3d2d898b2b0b2ecf70962fccb21136e0b7",
     "dialogue-model/runtime/config.mjs": "2b6a4ea7a18c088e6ca6bf519537ef51039d71e81872ef26b93eba3739aa98ca",
@@ -86,8 +86,8 @@
     "dialogue-model/runtime/v2/active-judge.mjs": "98eb42d6365b4bdb6179667f009d6d32bf49f60a90fe31f7368bbd4cda0a0068",
     "dialogue-model/runtime/v2/admin-termination.ts": "6cab3c486d65ddbb042a6d43a21c050f9d06b60ad981d897318b05fe3ee42779",
     "dialogue-model/runtime/v2/agreement-gate.ts": "89209af544fee6ec9f0b71616a8bdba77d56838439acdf4c6aa48022a4d4da62",
-    "dialogue-model/runtime/v2/base-assignment-data.ts": "f2f51b690feb8f93ba8a1e693c3caf3a0e5454cd4f7091b53d84d55bb2098f8a",
-    "dialogue-model/runtime/v2/base-assignment.ts": "6da62047021009b7e388a4d75b2899deab9441cad75ce5dfc200237c33c3b3ea",
+    "dialogue-model/runtime/v2/base-assignment-data.ts": "de228bb38701b63434f907bf5b061c9bc005fe6d63e45b57a8b1f27c344cb716",
+    "dialogue-model/runtime/v2/base-assignment.ts": "e62b3ce03474f8fa87637924cd9b460c91868e7c1658704f846688a7a179f2a1",
     "dialogue-model/runtime/v2/candidate-conflict.ts": "6c7bd78f3a12205cfb1e8332514b8a027844da378487699a494fc3c6bbabd92d",
     "dialogue-model/runtime/v2/decision-evidence.mjs": "7a2fe6c9f9de22837dce6b20f171afa1b970c7dae38624ce16e776203baea596",
     "dialogue-model/runtime/v2/deferred-ai-extraction.ts": "c8426684784a2be33356c0d18d26981f169c4c7ff7287d30abe5654541016b77",
@@ -101,7 +101,7 @@
     "dialogue-model/runtime/v2/opening-mode.ts": "b6d3bc3fe583f5cb21013bdebf50c8566a0e155a8f6aad22b5b3eaf5523b877c",
     "dialogue-model/runtime/v2/participant-model-pin.ts": "d886915f3179eeddcd3b8b3c35d18a84cf8bcbea811cfb1ad4d2aee5af14d18c",
     "dialogue-model/runtime/v2/prepared-observations.ts": "6ba335e548fd1d106e2a728c1557daf8d86d0dc468b33ff6a964888aec8e16e2",
-    "dialogue-model/runtime/v2/reception.ts": "240eea99f2e97b201f6981bf9e95c9ffee5bafb9b85d24531253f2fd9bdfb04e",
+    "dialogue-model/runtime/v2/reception.ts": "afb876bb392f7944479c992fd2927ec25db39bbaf83e498cdb6e1c94c7bc4b92",
     "dialogue-model/runtime/v2/research-deadline-options.ts": "cd1bf3b49547c8d566d2d5f133aec9f8a2aeb146fc6fa5f509d5ca472182eaf6",
     "dialogue-model/runtime/v2/research-generation-client.ts": "9e3511793a2801ec6dc06c9e75daa0654bf47b623db93907547c7e4f8c12ce0f",
     "dialogue-model/runtime/v2/research-profile.ts": "333dfeaf1cdca05cd97d9719c94a5d4b28c75ba3541794a83a855fb97c229e68",
@@ -110,6 +110,7 @@
     "dialogue-model/runtime/v2/visual-feature-evidence.ts": "6f03c678fd3856c80e9613ad79874a4b601dbbef691ff47063d065ca5a6a21ba",
     "dialogue-model/runtime/visual/own-image-rotation.mjs": "aba7c7e4634e71a0e0171737d3260e969b408e33b7abec7b706f446b488a1fe4",
     "dialogue-model/runtime/web/participant-usage-policy.ts": "5eadfea8baf4d584a8fa783f084450929e2f5f553d0585574fb63fe7a6c1cee2",
+    "dialogue-model/runtime/web/terra-service-tier.ts": "957c2d0b684ecacdb613a8fa871ac6c6e4e22648cc2f802923a50aa6f54884c0",
     "tests/support/generate-failure-fixture.ts": "289555992a2c91365bb369687811ea93b016c4bf0dab3422f8741b5673a7a89a",
     "workers/research-ai-proxy/src/decisions.mjs": "1b9e4d80ebaef2033307fb0dffa5de011c9cb7b850da1b1d362c6c9d38d8ffa3",
     "workers/research-ai-proxy/src/grounding.ts": "2428902cf48a5fd7d3e3687d5a5e3671aa059ff811e29e6b854fb03012e4e3a3"

@@ -53,12 +53,23 @@ export const V28_MEMORY_VERSION = "v28_memory_v1";
 export const V29_PARTICIPANT_PROFILE = "participant_dialogue_v29_perceptual_parts";
 export const V29_RUNTIME_VERSION = "dialogue_v29_perceptual_parts_v1";
 export const V29_GENERATION_VERSION = "terra_generation_v29_perceptual_parts_v1";
+/** v30 (2026-12-01, own image and feature-based naming, decision 0011): v29 plus two changes adopted by the researcher. Terra's generation
+ * request carries the AI's own figure image with the memo IDs' positions on it, and its base instruction says to answer from both the
+ * image and the memo. Jev's naming question says when a name proposal is natural: the partner's public words and the own observation memo
+ * share corresponding features (shape, position, size, protrusion, connection) and these distinguish the figure from the other candidates;
+ * a complete match of construals is not required, and elimination, an explicit target or name from the partner and a practical name
+ * stay as before. Agreement still needs public evidence. Separate profile, runtime and generation versions, so v29 receptions, requests
+ * and records keep their bytes; the state and memory versions and the strategy policy are v29's (v28's). */
+export const V30_PARTICIPANT_PROFILE = "participant_dialogue_v30_own_image_naming";
+export const V30_RUNTIME_VERSION = "dialogue_v30_own_image_naming_v1";
+export const V30_GENERATION_VERSION = "terra_generation_v30_own_image_v1";
 export type V26ParticipantProfileId = typeof V26_PARTICIPANT_PROFILE | typeof V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE |
-  typeof V27_PARTICIPANT_PROFILE | typeof V28_PARTICIPANT_PROFILE | typeof V29_PARTICIPANT_PROFILE;
+  typeof V27_PARTICIPANT_PROFILE | typeof V28_PARTICIPANT_PROFILE | typeof V29_PARTICIPANT_PROFILE | typeof V30_PARTICIPANT_PROFILE;
 export type V26RuntimeVersion = typeof V26_RUNTIME_VERSION | typeof V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION |
-  typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION;
+  typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION | typeof V30_RUNTIME_VERSION;
 export type V26StrategyPolicy = typeof V26_STRATEGY_POLICY | typeof V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY;
-export type V26GenerationVersion = typeof V26_GENERATION_VERSION | typeof V27_GENERATION_VERSION | typeof V29_GENERATION_VERSION;
+export type V26GenerationVersion = typeof V26_GENERATION_VERSION | typeof V27_GENERATION_VERSION | typeof V29_GENERATION_VERSION |
+  typeof V30_GENERATION_VERSION;
 export type V26StateVersion = typeof V26_STATE_VERSION | typeof V27_STATE_VERSION | typeof V28_STATE_VERSION;
 export type V26MemoryVersion = typeof V26_MEMORY_VERSION | typeof V28_MEMORY_VERSION;
 
@@ -418,6 +429,10 @@ export type V26TurnRecord = Readonly<{
 // model failures become status "failed" values (the only exception is the plan, see requestPlan).
 
 export type Message = Readonly<{ role: "system" | "user" | "assistant"; content: string }>;
+/** v30 only: the AI's own figure image, presented once in the generation request (never the partner's image or the answer key). */
+export type OwnImageMessage = Readonly<{ role: "user"; content: readonly (Readonly<{ type: "text"; text: string }> |
+  Readonly<{ type: "image_url"; image_url: Readonly<{ url: string }> }>)[] }>;
+export type RequestMessage = Message | OwnImageMessage;
 export type ChatClientLike = Readonly<{
   complete(messages: Message[], options: { phase: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ text: string }>;
 }>;
@@ -558,6 +573,8 @@ export type RequestPlan = (transport: PlanTransport, input: Readonly<{
   namedIssues?: readonly NamedIssueRef[];
   /** v28 only: the v28 plan material (openIssues with tried, namedIssues, the unresolved-evidence note). Absent = the v27 request. */
   unifiedJudgment?: boolean;
+  /** v30 only: the naming question says when a proposal is natural (corresponding features that distinguish the figure). Absent = v29. */
+  featureNaming?: true;
 }>, options: Readonly<{ signal?: AbortSignal; timeoutMs: number }>) => Promise<Readonly<{ plan: V26Plan | null; evidence: PlanEvidence }>>;
 /** v2.0: policy absent or V26_STRATEGY_POLICY = v1 (turn-wide plan.humanLead); V26_ISSUE_INDEPENDENCE_STRATEGY_POLICY = per-trouble humanRequest. */
 export type ApplyStrategy = (plan: V26Plan, troubles: readonly TroubleCandidate[], strategy: Strategy, policy?: V26StrategyPolicy) =>

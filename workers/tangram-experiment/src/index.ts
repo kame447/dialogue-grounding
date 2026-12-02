@@ -50,7 +50,8 @@ import { resolveWorkerParticipantModelPin } from "../../../dialogue-model/runtim
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../../../dialogue-model/runtime/web/participant-usage-policy.ts';
 import { ParticipantUsageLedger, type ParticipantUsageStore } from '../../../dialogue-model/runtime/web/participant-usage.ts';
 import { createWorkerParticipantRuntime, workerParticipantPolicy, matchesWorkerDialogueProfile,
-  type ParticipantService } from "./participant-runtime.ts";
+  type ParticipantService, type ParticipantTerraServiceTier } from "./participant-runtime.ts";
+import { restoredTerraServiceTierCalls } from "../../../dialogue-model/runtime/web/terra-service-tier.ts";
 import { resolveParticipantConfiguration } from './participant-configuration.ts';
 import type { PreparedObservationBundle } from './prepared-observation-recipe.ts';
 import { preparedTrialObservation, validatePreparedObservations } from '../../../dialogue-model/runtime/v2/prepared-observations.ts';
@@ -112,6 +113,7 @@ export interface Env extends SoftLimitBindings {
   PARTICIPANT_TERRA_PROFILE?: string;
   // Approval-only opt-in. Accepted plans decide the version of both conditions.
   PARTICIPANT_DIALOGUE_PROFILE?: string;
+  PARTICIPANT_TERRA_SERVICE_TIER_POLICY?: string;
   PARTICIPANT_TERRA_LIMITS_JSON?: string;
   // Approval-only opt-in; already approved plans supply their own generation.
   PARTICIPANT_TERRA_INITIAL_OBSERVATION_GENERATION?: string;
@@ -1204,8 +1206,9 @@ export class TangramSession extends DurableObject<Env> {
   }
 
   private async createTrial(binding: Parameters<MakeBaseTask>[0]): Promise<NamingTask> {
-    const {seed,strategy,referenceMemory,restore,participantRuntime,initialObservationGeneration,memoryPruneVersion,participantDialogueProfile,openingMode,preparedObservation,partObservationVersion,rotationMemory,postGenerationCheck} = binding;
+    const {seed,strategy,referenceMemory,restore,participantRuntime,initialObservationGeneration,memoryPruneVersion,participantDialogueProfile,openingMode,preparedObservation,partObservationVersion,rotationMemory,postGenerationCheck,terraServiceTierPolicy} = binding;
     if (restore && !matchesWorkerDialogueProfile(participantDialogueProfile, restore) ||
+        terraServiceTierPolicy !== undefined && participantDialogueProfile === undefined ||
         participantDialogueProfile !== undefined &&
           (memoryPruneVersion !== participantMemoryPruneVersion(participantDialogueProfile) ||
             binding.participantModelPin?.schemaVersion !== 'participant_model_pin_v3' ||
@@ -1241,13 +1244,18 @@ export class TangramSession extends DurableObject<Env> {
       }
       rotationRecord = { pin: rotationMemory, used };
     }
+    // The reception's frozen tier policy and this trial's Terra call log (requested and served tier); a restore continues the log.
+    const terraServiceTier: ParticipantTerraServiceTier | undefined = terraServiceTierPolicy ? { policy: terraServiceTierPolicy,
+      calls: restoredTerraServiceTierCalls((restore as { terraServiceTierCalls?: unknown } | null)?.terraServiceTierCalls) } : undefined;
     const onPersist = async (snapshot: StoredTrial) => {
       const record = pin ? { ...snapshot, options: { ...snapshot.options, participantModelPin: pin,
         ...(initialObservationGeneration ? { initialObservationGeneration } : {}),
         ...(preparedObservation ? { preparedObservation } : {}),
         ...(rotationRecord ? { rotationMemory: rotationRecord } : {}),
         ...(participantRuntime ? { participantRuntimeProfile: participantRuntime.profile } : {}),
-        ...(participantDialogueProfile ? { participantDialogueProfile } : {}) },
+        ...(participantDialogueProfile ? { participantDialogueProfile } : {}),
+        ...(terraServiceTier ? { terraServiceTierPolicy: terraServiceTier.policy } : {}) },
+        ...(terraServiceTier ? { terraServiceTierCalls: terraServiceTier.calls.slice() } : {}),
         ...(typeof startRequestReceivedAt === 'string' ? { startRequestReceivedAt } : {}),
         ...(initialObservationGeneration === INITIAL_OBSERVATION_STRUCTURED_V2 &&
           typeof initialMemoReadStartedAt === 'string' && typeof initialMemoReadyAt === 'string'
@@ -1275,6 +1283,7 @@ export class TangramSession extends DurableObject<Env> {
       const { trial, figures, own } = participantTrialMaterial(seed, rotationMode, figureSelection, partObservationVersion);
       const runtime = createWorkerParticipantRuntime({
         proxy: policy.proxy, pin, ...runtimeMode, initialObservationGeneration, participantDialogueProfile, preparedObservation, postGenerationCheck,
+        ...(terraServiceTier ? { terraServiceTier } : {}),
         own, cache: preparedObservation ? {
           read: key => this.storage.get(key),
           async putIfAbsent() { throw new NamingTaskError('invalid_options'); },

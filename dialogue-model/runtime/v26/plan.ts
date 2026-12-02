@@ -75,6 +75,16 @@ const agreementCriteria: Record<AgreementMode, string> = {
   elimination: "消去法で対象を一つに特定でき、名前を共有できる",
 };
 
+// v30 (decision 0011): when a name proposal is natural. Corresponding features, not a similar noun or a complete match of construals; the
+// other grounds (an explicit target or name from the partner, elimination, a practical name) stay. A proposal is never an agreement.
+const FEATURE_NAMING_PROPOSAL = "相手の公開の発話と自分の観察メモとで、対象の特徴（形・位置関係・大きさ・突出・接続など）が対応し、" +
+  "その対象を他の候補と区別できる十分な根拠がある。相手が対象や名前をはっきり示している、消去法で一つに絞れる、" +
+  "または食い違いを残したままでも作業に使える呼び名を持ちかけられる場合も含む。似た名詞や見立てが出ただけでは足りないが、" +
+  "見立てや特徴がすべて一致している必要はない。例：互いに「首の長い恐竜」と見ていて、首の先の四角い頭も対応し、" +
+  "他の候補と区別できるなら、名前を提案してよい。名前の内容はここでは決めない。";
+const FEATURE_NAMING_NOTE = "名前の提案（may_propose）は、相手の発話と自分の観察で対応する特徴があり、対象を他の候補と区別できるときは、" +
+  "完全な一致を待たずに自然に選んでかまいません。提案は合意ではありません。";
+
 const question = (instructions: string, criteria: ChoiceQuestion["criteria"]): ChoiceQuestion =>
   ({ type: "choice", instructions, criteria });
 
@@ -93,7 +103,8 @@ function namingMenu(input: PlanInput, figureId: FigureId, humanTurns: readonly T
     return { criteria, moves };
   }
 
-  criteria.may_propose = "対象が共有されていて命名に進めるか、食い違いを残したままでも使える呼び名を持ちかけられる。名前の内容はここでは決めない。";
+  criteria.may_propose = input.featureNaming ? FEATURE_NAMING_PROPOSAL
+    : "対象が共有されていて命名に進めるか、食い違いを残したままでも使える呼び名を持ちかけられる。名前の内容はここでは決めない。";
   moves.may_propose = { figureId, move: "may_propose", name: null, evidenceTurn: null, mode: null };
   input.namingCandidates.forEach(({ figureId: proposedFigure, name, proposalTurn, proposedBy }, index) => {
     if (proposedFigure !== figureId || !name.trim()) return;
@@ -177,7 +188,7 @@ function buildQuestions(input: PlanInput) {
   const naming = input.slots.map((figureId, index) => {
     const { criteria, moves } = namingMenu(input, figureId, humanTurns, latestHumanTurns);
     questions[`naming_${index}`] = question(
-      `図形一覧の ${index + 1} 番目について、名前の扱いを一つ選んでください。合意は、公開の発話を根拠に対象が一つに絞れていて、その名前を今も採用できるときだけ選んでください。提案の後に否定や取り消しがあれば、その根拠も確かめてください。撤回には、合意後の新しい公開の根拠が必要です。単なる相づちや見立てへの同意は名前への合意と区別してください。`,
+      `図形一覧の ${index + 1} 番目について、名前の扱いを一つ選んでください。${input.featureNaming ? FEATURE_NAMING_NOTE : ""}合意は、公開の発話を根拠に対象が一つに絞れていて、その名前を今も採用できるときだけ選んでください。提案の後に否定や取り消しがあれば、その根拠も確かめてください。撤回には、合意後の新しい公開の根拠が必要です。単なる相づちや見立てへの同意は名前への合意と区別してください。`,
       criteria,
     );
     return moves;

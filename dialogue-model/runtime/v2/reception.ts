@@ -6,6 +6,7 @@ import { validatePreparedObservations } from './prepared-observations.ts';
 import type { PreparedObservationReference } from './prepared-observations.ts';
 export type { PreparedObservationReference, PreparedTrialObservationReference } from './prepared-observations.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE, type ParticipantProductionProfile } from '../web/participant-usage-policy.ts';
+import { isTerraServiceTierPolicy, type TerraServiceTierPolicy } from '../web/terra-service-tier.ts';
 import type { Strategy } from './base-assignment.ts';
 import type { BudgetLimits } from '../diagnostics/parity-live/audit.ts';
 import { DEFAULT_COST_CAP_USD } from '../diagnostics/jev-shadow-eval/local-openrouter.ts';
@@ -53,12 +54,13 @@ export const PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE = 'participant_
 export const PILOT012_V27_PARTICIPANT_PROFILE = 'participant_dialogue_v27_role_history';
 export const PILOT012_V28_PARTICIPANT_PROFILE = 'participant_dialogue_v28_unified_judgment';
 export const PILOT012_V29_PARTICIPANT_PROFILE = 'participant_dialogue_v29_perceptual_parts';
+export const PILOT012_V30_PARTICIPANT_PROFILE = 'participant_dialogue_v30_own_image_naming';
 type Pilot012ParticipantDialogueProfile = typeof PILOT012_PARTICIPANT_PROFILE | typeof PILOT012_V18_PARTICIPANT_PROFILE |
   typeof PILOT012_V19_PARTICIPANT_PROFILE | typeof PILOT012_V20_PARTICIPANT_PROFILE | typeof PILOT012_V21_PARTICIPANT_PROFILE |
   typeof PILOT012_V22_PARTICIPANT_PROFILE | typeof PILOT012_V23_PARTICIPANT_PROFILE | typeof PILOT012_V24_PARTICIPANT_PROFILE |
   typeof PILOT012_V25_PARTICIPANT_PROFILE | typeof PILOT012_V26_PARTICIPANT_PROFILE |
   typeof PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE | typeof PILOT012_V27_PARTICIPANT_PROFILE |
-  typeof PILOT012_V28_PARTICIPANT_PROFILE | typeof PILOT012_V29_PARTICIPANT_PROFILE;
+  typeof PILOT012_V28_PARTICIPANT_PROFILE | typeof PILOT012_V29_PARTICIPANT_PROFILE | typeof PILOT012_V30_PARTICIPANT_PROFILE;
 export type ParticipantDialogueProfile = 'participant_dialogue_v12' | 'participant_dialogue_v12_naming_v2' |
   'participant_dialogue_v12_naming_v3' | 'participant_dialogue_v12_naming_v4' | P5ParticipantDialogueProfile | Pilot012ParticipantDialogueProfile;
 export function isP5ParticipantDialogueProfile(value: unknown): value is P5ParticipantDialogueProfile {
@@ -75,7 +77,7 @@ export function isPilot012ParticipantDialogueProfile(value: unknown): value is P
     value === PILOT012_V23_PARTICIPANT_PROFILE || value === PILOT012_V24_PARTICIPANT_PROFILE || value === PILOT012_V25_PARTICIPANT_PROFILE ||
     value === PILOT012_V26_PARTICIPANT_PROFILE || value === PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE ||
     value === PILOT012_V27_PARTICIPANT_PROFILE || value === PILOT012_V28_PARTICIPANT_PROFILE ||
-    value === PILOT012_V29_PARTICIPANT_PROFILE;
+    value === PILOT012_V29_PARTICIPANT_PROFILE || value === PILOT012_V30_PARTICIPANT_PROFILE;
 }
 /** Only v24 and v25 carry the approved post-generation check setting. */
 export function hasPostGenerationCheckProfile(value: unknown): value is typeof PILOT012_V24_PARTICIPANT_PROFILE | typeof PILOT012_V25_PARTICIPANT_PROFILE {
@@ -102,6 +104,8 @@ export type ParticipantPlanSettings = {
   participantDialogueProfile?: ParticipantDialogueProfile;
   postGenerationCheck?: PostGenerationCheck;
   initialObservationGeneration?: InitialObservationGeneration;
+  /** The Terra service-tier policy this reception froze at approval (new v26-family receptions only; absent = Standard throughout). */
+  terraServiceTierPolicy?: TerraServiceTierPolicy;
 };
 export type ReceptionPlanV2 = ParticipantPlanSettings & { schemaVersion: 'reception_plan_v2'; protocolId: string; protocolRevision: number;
   protocolSha256: string; order: Strategy[]; betweenTrials: BetweenTrials; approvedAt: string;
@@ -259,11 +263,13 @@ function participantPlan(value: unknown) {
   const hasGeneration = Object.hasOwn(fields, 'initialObservationGeneration');
   const hasDialogueProfile = Object.hasOwn(fields, 'participantDialogueProfile');
   const hasPostGenerationCheck = Object.hasOwn(fields, 'postGenerationCheck');
+  const hasTierPolicy = Object.hasOwn(fields, 'terraServiceTierPolicy');
   if ((hasLimits || hasProfile || hasGeneration) && !hasPin || hasLimits && hasProfile) return fail();
   const p = object(value, [...PLAN_KEYS, ...(hasPrepared ? ['preparedObservations'] : []), ...(hasOpeningMode ? ['openingMode'] : []), ...(hasParts ? ['partObservationVersion'] : []),
     ...(hasRotationMemory ? ['rotationMemory'] : []), ...(hasPrune ? ['memoryPruneVersion'] : []), ...(hasPin ? ['participantModelPin'] : []), ...(hasLimits ? ['participantLimits'] : []),
     ...(hasProfile ? ['participantRuntimeProfile'] : []), ...(hasGeneration ? ['initialObservationGeneration'] : []),
-    ...(hasDialogueProfile ? ['participantDialogueProfile'] : []), ...(hasPostGenerationCheck ? ['postGenerationCheck'] : [])]);
+    ...(hasDialogueProfile ? ['participantDialogueProfile'] : []), ...(hasPostGenerationCheck ? ['postGenerationCheck'] : []),
+    ...(hasTierPolicy ? ['terraServiceTierPolicy'] : [])]);
   if (hasOpeningMode && !isOpeningMode(p.openingMode)) return fail();
   if (hasParts && (!isPartObservationVersion(p.partObservationVersion) || !hasPin || !hasProfile)) return fail();
   // A rotation-memory plan reads static data at the start: it never claims a prepared Terra memo and carries no part geometry.
@@ -275,9 +281,12 @@ function participantPlan(value: unknown) {
   if (pin?.schemaVersion === 'participant_model_pin_v3' && !hasProfile) return fail();
   const dialogueProfile = p.participantDialogueProfile;
   const postGenerationCheck = p.postGenerationCheck;
-  if ((dialogueProfile === PILOT012_V26_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE ||
+  const v26Family = dialogueProfile === PILOT012_V26_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE ||
       dialogueProfile === PILOT012_V27_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V28_PARTICIPANT_PROFILE ||
-      dialogueProfile === PILOT012_V29_PARTICIPANT_PROFILE) && !hasRotationMemory) return fail();
+      dialogueProfile === PILOT012_V29_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V30_PARTICIPANT_PROFILE;
+  if (v26Family && !hasRotationMemory) return fail();
+  // A tier policy rides only on a v26-family dialogue profile (which already requires the all-Terra pin and the production profile).
+  if (hasTierPolicy && (!isTerraServiceTierPolicy(p.terraServiceTierPolicy) || !v26Family || !hasDialogueProfile)) return fail();
   if (hasPostGenerationCheck !== hasPostGenerationCheckProfile(dialogueProfile) ||
       hasPostGenerationCheck && !isPostGenerationCheck(postGenerationCheck)) return fail();
   if (hasDialogueProfile && (pin?.schemaVersion !== 'participant_model_pin_v3' || !hasProfile ||
@@ -305,6 +314,7 @@ function participantPlan(value: unknown) {
     ...(generation ? { initialObservationGeneration: generation } : {}),
     ...(hasDialogueProfile ? { participantDialogueProfile: dialogueProfile } : {}),
     ...(isPostGenerationCheck(postGenerationCheck) ? { postGenerationCheck } : {}),
+    ...(hasTierPolicy ? { terraServiceTierPolicy: p.terraServiceTierPolicy as TerraServiceTierPolicy } : {}),
   };
   return { p, participant };
 }
@@ -452,6 +462,7 @@ export async function approveReception(value: unknown, options: ParticipantPlanS
     ...(options.participantDialogueProfile !== undefined ? { participantDialogueProfile: options.participantDialogueProfile } : {}),
     ...(hasCheckSetting ? { postGenerationCheck: options.postGenerationCheck ?? 'off' } : {}),
     ...(options.initialObservationGeneration !== undefined ? { initialObservationGeneration: options.initialObservationGeneration } : {}),
+    ...(options.terraServiceTierPolicy !== undefined ? { terraServiceTierPolicy: options.terraServiceTierPolicy } : {}),
   };
   if (options.protocol && typeof options.protocol === 'object' && (options.protocol as { schemaVersion?: unknown }).schemaVersion === 'reception_protocol_v3') {
     const p = validateReceptionProtocolV3(options.protocol), canonical = JSON.stringify(p), sha256 = receptionProtocolSha256(canonical);

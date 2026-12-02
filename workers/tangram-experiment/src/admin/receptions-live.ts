@@ -49,10 +49,13 @@ export const RECEPTIONS_LIVE_JS = `(function () {
     var active = document.activeElement;
     return Boolean(active && active !== document.body && node.contains(active));
   }
-  // Typed or chosen but not sent: the row keeps its inputs together with the hidden values they were shown with.
+  // Typed, chosen or selected for a bulk operation but not sent: the row keeps its inputs together with the hidden
+  // values they were shown with.
   function protectedRow(row) {
     if (holdsFocus(row)) return true;
-    return Array.prototype.slice.call(row.querySelectorAll('input[name="confirm"], select')).some(function (field) { return field.value !== ''; });
+    return Array.prototype.slice.call(row.querySelectorAll('input[name="confirm"], select, input[type="checkbox"]')).some(function (field) {
+      return field.type === 'checkbox' || field.getAttribute('type') === 'checkbox' ? field.checked === true : field.value !== '';
+    });
   }
   function isNew(id) {
     var entry = latest.get(id);
@@ -147,6 +150,8 @@ export const RECEPTIONS_LIVE_JS = `(function () {
       root.setAttribute('data-version', version);
       refreshedAt = Date.now();
       force = false;
+      // The bulk operation script follows the redrawn rows.
+      if (typeof Event === 'function') document.dispatchEvent(new Event('reception-list-applied'));
     });
   }
   function check() {
@@ -199,6 +204,8 @@ export const RECEPTIONS_LIVE_JS = `(function () {
     if (document.visibilityState === 'visible') { force = true; soon(); }
   });
   window.addEventListener('online', soon);
+  // After a bulk operation the page is fetched again at the next allowed moment.
+  document.addEventListener('reception-list-refresh', function () { force = true; soon(); });
   window.addEventListener('offline', function () { if (timer !== null) { clearTimeout(timer); timer = null; } });
   mark();
   schedule(interval());

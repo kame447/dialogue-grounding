@@ -4,6 +4,7 @@ import { OPENROUTER_DECISIONS_URL, DECISION_MODELS, decisionConfig, buildDecisio
 import { GROUNDING_CRITERIA_VERSION, GROUNDING_MODELS, GROUNDING_LEVELS, groundingConfig, buildGroundingPayload, sanitizeGroundingVerdict } from "./grounding.ts";
 import { isInitialObservationGeneration } from "../../../dialogue-model/runtime/observation/initial-observation-generation.ts";
 import { initialObservationFormatForMessages } from "./initial-observation-format.ts";
+import { servedServiceTier, terraServiceTierFor } from "../../../dialogue-model/runtime/web/terra-service-tier.ts";
 
 const UPSTREAM_URLS = Object.freeze({
   openai: "https://api.openai.com/v1/chat/completions",
@@ -106,7 +107,7 @@ function validateMessage(message) {
   return { role: message.role, content: parts };
 }
 
-function validatedPayload(body, selectedModel, env, generation) {
+function validatedPayload(body, selectedModel, env, generation, serviceTier = null) {
   if (!body || typeof body !== "object" || Array.isArray(body) ||
       !Array.isArray(body.messages) || body.messages.length === 0 ||
       body.messages.length > MAX_MESSAGES) return null;
@@ -127,7 +128,9 @@ function validatedPayload(body, selectedModel, env, generation) {
   const format = generation ? initialObservationFormatForMessages(messages, generation) : null;
   if (generation && !format) return null;
   return { model: selectedModel, messages, max_completion_tokens: requested,
-    ...(generation ? { response_format: format } : {}) };
+    ...(generation ? { response_format: format } : {}),
+    // Only the private participant routes can carry a tier, decided here from the reception's frozen policy and the call's phase.
+    ...(serviceTier ? { service_tier: serviceTier } : {}) };
 }
 
 function sanitizeResult(data, model, usageOnly) {
@@ -213,7 +216,7 @@ async function handleDecisions(request, env, fetchImpl, route = DECISION_ROUTE) 
 
 export async function handleRequest(request, env, fetchImpl = globalThis.fetch, expectedModel = /** @type {string|null} */ (null), usageOnly = false,
   /** @type {((usage: import('./participant-usage-fields.ts').VerifiedParticipantUsage) => void) | undefined} */ onRejectedUsage = undefined,
-  sendExactModel = false) {
+  sendExactModel = false, tierRequest = /** @type {unknown} */ (undefined)) {
   const pathname = new URL(request.url).pathname;
   if (!["/health", "/v1/chat/completions", "/v1/model-policy", "/v1/decisions", "/v1/decision-policy", "/v1/grounding-evidence", "/v1/grounding-policy"].includes(pathname)) {
     return reply(404, { error: "not_found" });
@@ -291,9 +294,20 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
     return reply(400, { error: "invalid_request" });
   }
   const model = sendExactModel && expectedModel !== null ? expectedModel : selected.model;
-  const payload = validatedPayload(body, model, env, generation);
+  // The public route never passes tierRequest; a client field such as service_tier is dropped by validatedPayload. Only the
+  // participant Terra calls (the exact generation model or a visual observation) can be tiered.
+  const tiered = tierRequest !== undefined && expectedModel !== null && usageOnly &&
+    (sendExactModel || selected.purpose === "visual_observation");
+  const serviceTier = tiered ? terraServiceTierFor(tierRequest) : null;
+  // A tiered call reports the tier it sent and, when the upstream answered, the tier served, on a failure too (private routes only;
+  // statuses, retries and stop rules are unchanged). The public route keeps its error bodies.
+  const failed = (status, error, data = null) => reply(status, tiered
+    ? { error, serviceTier: { requested: serviceTier, served: servedServiceTier(data?.service_tier) } } : { error });
+  const payload = validatedPayload(body, model, env, generation, serviceTier);
   if (!payload) return reply(400, { error: "invalid_request" });
-  if (expectedModel !== null && selected.purpose === "dialogue_turn" &&
+  // A participant dialogue turn is text only, except on the exact-Terra generation route, which may carry the trial's own figure
+  // image (v30, decision 0011). Images are validated above like a visual observation's (PNG/JPEG/WebP base64 only).
+  if (expectedModel !== null && selected.purpose === "dialogue_turn" && !sendExactModel &&
       payload.messages.some(message => typeof message.content !== "string")) {
     return reply(400, { error: "invalid_request" });
   }
@@ -316,22 +330,20 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
       ...(expectedModel !== null || selected.purpose === "visual_observation" ? { redirect: "manual" } : {}),
     });
     if (!response.ok) {
-      return reply(response.status === 429 ? 429 : 502, {
-        error: response.status === 429 ? "upstream_rate_limited" : "upstream_error",
-      });
+      return failed(response.status === 429 ? 429 : 502, response.status === 429 ? "upstream_rate_limited" : "upstream_error");
     }
     const data = await response.json();
-    if (expectedModel !== null && data?.model !== expectedModel) return reply(502, { error: "model_mismatch" });
+    if (expectedModel !== null && data?.model !== expectedModel) return failed(502, "model_mismatch", data);
     // Vision provenance must be reported by the upstream itself. Never label
     // missing or unexpected identity as the configured model.
     if (selected.purpose === "visual_observation" &&
         !(typeof data?.model === "string" && (data.model === selected.model ||
           (data.model.startsWith(selected.model + "-") && /^\d{4}-\d{2}-\d{2}$|^\d{8}$/.test(data.model.slice(selected.model.length + 1)))))) {
-      return reply(502, { error: "invalid_upstream_model" });
+      return failed(502, "invalid_upstream_model", data);
     }
     const rejected = (status, error) => {
       if (expectedModel !== null && usageOnly) onRejectedUsage?.(verifiedParticipantUsage(expectedModel, data?.usage));
-      return reply(status, { error });
+      return failed(status, error, data);
     };
     if (structured) {
       const choice = data?.choices?.[0];
@@ -342,6 +354,8 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
       }
     }
     const result = sanitizeResult(data, model, expectedModel !== null && usageOnly);
+    // A downgraded Fast request reports what the upstream served (e.g. default); it is recorded, never refused.
+    if (result && tiered) result.serviceTier = { requested: serviceTier, served: servedServiceTier(data?.service_tier) };
     if (result && expectedModel !== null) {
       const { message, finish_reason } = result.choices[0];
       if (Array.isArray(message.content)) {
@@ -363,9 +377,7 @@ export async function handleRequest(request, env, fetchImpl = globalThis.fetch, 
       rejected(422, "upstream_output_limit") :
       rejected(502, "invalid_upstream_response");
   } catch {
-    return reply(controller.signal.aborted ? 504 : 502, {
-      error: controller.signal.aborted ? "upstream_timeout" : "upstream_unavailable",
-    });
+    return failed(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "upstream_timeout" : "upstream_unavailable");
   } finally {
     clearTimeout(timeout);
   }

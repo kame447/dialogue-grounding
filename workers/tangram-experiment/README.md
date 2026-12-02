@@ -71,6 +71,10 @@ npm run deploy:tangram
 - 一覧は試行（recordId）ごとで、同じブラウザでの過去の試行も表示します。更新が新しい順に1ページ100件で、状態・エラー・参照メモリ・人間役の担当種別で絞り込めます（絞り込みは表示中のページ内に適用）。「仮アンケート」列は状態（なし・下書き・提出済み）だけを示します。回答と自由記述は一覧の索引に入れず、詳細ページだけに表示します。
 - JSONでの保存：`GET /admin/record/<recordId>.json` は、その試行の保存済み記録全体（仮アンケートを含む）を `Content-Disposition: attachment` のJSONファイルとして返します。管理用の `participantRole` は `schemaVersion: "participant_role_v1"` と `role: "human" | "ai" | "unclassified"` を持ちます。認証、レート制限、応答ヘッダーは詳細ページと同じです。一覧に登録された試行だけが対象です。ファイルには非公開の判断や正解表も含まれるため、リポジトリやGitHubには置かないでください。
 - 担当種別の管理 API は `GET /admin/record/<recordId>/participant-role` と、同じ URL への同一オリジンの `POST` です。フォームの `role` に JSON 出力と同じ値を指定します。受付に紐付く試行を一括で変更する場合は、`POST /admin/reception/<receptionId>/participant-role` で `role` を送ります。対象を画面で確認済みの場合は `recordId` を全対象分送ると、保存済み試行の集合に変化があれば409を返します。
+- 受付の一括操作：自動更新する受付一覧では、「一括許可」「一括強制終了」で、表示中のページの対象の受付を選んでまとめて処理できます。
+  - 専用の API はありません。`POST /admin/reception/<receptionId>/approve`・`/force-end` を、行のフォームと同じ値（表示したときの revision・プロトコル版・確認番号）で、`Accept: application/json` を付けて 1件ずつ送ります。
+  - 許可は条件順序を明示して選び、強制終了は件数を入力して確定します。
+  - 結果不明・429・401/403、または受付ごとではない拒否が返ると、そこで止めます。自動では再送しません。
 
 ## 根拠判定のshadow（`GROUNDING_SHADOW`・既定OFF）
 
