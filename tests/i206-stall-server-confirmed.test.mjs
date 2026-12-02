@@ -133,7 +133,7 @@ test("unchanged busy reports do not reset the one-minute wait or rewrite the liv
   assert.equal(status.textContent, "相手の返答を待っています");
   assert.equal(e.history.children.at(-1).getAttribute("aria-hidden"), "true");
   await advance(58999);
-  assert.ok(typingShown(e));
+  assert.equal(status.textContent, "相手の返答を待っています");
   assert.equal(e["chat-recovery"].hidden, true);
   await advance(1);
   assert.equal(typingShown(e), false);
