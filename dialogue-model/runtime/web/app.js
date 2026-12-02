@@ -66,6 +66,7 @@ const STATE_REFRESH_MS = 10000;
 const MESSAGE_RETRY_MS = 2000;
 const OPENING_DISPLAY_MS = 2000;
 const REPLY_TYPING_DELAY_MS = 1000;
+const REPLY_TYPING_PAUSE_CHANCE = 0.3;
 const REPLY_TYPING_VISIBLE_MS = [4000, 7000];
 const REPLY_TYPING_PAUSE_MS = [500, 1000];
 const typingInterval = ([min, max]) => min + Math.floor(Math.random() * (max - min + 1));
@@ -574,13 +575,22 @@ function renderProgress() {
   else if (replyTyping?.signature !== signature) {
     replyTyping = { signature, phase: "delay", until: now + REPLY_TYPING_DELAY_MS };
   } else if (now >= replyTyping.until) {
-    const visible = replyTyping.phase !== "visible";
-    replyTyping.phase = visible ? "visible" : "pause";
-    replyTyping.until = now + typingInterval(visible ? REPLY_TYPING_VISIBLE_MS : REPLY_TYPING_PAUSE_MS);
+    if (replyTyping.phase === "delay") {
+      // Sample once per reply: most waits keep the indicator continuously visible.
+      const pause = Math.random() < REPLY_TYPING_PAUSE_CHANCE;
+      replyTyping.phase = pause ? "visible" : "steady";
+      replyTyping.until = pause ? now + typingInterval(REPLY_TYPING_VISIBLE_MS) : Infinity;
+    } else if (replyTyping.phase === "visible") {
+      replyTyping.phase = "pause";
+      replyTyping.until = now + typingInterval(REPLY_TYPING_PAUSE_MS);
+    } else if (replyTyping.phase === "pause") {
+      replyTyping.phase = "steady";
+      replyTyping.until = Infinity;
+    }
   }
   if (replyTyping) nextProgress = Math.min(nextProgress, replyTyping.until - now);
   if (Number.isFinite(nextProgress)) typingTimer = setTimeout(renderProgress, nextProgress);
-  const showDots = openingDots || replyTyping?.phase === "visible";
+  const showDots = openingDots || replyTyping?.phase === "visible" || replyTyping?.phase === "steady";
   // Keep the accessible wait status stable while only the decoration pauses.
   const announceWait = openingDots || Boolean(replyTyping && replyTyping.phase !== "delay");
   renderTyping(showDots);
