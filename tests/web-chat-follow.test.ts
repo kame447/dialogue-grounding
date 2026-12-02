@@ -126,7 +126,7 @@ async function ui(initial: Trial, options: Options = {}) {
   const poll = async () => {
     const timer = [...timers].filter(([, entry]) => entry.delay === 700 || entry.delay === 2000).sort((a, b) => a[1].at - b[1].at)[0];
     assert.ok(timer, "a state refresh is scheduled");
-    timers.delete(timer[0]); now = timer[1].at; timer[1].callback(); await tick();
+    await advance(timer[1].at - now);
   };
   const arrive = async (text: string) => {
     state.trial.events.push({ id: "ai-" + state.trial.events.length, speaker: "ai", text });
@@ -188,12 +188,14 @@ test("following reader: every new message (AI, own, scripted opening) keeps the 
 });
 
 test("own send and rapid sends always jump to the bottom, even from scrolled-up history", async () => {
-  const { e, scrollUp } = await ui(trial(30));
+  const { e, scrollUp, advance } = await ui(trial(30));
   scrollUp(200);
   assert.equal(e.history.scrollTop, 200);
   for (const text of ["一つ目", "二つ目", "三つ目"]) { send(e, text); assert.ok(e.history.atBottom, text + " is visible after sending"); }
   await tick();
   assert.ok(e.history.atBottom);
+  assert.equal(e.history.children.length, 33, "no immediate indicator");
+  await advance(1000);
   assert.equal(e.history.children.length, 34, "rapid sends are kept once each, then the AI's typing bubble");
   assert.ok(typingShown(e));
   assert.equal(e["new-messages"].hidden, true);
@@ -244,9 +246,14 @@ test("typing dots are a transient AI bubble at the end of the log; status, reduc
   assert.doesNotMatch(html, /typing|composer-status/u, "no dots and no reserved dots row in the composer");
   assert.doesNotMatch(css, /composer-status/u);
   assert.ok(ancestorsOf("chat-recovery").includes("chat"), "error/stall recovery stays beside the composer");
-  const { e, state, poll, arrive } = await ui(trial(5));
+  const { e, state, poll, arrive, advance } = await ui(trial(5));
   assert.equal(typing(e).length, 0);
   send(e, "質問");
+  assert.equal(typing(e).length, 0);
+  assert.equal(e["chat-status"].textContent, "");
+  await tick(); await advance(999);
+  assert.equal(typing(e).length, 0, "acknowledgements and polls do not show dots early");
+  await advance(1);
   const bubble = e.history.children.at(-1)!;
   assert.ok(isTyping(bubble), "the dots are the newest bubble, on the AI side");
   assert.equal(bodyOf(e.history.children.at(-2)), "質問");
@@ -275,8 +282,8 @@ test("typing dots are a transient AI bubble at the end of the log; status, reduc
 });
 
 test("a published reply ends typing even while private work continues; a new message restores it", async () => {
-  const { e, state, poll } = await ui({ ...trial(1), replyPending: false });
-  send(e, "質問"); await tick(); await poll();
+  const { e, state, poll, advance } = await ui({ ...trial(1), replyPending: false });
+  send(e, "質問"); await tick(); await advance(1000);
   assert.ok(typingShown(e));
   state.trial.events.push({ id: "reply-1", speaker: "ai", text: "返答" });
   state.trial.replyPending = false;
@@ -292,14 +299,36 @@ test("a published reply ends typing even while private work continues; a new mes
   await poll();
   assert.equal(typing(e).length, 0, "private recovery is not a new reply");
   send(e, "次の質問");
-  assert.ok(typingShown(e), "an unconfirmed local message immediately restores the dots");
-  await tick(); await poll();
+  assert.equal(typing(e).length, 0, "a new reply starts a fresh delay");
+  await tick(); await advance(999);
+  assert.equal(typing(e).length, 0);
+  await advance(1);
   assert.ok(typingShown(e), "a queued human message still awaits a reply");
   state.trial.events.push({ id: "reply-2", speaker: "ai", text: "次の返答" });
   state.trial.replyPending = false;
   await poll();
   assert.equal(bodyOf(e.history.children.at(-1)), "次の返答");
   assert.equal(typing(e).length, 0);
+});
+
+test("a quick reply cancels the indicator deadline without delaying the message", async () => {
+  const { e, calls, advance, arrive } = await ui(trial(1));
+  send(e, "短い質問"); await tick();
+  assert.ok(calls.some(({ path, method }) => path === "/api/message" && method === "POST"));
+  assert.equal(typing(e).length, 0);
+  await arrive("すぐ届いた返答");
+  assert.equal(bodyOf(e.history.children.at(-1)), "すぐ届いた返答");
+  await advance(1000);
+  assert.equal(typing(e).length, 0, "the old timer must not flash after the reply");
+});
+
+test("a trial switch during the delay cancels the previous trial's indicator", async () => {
+  const { e, state, advance, poll } = await ui(trial(1));
+  send(e, "質問"); await tick();
+  state.trial = { ...trial(2), sessionId: "next-trial" };
+  await poll(); await advance(1000);
+  assert.equal(typing(e).length, 0);
+  assert.equal(e.history.children.length, 2);
 });
 
 test("a long delay in private work does not announce a new reply", async () => {
@@ -310,15 +339,15 @@ test("a long delay in private work does not announce a new reply", async () => {
 });
 
 test("the typing bubble keeps a following reader at the bottom and never moves or alerts a scrolled-up reader", async () => {
-  const { e, state, poll, arrive, scrollUp } = await ui(trial(30));
-  state.trial.aiStatus = "thinking"; await poll();
+  const { e, state, poll, arrive, scrollUp, advance } = await ui(trial(30));
+  state.trial.aiStatus = "thinking"; await poll(); await advance(1000);
   assert.ok(typingShown(e)); assert.ok(e.history.atBottom, "a following reader sees the bubble appear");
   await arrive("一つ目の返答");
   assert.equal(typing(e).length, 0);
   assert.equal(e.history.children.length, 31, "the reply replaces the bubble; the bubble is never kept as a message");
   assert.ok(e.history.atBottom);
   scrollUp(500);
-  state.trial.aiStatus = "thinking"; await poll();
+  state.trial.aiStatus = "thinking"; await poll(); await advance(1000);
   assert.ok(typingShown(e));
   assert.equal(e.history.scrollTop, 500, "a reader who scrolled up is not moved");
   assert.equal(e["new-messages"].hidden, true, "the bubble is not a new message");
@@ -331,18 +360,18 @@ test("the typing bubble keeps a following reader at the bottom and never moves o
 });
 
 test("the typing bubble lasts only as long as the wait: stage switches, a new trial and submission", async () => {
-  const { e, state, poll, arrive } = await ui(trial(30));
-  send(e, "質問"); await tick();
+  const { e, state, poll, arrive, advance } = await ui(trial(30));
+  send(e, "質問"); await tick(); await advance(1000);
   e["finish-conversation"].fire("click"); e["back-to-chat"].fire("click");
   assert.ok(typingShown(e), "still waiting after a stage round trip"); assert.ok(e.history.atBottom);
   e["finish-conversation"].fire("click"); await arrive("名前段階中の返答"); e["back-to-chat"].fire("click");
   assert.equal(typing(e).length, 0, "the reply replaced the bubble while the log was hidden");
   assert.equal(bodyOf(e.history.children.at(-1)), "名前段階中の返答");
-  state.trial.aiStatus = "thinking"; await poll(); assert.ok(typingShown(e));
+  state.trial.aiStatus = "thinking"; await poll(); await advance(1000); assert.ok(typingShown(e));
   state.trial = { ...trial(2), sessionId: "next-trial" }; await poll();
   assert.equal(typing(e).length, 0, "a new trial starts without the old bubble");
   assert.equal(e.history.children.length, 2);
-  state.trial.aiStatus = "thinking"; await poll(); assert.ok(typingShown(e));
+  state.trial.aiStatus = "thinking"; await poll(); await advance(1000); assert.ok(typingShown(e));
   state.trial.submitted = true; await poll();
   assert.equal(typing(e).length, 0, "a submitted trial's read-only log shows no bubble, even while the AI is busy");
 });

@@ -28,6 +28,8 @@ let localStage = "chat";
 let reviewStage = null;
 let messageSequence = 0;
 let typingTimer;
+let replyTypingSignature = null;
+let replyTypingSince = 0;
 let openingStart = null;
 let openingDisplay = null;
 let pendingSubmission = null;
@@ -64,6 +66,7 @@ const MESSAGE_ACK_MS = 20000;
 const STATE_REFRESH_MS = 10000;
 const MESSAGE_RETRY_MS = 2000;
 const OPENING_DISPLAY_MS = 2000;
+const REPLY_TYPING_DELAY_MS = 1000;
 const newClientId = () => globalThis.crypto?.randomUUID?.() ??
   `chat-${Date.now().toString(36)}-${++messageSequence}-${Math.random().toString(36).slice(2, 12)}`;
 const draftKey = "joint-naming-v2-draft";
@@ -252,6 +255,7 @@ function resetLocal() {
   answers = new Map(); selected = null; selectedTarget = null;
   pending = []; pendingSubmission = null; sceneSignature = ""; followHistory = true; seenMessages = 0;
   clearTimeout(typingTimer); clearTimeout(messageRetryTimer); activitySignature = ""; activitySince = 0;
+  replyTypingSignature = null; replyTypingSince = 0;
   chatStalled = false; chatDisconnected = false; submissionWarning = "";
   $("utterance").value = "";
   $("history").replaceChildren();
@@ -545,19 +549,32 @@ function renderProgress() {
     Boolean(current && !trialCompleted() && (submitted() || chatWaiting())));
   const signature = progressSignature();
   clearTimeout(typingTimer);
+  let nextProgress = Infinity;
   if (!awaited) { activitySignature = ""; chatStalled = false; }
   else {
     if (signature !== activitySignature) { activitySignature = signature; activitySince = Date.now(); chatStalled = false; }
     const remaining = CHAT_STALL_MS - (Date.now() - activitySince);
     if (remaining <= 0) chatStalled = true;
-    else typingTimer = setTimeout(renderProgress, remaining);
+    else nextProgress = remaining;
   }
   const retryingMessage = pending.some((item) => item.status !== "accepted" && item.retryAt);
   // The queue can stay busy with private work after a reply is visible.
   // Only an outstanding reply or a new local message belongs in the chat log.
   const replyWaiting = chatWaiting() && (current?.replyPending !== false || unconfirmedMessage());
-  const showDots = !reviewing && !chatStalled && !retryingMessage &&
-    (openingPending() || (replyWaiting && current?.aiStatus !== "error"));
+  const dotsAllowed = !reviewing && !chatStalled && !retryingMessage;
+  const openingDots = dotsAllowed && openingPending();
+  const replyDots = dotsAllowed && !openingDots && replyWaiting && current?.aiStatus !== "error";
+  // Delay only the reply indicator, never the request or a published response.
+  // Keep the same deadline through acknowledgements and polls for this reply.
+  if (!replyDots) replyTypingSignature = null;
+  else if (replyTypingSignature !== signature) {
+    replyTypingSignature = signature;
+    replyTypingSince = Date.now();
+  }
+  const typingRemaining = replyDots ? REPLY_TYPING_DELAY_MS - (Date.now() - replyTypingSince) : Infinity;
+  if (typingRemaining > 0) nextProgress = Math.min(nextProgress, typingRemaining);
+  if (Number.isFinite(nextProgress)) typingTimer = setTimeout(renderProgress, nextProgress);
+  const showDots = openingDots || (replyDots && typingRemaining <= 0);
   renderTyping(showDots);
   const delayed = dialogueOpen() && !replyWaiting && current?.replyPending === false
     ? "会話の記録の処理に時間がかかっています。入力した内容は保持されています。"
