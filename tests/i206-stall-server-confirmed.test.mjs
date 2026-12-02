@@ -130,7 +130,7 @@ test("unchanged busy reports do not reset the one-minute wait or rewrite the liv
   const status = e["chat-status"];
   assert.equal(status.getAttribute("role"), "status");
   assert.equal(status.getAttribute("aria-live"), "polite");
-  assert.equal(status.textContent, "AIが返答を作成しています");
+  assert.equal(status.textContent, "相手の返答を待っています");
   assert.equal(e.history.children.at(-1).getAttribute("aria-hidden"), "true");
   await advance(58999);
   assert.ok(typingShown(e));

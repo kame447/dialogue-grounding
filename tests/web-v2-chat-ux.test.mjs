@@ -158,7 +158,8 @@ test("active AI work, a held POST and polling keep the next draft and its IME ed
     if (path === "/api/state" && ++reads === 2) await stateRead.wait;
   }, { tabSessionId: "mock-tab", busy: true });
   const { e, calls } = app;
-  assert.equal(typingShown(e), true);
+  assert.equal(typingShown(e), false);
+  // Do not advance into the deliberately held state request yet.
   assert.equal(e.utterance.disabled, false);
   assert.equal(e["send-message"].disabled, false);
   assert.equal(e["finish-conversation"].disabled, true);
@@ -340,13 +341,15 @@ test("an ambiguous response failure that was publicly accepted keeps one canonic
 });
 
 test("three decorative dots and hidden polite status show during thinking, then disappear after a reply", async () => {
-  const { e, getState, poll } = await ui();
+  const { e, getState, poll, advance } = await ui();
   assert.equal(typingCount(e), 0);
   getState().trial.aiStatus = "thinking"; await poll();
+  assert.equal(typingCount(e), 0);
+  await advance(1000);
   assert.ok(typingShown(e));
   assert.equal(e.history.children.at(-1).querySelectorAll("span").length, 3);
   assert.equal(e.history.children.at(-1).getAttribute("aria-hidden"), "true");
-  assert.equal(e["chat-status"].textContent, "AIが返答を作成しています");
+  assert.equal(e["chat-status"].textContent, "相手の返答を待っています");
   assert.equal(e["chat-status"].getAttribute("class"), "sr-only");
   assert.equal(e["chat-status"].getAttribute("aria-live"), "polite");
   getState().trial.events.push({ id: "event-2", speaker: "ai", text: "新しい返答" });

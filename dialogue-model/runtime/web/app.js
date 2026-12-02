@@ -28,6 +28,8 @@ let localStage = "chat";
 let reviewStage = null;
 let messageSequence = 0;
 let typingTimer;
+let replyTypingSignature = null;
+let replyTypingSince = 0;
 let openingStart = null;
 let openingDisplay = null;
 let pendingSubmission = null;
@@ -64,6 +66,7 @@ const MESSAGE_ACK_MS = 20000;
 const STATE_REFRESH_MS = 10000;
 const MESSAGE_RETRY_MS = 2000;
 const OPENING_DISPLAY_MS = 2000;
+const REPLY_TYPING_DELAY_MS = 1000;
 const newClientId = () => globalThis.crypto?.randomUUID?.() ??
   `chat-${Date.now().toString(36)}-${++messageSequence}-${Math.random().toString(36).slice(2, 12)}`;
 const draftKey = "joint-naming-v2-draft";
@@ -252,6 +255,7 @@ function resetLocal() {
   answers = new Map(); selected = null; selectedTarget = null;
   pending = []; pendingSubmission = null; sceneSignature = ""; followHistory = true; seenMessages = 0;
   clearTimeout(typingTimer); clearTimeout(messageRetryTimer); activitySignature = ""; activitySince = 0;
+  replyTypingSignature = null; replyTypingSince = 0;
   chatStalled = false; chatDisconnected = false; submissionWarning = "";
   $("utterance").value = "";
   $("history").replaceChildren();
@@ -320,12 +324,12 @@ function updateSceneLabels(target) {
     // AI names and matches appear only on the results stage, so the
     // questionnaire and the read-only review are answered before seeing them.
     const result = renderedStage === "results" && resultsUnlocked() ? rowFor(shape.id) : null;
-    path.setAttribute("aria-label", result ? `図形。あなた：${result.human.rawName || "未合意・わからない"}。AI：${result.ai?.rawName || "未合意・わからない"}。${result.matched ? "一致" : "不一致"}` :
+    path.setAttribute("aria-label", result ? `図形。あなた：${result.human.rawName || "未合意・わからない"}。相手：${result.ai?.rawName || "未合意・わからない"}。${result.matched ? "一致" : "不一致"}` :
       name ? `図形。メモ：${name}。選択して拡大・修正` : "図形を選択して拡大・名前を入力");
     const label = path.shapeName;
     label.replaceChildren();
     if (result) {
-      ["あなた：" + displayName(result.human.rawName || "未合意・わからない"), "AI：" + displayName(result.ai?.rawName || "未合意・わからない") + (result.matched ? " · 一致" : " · 不一致")].forEach((text, i) => {
+      ["あなた：" + displayName(result.human.rawName || "未合意・わからない"), "相手：" + displayName(result.ai?.rawName || "未合意・わからない") + (result.matched ? " · 一致" : " · 不一致")].forEach((text, i) => {
         const line = svgNode("tspan", { x: label.getAttribute("x"), dy: i ? "1.3em" : "0" });
         line.textContent = text; label.append(line);
       });
@@ -403,7 +407,7 @@ function renderSummary(target, text) {
 }
 const resultSummary = (shape) => {
   const row = rowFor(shape.id);
-  return row ? `あなた：${row.human.rawName || "未合意・わからない"}\nAI：${row.ai?.rawName || "未合意・わからない"} · ${row.matched ? "一致" : "不一致"}` : "";
+  return row ? `あなた：${row.human.rawName || "未合意・わからない"}\n相手：${row.ai?.rawName || "未合意・わからない"} · ${row.matched ? "一致" : "不一致"}` : "";
 };
 function renderStage(focus = false) {
   const stage = participantStage();
@@ -520,7 +524,7 @@ function followToBottom() {
 // A history rebuild detaches it; renderProgress puts it back at the end.
 const typingBubble = (() => {
   const li = document.createElement("li"); li.className = "ai typing-message"; li.setAttribute("aria-hidden", "true");
-  const who = document.createElement("strong"); who.textContent = "AI";
+  const who = document.createElement("strong"); who.textContent = "相手";
   const dots = document.createElement("div"); dots.className = "typing-indicator";
   dots.append(...[0, 1, 2].map(() => document.createElement("span")));
   li.append(who, dots); return li;
@@ -545,19 +549,32 @@ function renderProgress() {
     Boolean(current && !trialCompleted() && (submitted() || chatWaiting())));
   const signature = progressSignature();
   clearTimeout(typingTimer);
+  let nextProgress = Infinity;
   if (!awaited) { activitySignature = ""; chatStalled = false; }
   else {
     if (signature !== activitySignature) { activitySignature = signature; activitySince = Date.now(); chatStalled = false; }
     const remaining = CHAT_STALL_MS - (Date.now() - activitySince);
     if (remaining <= 0) chatStalled = true;
-    else typingTimer = setTimeout(renderProgress, remaining);
+    else nextProgress = remaining;
   }
   const retryingMessage = pending.some((item) => item.status !== "accepted" && item.retryAt);
   // The queue can stay busy with private work after a reply is visible.
   // Only an outstanding reply or a new local message belongs in the chat log.
   const replyWaiting = chatWaiting() && (current?.replyPending !== false || unconfirmedMessage());
-  const showDots = !reviewing && !chatStalled && !retryingMessage &&
-    (openingPending() || (replyWaiting && current?.aiStatus !== "error"));
+  const dotsAllowed = !reviewing && !chatStalled && !retryingMessage;
+  const openingDots = dotsAllowed && openingPending();
+  const replyDots = dotsAllowed && !openingDots && replyWaiting && current?.aiStatus !== "error";
+  // Delay only the reply indicator, never the request or a published response.
+  // Keep the same deadline through acknowledgements and polls for this reply.
+  if (!replyDots) replyTypingSignature = null;
+  else if (replyTypingSignature !== signature) {
+    replyTypingSignature = signature;
+    replyTypingSince = Date.now();
+  }
+  const typingRemaining = replyDots ? REPLY_TYPING_DELAY_MS - (Date.now() - replyTypingSince) : Infinity;
+  if (typingRemaining > 0) nextProgress = Math.min(nextProgress, typingRemaining);
+  if (Number.isFinite(nextProgress)) typingTimer = setTimeout(renderProgress, nextProgress);
+  const showDots = openingDots || (replyDots && typingRemaining <= 0);
   renderTyping(showDots);
   const delayed = dialogueOpen() && !replyWaiting && current?.replyPending === false
     ? "会話の記録の処理に時間がかかっています。入力した内容は保持されています。"
@@ -572,13 +589,13 @@ function renderProgress() {
   $("chat-recovery").hidden = !message || !chatOpen();
   $("chat-recovery-message").textContent = chatOpen() ? message : "";
   const status = $("chat-status");
-  const statusMessage = chatOpen() ? message || (showDots ? "AIが返答を作成しています" : "") : "";
+  const statusMessage = chatOpen() ? message || (showDots ? "相手の返答を待っています" : "") : "";
   if (status.textContent !== statusMessage) status.textContent = statusMessage;
   if (current) {
     $("submission-status").textContent = submissionWarning || (pendingSubmission
       ? chatStalled ? delayed : "名前の提出を確認しています。この画面のままお待ちください。"
       : !submitted() ? "" :
-      trialCompleted() ? "双方の提出が完了しました。" : message || "名前を提出しました。AIの提出を待っています。");
+      trialCompleted() ? "双方の提出が完了しました。" : message || "名前を提出しました。相手の提出を待っています。");
   }
   const topMessage = starting && chatStalled ? "試行の準備に時間がかかっています。この画面のままお待ちください。"
     : !chatOpen() && (!submitted() || participantStage() !== "names") ? message : "";
@@ -607,7 +624,7 @@ function renderHistory() {
     for (const item of items) {
       const li = document.createElement("li");
       li.className = item.speaker === "ai" ? "ai" : "human";
-      const who = document.createElement("strong"); who.textContent = item.speaker === "ai" ? "AI" : "あなた";
+      const who = document.createElement("strong"); who.textContent = item.speaker === "ai" ? "相手" : "あなた";
       const body = document.createElement("p"); body.textContent = item.text;
       li.append(who, body);
       if (item.local) li.className += " pending";
@@ -1142,7 +1159,7 @@ function renderSurvey() {
   const form = status === "ready" ? survey.form : null;
   const submittedSurvey = survey.questionnaire?.status === "submitted";
   $("questionnaire-notice").textContent = form?.notice ?? "";
-  $("questionnaire-loading").textContent = !trialCompleted() ? "AIの提出が終わり、試行が完了するとアンケートに回答できます。" :
+  $("questionnaire-loading").textContent = !trialCompleted() ? "相手の提出が終わり、試行が完了するとアンケートに回答できます。" :
     status === "error" ? "アンケートを表示できませんでした。上の「アンケート」をもう一度選んでください。" :
       status === "unavailable" ? "この試行ではアンケートを表示できません。" : status === "ready" ? "" : "アンケートを読み込んでいます…";
   $("questionnaire-form").hidden = !form;

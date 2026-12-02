@@ -154,7 +154,7 @@ test("AI thinking keeps composer active; consecutive sends are optimistic and po
   const gate = new Promise((resolve) => { release = resolve; });
   let held = false;
   const state = trial(); state.aiStatus = "thinking";
-  const { e, calls } = await ui(state, async ({ path }) => {
+  const { e, calls, advance } = await ui(state, async ({ path }) => {
     if (path === "/api/message" && !held) { held = true; await gate; }
   });
   assert.equal(e["send-message"].disabled, false);
@@ -169,6 +169,7 @@ test("AI thinking keeps composer active; consecutive sends are optimistic and po
   assert.deepEqual(messages.map((call) => call.body.text), ["最初の発話", "補足の発話"]);
   assert.ok(messages.every((call) => typeof call.body.clientId === "string" && call.body.clientId.length > 0));
   assert.notEqual(messages[0].body.clientId, messages[1].body.clientId);
+  await advance(1000);
   assert.equal(e.history.children.at(-1).className, "ai typing-message", "the AI is still answering");
   assert.equal(e.history.children.length - 1, 2, "accepted messages are not duplicated by poll reconciliation");
   assert.doesNotMatch(JSON.stringify(calls), /秘密のローカルメモ/u);
@@ -234,7 +235,7 @@ test("final results appear beside own figures without correspondence IDs", async
   const state = trial(); state.submitted = true;
   state.result = { figures: [{ figureId: "PRIVATE-GOLD", human: { slot: "s-a81c", rawName: "帆" }, ai: { rawName: "船" }, matched: false }] };
   const { e } = await ui(state);
-  assert.match(e.board.textContent, /あなた：帆/u); assert.match(e.board.textContent, /AI：船 · 不一致/u);
+  assert.match(e.board.textContent, /あなた：帆/u); assert.match(e.board.textContent, /相手：船 · 不一致/u);
   assert.doesNotMatch(e.board.textContent + e["result-body"].textContent, /PRIVATE-GOLD|s-a81c|figureId/u);
 });
 

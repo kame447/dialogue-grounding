@@ -47,7 +47,7 @@ button:disabled{opacity:.45;cursor:default}
 .conversation-head{padding:20px 20px 16px;border-bottom:1px solid var(--line);flex-shrink:0}
 #finish-conversation{width:100%;font-size:.75rem;margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:9px 11px}
 #history{list-style:none;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;margin:0;padding:20px 16px}
-#history:empty:before{content:"AIと会話して、図形の名前を一緒に決めましょう。";display:block;color:var(--muted);font-size:.82rem;line-height:1.9;padding:4px}
+#history:empty:before{content:"相手と会話して、図形の名前を一緒に決めましょう。";display:block;color:var(--muted);font-size:.82rem;line-height:1.9;padding:4px}
 #history li{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef0e9;border-radius:10px 10px 3px 10px;padding:10px 13px;margin:0 0 16px 20px;font-size:.88rem}
 #history li.ai{background:#f5f5f2;border-radius:10px 10px 10px 3px;margin-left:0;margin-right:20px}
 #history strong{display:block;font-size:.68rem;color:var(--muted);font-weight:500}
