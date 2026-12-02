@@ -65,6 +65,7 @@ export type ReceptionAdminPort = {
   listPage(after: string | null): Promise<{ items: ReceptionAdminRow[]; next: string | null; unavailableCount?: number }>;
   /** Read authoritative participant state, rather than trusting an index snapshot for a mutation. */
   get(receptionId: string): Promise<ReceptionAdminRow | null>;
+  exportRecords?(receptionId: string): Promise<unknown | null>;
   setParticipantRole?(receptionId: string, role: ParticipantRole, expectedRecordIds: string[] | null): Promise<ParticipantRoleResult>;
   /** Reads reception-level metering, including failed starts and approval-time observations. */
   failedStartUsage?(receptionId: string): Promise<ReceptionFailedStartUsage | null>;

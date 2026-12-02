@@ -48,7 +48,7 @@ input[type="radio"],input[type="checkbox"]{width:18px;height:18px;margin:2px 0 0
 .ops form+form{padding-top:10px;border-top:1px solid #eee}
 .row-action{margin-top:6px}.row-action>summary{cursor:pointer}.row-action p{margin:6px 0}.row-action code{overflow-wrap:anywhere}
 .row-action form{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin:6px 0}.row-action label{display:grid;gap:2px;margin:0;min-width:0}
-.reception-trials a{overflow-wrap:anywhere}.reception-trials>div+div{margin-top:4px}
+.reception-trials a{overflow-wrap:anywhere}.reception-trials>div+div{margin-top:4px}.participant-group td{background:#eee;font-weight:600}
 #reception-new{margin:12px 0;padding:8px 12px;border-left:3px solid var(--accent);background:var(--tint);font-weight:600}
 #reception-new:empty,#reception-sync:empty{display:none}tr.new>td{background:var(--tint)}
 #reception-bulk{margin:12px 0}#reception-bulk [hidden],#reception-bulk[hidden],#reception-bulk p:empty{display:none!important}#reception-bulk .actions{align-items:center}
@@ -62,7 +62,7 @@ button.danger{border-color:#9b2c1f;color:#9b2c1f;font-weight:600}#reception-list
 .cards table,.cards tbody,.cards tr,.cards td{display:block;width:100%}.cards table{background:none}.cards thead{display:none}
 .cards tr{margin:0 0 12px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff}.cards tr.new{border-color:var(--accent)}
 .cards td{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;padding:4px 0;border:0;font-size:.9rem;background:none!important;overflow-wrap:anywhere}
-.cards td::before{content:attr(data-label);color:#666}.cards td:empty{display:none}.cards td.ops{display:block;padding:8px 0 4px}.cards td.ops::before{content:none}
+.cards td::before{content:attr(data-label);color:#666}.cards td:empty{display:none}.cards td.ops{display:block;padding:8px 0 4px}.cards td.ops::before{content:none}.cards .participant-group td{display:block}.cards .participant-group td::before{content:none}
 .ops form{max-width:none}}
 .badge{display:inline-block;padding:1px 8px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:.78rem;white-space:nowrap}
 .badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
@@ -175,21 +175,34 @@ export function renderList(summaries: AdminRecordSummary[], filter: ListFilter, 
   const query = (extra: Record<string, string>) => "?" + new URLSearchParams({ status: filter.status, error: filter.error, memory: filter.memory,
     ...(filter.role ? { role: filter.role } : {}), ...extra });
   const td = (label: string, content: string, cls = "") => `<td data-label="${escapeHtml(label)}"${cls ? ` class="${cls}"` : ""}><div class="cell">${content}</div></td>`;
-  const rows = summaries.map((s) => {
+  // The current page can contain both conditions interleaved with other participants.
+  // Group only by the authoritative reception ID; never infer identity from browser or time.
+  const groups = new Map<string, AdminRecordSummary[]>();
+  for (const summary of summaries) {
+    const key = summary.reception && RECORD_ID.test(summary.reception.receptionId)
+      ? 'reception:' + summary.reception.receptionId : 'record:' + summary.recordId;
+    const group = groups.get(key);
+    if (group) group.push(summary); else groups.set(key, [summary]);
+  }
+  const rows = [...groups.values()].flatMap(group => group.sort((a, b) =>
+    (a.reception?.trialIndex ?? 0) - (b.reception?.trialIndex ?? 0)).map((s, i) => {
+    const reception = s.reception;
+    const participant = i === 0 && reception && RECORD_ID.test(reception.receptionId)
+      ? `<tr class="participant-group"><td colspan="5"><div class="cell">参加者 ${escapeHtml(reception.number ?? reception.receptionId.slice(0, 8))} · <a href="/admin/reception/${reception.receptionId}/records.json">参加者の全試行をJSONで保存</a></div></td></tr>` : '';
     const id = escapeHtml(s.recordId);
     const actions = RECORD_ID.test(s.recordId) ? `${forceEnd && isIncompleteTrialStatus(s.status) ? `<div><a href="/admin/record/${id}#force-end">試行を強制終了</a></div>` : ""}
 <details class="row-action"><summary>担当者種別を変更</summary>
 ${participantRoleForm(`/admin/record/${s.recordId}/participant-role?from=log`)}</details>
 <details class="row-action danger"><summary>記録を削除</summary>
 <p>仮アンケートも削除されます。削除は取り消せません。</p>${deleteRecordForm(s.recordId)}</details>` : "";
-    return `<tr>${td("記録", `<div><a href="/admin/record/${id}">${escapeHtml(s.recordId.slice(0, 8))}</a></div><div class="muted">${timeTag(s.updatedAt)}</div>
+    return participant + `<tr>${td("記録", `<div>${reception ? escapeHtml(reception.trialIndex + 1) + "回目 · " : ""}<a href="/admin/record/${id}">${escapeHtml(s.recordId.slice(0, 8))}</a></div><div class="muted">${timeTag(s.updatedAt)}</div>
 <div>担当者種別 ${PARTICIPANT_ROLE_LABELS[participantRole(s)]}</div>${actions}`, "id")}
 ${td("状態", `<div class="badges">${statusBadge(s.status)}${aiBadge(s.aiStatus)}${surveyBadge(s.questionnaire)}</div>`)}
 ${td("条件", `<div>${escapeHtml(s.strategy)}</div><div class="muted">メモリ ${s.referenceMemory ? "ON" : "OFF"} · ${escapeHtml(s.utteranceStyle)}</div>`)}
 ${td("発話・確定", `<div>人/AI ${s.counts.humanMessages}/${s.counts.aiMessages}</div><div class="muted">確定/試行 ${s.counts.committedTurns}/${s.counts.attempts}</div>`)}
 ${td("応答・エラー", `<div>p50/p95 ${ms(s.latency.turn.p50Ms)} / ${ms(s.latency.turn.p95Ms)} ms${s.latency.slowestPhase ? ` · 最遅 ${escapeHtml(s.latency.slowestPhase.phase)}` : ""}</div>
 <div class="muted">要求エラー ${s.counts.requestErrors}</div>${s.errorCodes.length ? `<div class="bad">${escapeHtml(s.errorCodes.join(", "))}</div>` : ""}`)}</tr>`;
-  }).join("");
+  })).join("");
   return page("実験ログ（研究者用）", `${receptions ? adminNav('/admin') : ''}<h1>実験ログ（研究者用）</h1>
 <form method="get" action="/admin" class="filters"><label>状態 <select name="status">${STATUS_FILTERS.map((v) => option(v, filter.status, STATUS_FILTER_LABELS[v])).join("")}</select></label>
 <label>エラー <select name="error">${option("any", filter.error, "すべて")}${option("with", filter.error, "あり")}${option("without", filter.error, "なし")}</select></label>
@@ -197,7 +210,7 @@ ${td("応答・エラー", `<div>p50/p95 ${ms(s.latency.turn.p50Ms)} / ${ms(s.la
 <label>担当者種別 <select name="role">${option("", filter.role ?? "", "すべて")}${roleOptions(filter.role ?? "")}</select></label>
 <button>絞り込み</button></form>
 ${deleted ? `<p class="bad">記録を削除しました。</p>` : ""}
-<p class="muted">更新が新しい順に ${PAGE_LIMIT_NOTE}（同じブラウザの過去の試行を含む）。絞り込みはこのページ内に適用します。記録は自動では削除されません（手動での削除のみ）。</p>
+<p class="muted">更新が新しい試行から ${PAGE_LIMIT_NOTE}。同じ受付の試行をまとめて表示します（絞り込みはこのページ内）。参加者の全試行JSONには別ページの試行も含まれます。記録は自動では削除されません（手動での削除のみ）。</p>
 ${summaries.length ? `<div class="wrap cards log"><table><thead>${head(["記録", "状態", "条件", "発話・確定", "応答・エラー"])}</thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">該当なし</p>`}
 ${next ? `<p><a href="/admin${escapeHtml(query({ after: next }))}">次のページ →</a></p>` : ""}
 <h2>削除の記録（内容なし）</h2>${table(["削除日時", "理由", "記録IDのハッシュ"], audit.map((a) => [a.deletedAt, a.reason, a.recordHash]))}`, false, live ? "list" : null);
@@ -294,10 +307,15 @@ export function renderDetail(record: unknown, summary: AdminRecordSummary, laten
 <form method="post" action="/admin/record/${id}/force-end">
 <input type="hidden" name="revision" value="${escapeHtml(forceEnd.revision)}"><input type="hidden" name="status" value="${escapeHtml(forceEnd.status)}">
 <label>確認（記録ID） <input name="confirm" autocomplete="off" required></label><button>試行を強制終了</button></form></details>` : "";
+  const source = isPlain(r.assignment) && isPlain(r.assignment.source) ? r.assignment.source : null;
+  const receptionId = source && ['reception_plan_v1', 'reception_plan_v2', 'reception_plan_v3'].includes(source.kind)
+    && typeof source.receptionId === 'string' && RECORD_ID.test(source.receptionId)
+    && Number.isInteger(source.trialIndex) && source.trialIndex >= 0 ? source.receptionId : null;
+  const participantDownload = receptionId ? `<p><a href="/admin/reception/${receptionId}/records.json">参加者の全試行をJSONで保存</a>（${escapeHtml(Number(source!.trialIndex) + 1)}回目）</p>` : '';
   const surveyState = isPlain(r.questionnaire) && typeof r.questionnaire.status === "string" ? r.questionnaire.status : summary.questionnaire;
   return page(`記録 ${summary.recordId.slice(0, 8)}`, `<p><a href="/admin">← 実験ログへ</a></p>
 <h1>記録 ${id}</h1>
-<p><a href="/admin/record/${id}.json">JSONで保存（この記録の全項目）</a></p>
+${participantDownload}<p><a href="/admin/record/${id}.json">JSONで保存（この記録の全項目）</a></p>
 ${forceEndForm}
 ${dl([["状態", `<div class="badges">${statusBadge(interrupted ? "interrupted" : summary.status)}${aiBadge(interrupted ? "closed" : summary.aiStatus)}${surveyBadge(surveyState)}</div>`], ["開始", timeTag(summary.startedAt)], ["更新", timeTag(summary.updatedAt)],
   ...(interrupted ? [["強制終了", timeTag(r.termination.at)] as [string, string]] : []),
@@ -383,16 +401,18 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
       ? `<a href="/admin/record/${escapeHtml(lastRecord)}/experiment" target="_blank" rel="noopener noreferrer">実験画面を開く</a>` : '';
     const usage = entry.hasUnrecordedProductionAdmission && RECORD_ID.test(entry.receptionId)
       ? `<a href="/admin/reception/${escapeHtml(entry.receptionId)}/usage.json">開始失敗の使用量 JSON</a>` : '';
-    const trialLinks = trials.map(({ recordId, role }) =>
-      recordId ? `<div><a href="/admin/record/${escapeHtml(recordId)}">${escapeHtml(recordId)}</a> <span>${PARTICIPANT_ROLE_LABELS[role]}</span></div>` : '').join('');
+    const trialLinks = trials.map(({ recordId, role }, index) =>
+      recordId ? `<div>${index + 1}回目 · ${escapeHtml(entry.plan?.order[index] ?? "")}<br><a href="/admin/record/${escapeHtml(recordId)}">${escapeHtml(recordId)}</a> <span>${PARTICIPANT_ROLE_LABELS[role]}</span></div>` : '').join('');
     const recordIds = trials.flatMap(trial => trial.recordId === null ? [] : [trial.recordId]);
     const bulk = recordIds.length && RECORD_ID.test(entry.receptionId) ? `<details class="row-action"><summary>担当者種別を一括変更（${recordIds.length}件）</summary>
 ${participantRoleForm(`/admin/reception/${entry.receptionId}/participant-role`, recordIds)}</details>` : '';
+    const bundle = recordIds.length && RECORD_ID.test(entry.receptionId)
+      ? `<p><a href="/admin/reception/${entry.receptionId}/records.json">参加者の全試行をJSONで保存</a></p>` : '';
     const rowKey = JSON.stringify([entry.revision, protocolKey, trials]);
     return `<tr data-id="${escapeHtml(entry.receptionId)}" data-status="${escapeHtml(entry.status)}" data-created="${escapeHtml(entry.createdAt)}" data-key="${escapeHtml(rowKey)}">${td('受付番号', escapeHtml(entry.number ?? '未割当'))}${td('受付時刻', timeTag(entry.createdAt))}
 ${td('状態', receptionBadge(entry.status) + (entry.termination ? ' ' + timeTag(entry.termination.at) : ''))}${td('条件順序', escapeHtml(entry.plan?.order.join(' → ') ?? ''))}
 ${td('図形セット', escapeHtml(figureSetSummary(entry.plan?.figureSets ?? [])))}${td('回転', escapeHtml(entry.plan ? ROTATION_LABELS[entry.plan.rotationMode] ?? '' : ''))}${td('試行の間', escapeHtml(entry.plan ? BETWEEN_LABELS[entry.plan.betweenTrials] ?? '' : ''))}
-${td('試行記録', trialLinks ? `<div class="reception-trials">${trialLinks}</div>${bulk}` : '')}
+${td('試行記録', trialLinks ? `<div class="reception-trials">${trialLinks}</div>${bundle}${bulk}` : '')}
 ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(entry, 'approve') : ''}${cancel ? form(entry, 'cancel') : ''}${end}${open}${usage}`, ' class="ops"')}</tr>`;
   }).join('');
   const names = ['受付番号', '受付時刻', '状態', '条件順序', '図形セット', '回転', '試行の間', '試行記録', '操作'];

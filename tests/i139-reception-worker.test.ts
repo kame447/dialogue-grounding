@@ -793,3 +793,55 @@ test('a terminal unrecorded slot does not retain a reception after all real logs
   assert.deepEqual(await history(), []);
   await h.done();
 });
+
+
+test('participant bundle and experiment log link both conditions by their reception, even before the second record is indexed', async () => {
+  const h = harness(roleEnv), cookie = await h.browser(), r = await approved(h, cookie);
+  const path = '/admin/reception/' + r.receptionId + '/records.json';
+  const download = async () => {
+    const response = await h.edge(adminRequest(path));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="tangram-participant-' + r.receptionId + '.json"');
+    return response.json();
+  };
+  assert.equal((await h.edge(adminRequest(path, { auth: false, cookie }))).status, 401);
+  assert.equal((await h.edge(adminRequest(path))).status, 404);
+  const first = (await (await start(h, cookie)).json()).trial.sessionId;
+  await h.tasks.get(first).complete();
+  await h.done();
+  await indexSyntheticTrial(h, cookie, first);
+  const partial = await download();
+  assert.equal(partial.participantId, r.receptionId);
+  assert.deepEqual(partial.trials.map((t: any) => t.state), ['recorded', 'not_started']);
+  assert.equal(partial.trials[0].record.recordId, first);
+  const second = (await (await start(h, cookie, { expectedRecordId: first })).json()).trial.sessionId;
+  await h.tasks.get(second).complete();
+  await h.done();
+  // Both records must come from the authoritative reception, not from the log index.
+  // The synthetic fixture does not automatically index these records.
+  const pair = await download();
+  assert.deepEqual(pair.conditionOrder, r.plan.order);
+  assert.equal(pair.status, 'finished');
+  assert.deepEqual(pair.trials.map((t: any) => [t.trialIndex, t.strategy, t.record.recordId]), [
+    [0, r.plan.order[0], first], [1, r.plan.order[1], second],
+  ]);
+  assert.ok(pair.trials.every((t: any) => t.record.assignment.source.receptionId === r.receptionId));
+  await indexSyntheticTrial(h, cookie, second);
+  const otherCookie = await h.browser(), other = await approved(h, otherCookie);
+  const otherId = (await (await start(h, otherCookie)).json()).trial.sessionId;
+  await h.done();
+  await indexSyntheticTrial(h, otherCookie, otherId);
+  const list = await (await h.edge(adminRequest('/admin'))).text();
+  assert.equal(list.split(path).length - 1, 1);
+  assert.ok(list.includes('/admin/reception/' + other.receptionId + '/records.json'));
+  assert.ok(list.indexOf('/admin/record/' + first) < list.indexOf('/admin/record/' + second));
+  assert.ok((await (await h.edge(adminRequest('/admin/record/' + second))).text()).includes(path));
+  assert.ok((await (await h.edge(adminRequest('/admin/receptions'))).text()).includes(path));
+  assert.equal((await h.edge(endRequest('/admin/record/' + first + '/delete', { confirm: first }))).status, 303);
+  const after = await download();
+  assert.deepEqual(after.trials.map((t: any) => t.state), ['deleted', 'recorded']);
+  assert.equal(after.trials[0].record, null);
+  assert.equal(after.trials[1].record.recordId, second);
+  assert.equal((await h.edge(endRequest('/admin/record/' + second + '/delete', { confirm: second }))).status, 303);
+  assert.equal((await h.edge(adminRequest(path))).status, 404);
+});

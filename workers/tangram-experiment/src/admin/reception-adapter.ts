@@ -12,6 +12,7 @@ import type { ParticipantRole, ParticipantRoleResult } from './participant-role.
 type ReceptionListState = { reception: Reception; deletedRecordIds: string[]; recoverableUnrecordedAdmission: boolean };
 type Owner = {
   adminReception(): Promise<Reception | null>;
+  adminReceptionRecordBundle?(receptionId: string): Promise<unknown | null>;
   adminReceptionListState?(): Promise<ReceptionListState | null>;
   adminFailedStartUsage?(receptionId: string): Promise<ReceptionFailedStartUsage | null>;
   adminApproveReception(input: { expectedRevision: number; order: number; protocol: DisplayedProtocol }): Promise<Reception>;
@@ -219,6 +220,11 @@ export function createReceptionAdminPort(options: Options): ReceptionAdminPort {
       return { version: [...digest].map(b => b.toString(16).padStart(2, '0')).join(''), newPending };
     },
     async get(id) { const result = await lookup(id); return result ? project(result.reception) : null; },
+    async exportRecords(id) {
+      const resolved = await lookup(id);
+      if (!resolved?.owner.adminReceptionRecordBundle) return null;
+      return snapshotRpc(await resolved.owner.adminReceptionRecordBundle(id));
+    },
     async setParticipantRole(id, role, expectedRecordIds) {
       const resolved = await lookup(id);
       if (!resolved?.owner.adminSetReceptionParticipantRole) return { ok: false, error: 'not_found' };
