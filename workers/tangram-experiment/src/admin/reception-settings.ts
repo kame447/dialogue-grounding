@@ -14,6 +14,7 @@
 import { ReceptionError, validateReceptionProtocolV2, validateReceptionProtocolV3, receptionProtocolSha256 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2, ReceptionProtocolV3 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import { isPostGenerationCheck, type PostGenerationCheck } from '../../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
+import { isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { readFigurePreset } from './figure-presets.ts';
 import { DEFAULT_ROTATION_MODE } from './rotation-choices.ts';
 import type { ProtocolFigureSelection, ProtocolFormInput } from './reception-port.ts';
@@ -33,7 +34,7 @@ export type ReceptionSettings = { protocol: ProtocolEntry | null; mode: ModeStat
 /** Reception is the default: only a researcher's explicit "off" closes it. The stored value is never rewritten. */
 export const receptionOpen = (mode: ModeState): boolean => mode.value !== 'off';
 export type ProtocolFields = Pick<ReceptionProtocolV3, 'allowedOrders' | 'seedPolicy' | 'referenceMemory' | 'betweenTrials' | 'receptionNumberFormat' | 'rotationMode' | 'figureSelection' | 'figureSetPolicy'>;
-export type SaveResult = { ok: true; revision: number } | { ok: false; error: 'conflict' | 'invalid' | 'protocol_unconfigured' | 'unavailable' | 'three_figures_required' | 'overlapping_figures' };
+export type SaveResult = { ok: true; revision: number } | { ok: false; error: 'conflict' | 'invalid' | 'protocol_unconfigured' | 'unavailable' | 'invalid_figure_count' | 'overlapping_figures' };
 
 const PROTOCOL = 'reception-protocol:current', PROTOCOL_REV = 'reception-protocol:rev:';
 const MODE = 'reception-mode:current', MODE_REV = 'reception-mode:rev:';
@@ -187,20 +188,24 @@ export async function migrateRotationDefault(storage: SettingsStorage, now: numb
   return revision;
 }
 
-/**
- * Only a three-figure setting can make new receptions (#268): it is what can be saved, prepared for and approved.
- * Four- and six-figure settings, and a v2 protocol with no figure fields, stay readable as history and for restores.
- */
-export function usesThreeFigures(protocol: object): boolean {
+/** Current allocations specify three to six figures. Legacy implicit counts and static presets must be resaved explicitly. */
+export function receptionFigureCount(protocol: object): number | undefined {
   const { figureSelection: selection } = protocol as { figureSelection?: ProtocolFigureSelection };
-  return selection?.mode === 'custom' && selection.figureIds.length === 3 ||
-    selection?.mode === 'seeded_random' && selection.figureCount === 3 ||
-    selection?.mode === 'custom_per_trial' && Array.isArray(selection.trialFigureIds) &&
-      selection.trialFigureIds.length === 2 && selection.trialFigureIds.every(ids => Array.isArray(ids) && ids.length === 3) &&
-      new Set(selection.trialFigureIds.flat()).size === 6;
+  if (selection?.mode === 'custom' && isSupportedFigureCount(selection.figureIds.length)) return selection.figureIds.length;
+  if (selection?.mode === 'seeded_random' && isSupportedFigureCount(selection.figureCount)) return selection.figureCount;
+  if (selection?.mode === 'custom_per_trial' && Array.isArray(selection.trialFigureIds) &&
+      selection.trialFigureIds.length === 2) {
+    const [first, second] = selection.trialFigureIds;
+    if (Array.isArray(first) && Array.isArray(second) && isSupportedFigureCount(first.length) &&
+        first.length === second.length && new Set([...first, ...second]).size === first.length * 2) return first.length;
+  }
+  return undefined;
+}
+export function usesSupportedFigures(protocol: object): boolean {
+  return receptionFigureCount(protocol) !== undefined;
 }
 
-/** All reads and the write run inside one transaction. Only the frozen IDs enter the saved protocol, and only three figures. */
+/** All reads and the write run inside one transaction. Only the frozen IDs enter the saved protocol. */
 export async function saveProtocolFromForm(storage: SettingsStorage, input: ProtocolFormInput, now: number, newId: () => string): Promise<SaveResult> {
   const { expectedRevision, fields } = input;
   const selection = fields.figureSelection;
@@ -217,11 +222,13 @@ export async function saveProtocolFromForm(storage: SettingsStorage, input: Prot
     if (!first || !second || first.revision !== a.revision || second.revision !== b.revision) return { ok: false, error: 'conflict' };
     if (first.figureIds.some(id => second.figureIds.includes(id))) return { ok: false, error: 'overlapping_figures' };
     figureSelection = { mode: 'custom_per_trial', trialFigureIds: [first.figureIds, second.figureIds] };
-  } else if (usesThreeFigures({ figureSelection: selection })) {
+  } else if (usesSupportedFigures({ figureSelection: selection })) {
     figureSelection = selection;
   } else {
-    return { ok: false, error: 'three_figures_required' };
+    return { ok: false, error: 'invalid_figure_count' };
   }
+  const count = receptionFigureCount({ figureSelection });
+  if (count === undefined || input.figureCount !== undefined && input.figureCount !== count) return { ok: false, error: 'invalid_figure_count' };
   return saveProtocol(storage, { expectedRevision, fields: { ...fields, figureSelection } }, now, newId);
 }
 

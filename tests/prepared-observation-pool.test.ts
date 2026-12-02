@@ -33,7 +33,7 @@ const protocol = validateReceptionProtocolV3({
   rotationMode: 'relative_pm90', figureSelection: { mode: 'preset', setId: 'pilot-four-v1' }, figureSetPolicy: 'shared',
 });
 // The pool and recipe layers still serve four-figure settings (stock and claims made before #268 must stay readable), so the
-// pool-level tests keep this four-figure protocol. The coordinator prepares only for three figures: `trio` is its fixture.
+// pool-level tests keep this four-figure protocol. The coordinator prepares explicit allocations: `trio` is its fixture.
 const trio = validateReceptionProtocolV3({ ...protocol, figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] } });
 const participant = { participantModelPin: pin, participantRuntimeProfile: PARTICIPANT_PRODUCTION_PROFILE } as const;
 const spec: PreparedPoolSpec = { protocol, orderIndex: 0, participant, poolKey: await preparedObservationPoolKey({ protocol, orderIndex: 0, participant }) };
@@ -277,8 +277,8 @@ test('a lost owner write can be followed by an explicit approval of a new protoc
   assert.equal(f.control.posts, 2);
 });
 
-test('a three-figure setting is prepared for exactly as before, and a migration from a four-figure one starts preparing for the new revision', async () => {
-  const f = coordinator(validateReceptionProtocolV3({ ...protocol, figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4'] } }));
+test('a three-figure setting is prepared for exactly as before, and a migration from a legacy preset starts preparing for the new revision', async () => {
+  const f = coordinator(protocol);
   assert.deepEqual(await f.service.status(), { supported: false, protocolRevision: 1, targetPerOrder: PREPARED_OBSERVATION_TARGET, orders: [], errorCode: null });
   // The researcher saves three figures as the next revision of the same protocol.
   const migrated = { ...trio, revision: 2 };
@@ -291,9 +291,23 @@ test('a three-figure setting is prepared for exactly as before, and a migration 
   assert.equal((await f.service.status()).orders[0].ready, 1);
 });
 
-test('a four- or six-figure setting is never prepared for: status is unsupported, preparation and claim refuse, and no model is called (#268)', async () => {
+test('five-figure observation preparation uses five anchors and claims only the prepared memo', async () => {
+  const five = validateReceptionProtocolV3({ ...protocol, figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5'] } });
+  const f = coordinator(five);
+  assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 1 }), { ok: true });
+  assert.equal(f.control.posts, 0);
+  await f.service.alarm();
+  assert.equal(f.control.posts, 1);
+  assert.equal((await f.service.status()).orders[0].ready, 1);
+  const { participant: bound } = await resolveParticipantConfiguration(f.env, five);
+  const bundle = await f.service.claim({ ...request(undefined, five), participant: bound });
+  assert.equal(bundle.entries.length, 1);
+  assert.equal(f.control.posts, 1);
+});
+
+test('an implicit legacy selection is never prepared for: status is unsupported, preparation and claim refuse, and no model is called (#268)', async () => {
   for (const figureSelection of [{ mode: 'preset', setId: 'pilot-four-v1' }, { mode: 'preset', setId: 'legacy-v1' }, { mode: 'preset', setId: 'bank-set-a' },
-    { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4'] }, { mode: 'seeded_random', selectionSeed: 7, figureCount: 4 }, { mode: 'seeded_random', selectionSeed: 7 }] as const) {
+    { mode: 'seeded_random', selectionSeed: 7 }] as const) {
     const legacy = validateReceptionProtocolV3({ ...protocol, figureSelection });
     const f = coordinator(legacy);
     assert.deepEqual(await f.service.status(), { supported: false, protocolRevision: 1, targetPerOrder: PREPARED_OBSERVATION_TARGET, orders: [], errorCode: null });
@@ -306,7 +320,7 @@ test('a four- or six-figure setting is never prepared for: status is unsupported
   }
 });
 
-test('a preparation that was running for three figures stops when the setting becomes a four-figure one, and spends nothing', async () => {
+test('a preparation that was running for three figures stops when the setting becomes a legacy preset, and spends nothing', async () => {
   const f = coordinator();
   assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 1 }), { ok: true });
   const legacy = { ...protocol, revision: 2 };

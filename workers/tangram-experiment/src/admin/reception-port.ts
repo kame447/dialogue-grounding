@@ -51,7 +51,7 @@ export type ReceptionProtocolStatus = { configured: false; mode: ReceptionMode }
   /** Absent for a protocol saved before the figure bank (v2). */
   figureSelection?: ProtocolFigureSelection;
   figureSetPolicy?: FigureSetPolicy;
-  /** Present when the setting is not three figures, so no new reception can be approved from it (#268). */
+  /** Present when the setting has no explicitly supported figure allocation for new receptions. */
   legacyFigures?: true;
 };
 export type ReceptionAdminError = 'not_found' | 'conflict' | 'invalid_order' | 'protocol_unconfigured' | 'protocol_changed' | 'reception_closed' | 'reception_unavailable' | 'prepared_observations_unavailable';
@@ -100,7 +100,7 @@ export type ProtocolFormFields = Omit<ProtocolFields, 'figureSelection'> & {
   figureSelection: ProtocolFigureSelection | ({ mode: 'managed_preset' } & FigurePresetReference)
     | { mode: 'managed_preset_pair'; presets: readonly [FigurePresetReference, FigurePresetReference] };
 };
-export type ProtocolFormInput = { expectedRevision: number; fields: ProtocolFormFields };
+export type ProtocolFormInput = { expectedRevision: number; fields: ProtocolFormFields; figureCount?: FigureCount };
 /** Researcher settings; every save is compare-and-swap on its own revision. */
 export type ReceptionSettingsPort = {
   read(): Promise<SettingsView>;

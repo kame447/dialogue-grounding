@@ -35,7 +35,7 @@ export const RECEPTIONS_BULK_JS = `(function () {
     conflict: '受付の状態が変わりました', not_found: '受付が見つかりません', invalid_confirmation: '確認の番号が一致しません',
     invalid_order: '条件順序を確認できません', invalid_request: '送信内容を確認できません', protocol_changed: '設定が変わりました',
     protocol_unconfigured: 'プロトコルが未設定です', reception_closed: '受付を使わない設定です',
-    protocol_legacy_figures: '現在の設定は3図形ではありません', prepared_observations_unavailable: '初回観察メモの準備が完了していません'
+    protocol_legacy_figures: '現在の設定は旧方式です', prepared_observations_unavailable: '初回観察メモの準備が完了していません'
   };
   var ADVICE = {
     unknown: '結果を確認できない受付があるため、残りは送っていません。一覧で状態を確かめてから、必要なら選び直してください。',

@@ -15,10 +15,10 @@ import { isAdminTermination, isIncompleteTrialStatus } from '../../../../dialogu
 import { renderQrSvg } from './qr.ts';
 import { RECEPTION_BULK_PANEL } from './receptions-bulk.ts';
 import { createTrialV2, participantView, ROTATION_MODES } from '../../../../dialogue-model/runtime/stimuli/scatter-v2.mjs';
-import { FIGURE_BANK, FIGURE_BANK_VERSION, FIGURE_SETS, FIGURE_SET_SIZE, validateResolvedFigureSelection } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
+import { FIGURE_BANK, FIGURE_BANK_VERSION, FIGURE_SETS, FIGURE_SET_SIZE, SUPPORTED_FIGURE_COUNTS, validateResolvedFigureSelection } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import type { FigurePreset } from './figure-presets.ts';
 import { DEFAULT_ROTATION_MODE, ROTATION_CHOICES } from './rotation-choices.ts';
-import { usesThreeFigures } from './reception-settings.ts';
+import { receptionFigureCount, usesSupportedFigures } from './reception-settings.ts';
 import { isParticipantDialogueProfile } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { BankFigure } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { ABSOLUTE_ROTATIONS, rotationMemoryEntry, rotationMemoryPin } from '../../../../dialogue-model/runtime/stimuli/rotation-memory.ts';
@@ -365,7 +365,7 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
   };
   // A row is redrawn by the live update only when this key changes, so it covers everything its forms carry.
   const protocolKey = protocol.configured ? `${protocol.mode}:${protocol.protocolId}:${protocol.revision}:${protocol.sha256}` : `${protocol.mode}:none`;
-  // A setting that is not three figures cannot make new receptions (#268); approved receptions are unaffected.
+  // A legacy implicit setting cannot make new receptions; approved receptions are unaffected.
   const approvable = protocol.configured && protocol.mode !== 'off' && !protocol.legacyFigures;
   const td = (label: string, content: string, extra = '') => `<td data-label="${escapeHtml(label)}"${extra}>${content}</td>`;
   const rows = [...items].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending')).map(entry => {
@@ -399,7 +399,7 @@ ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(e
   const list = `<div id="reception-list"${live ? ` data-version="${escapeHtml(live.version)}" data-since="${escapeHtml(live.since)}"` : ''}${unavailableCount ? ' data-incomplete="true"' : ''}>
 <div data-part="status">${protocol.configured ? `<p>プロトコル設定済み: ${escapeHtml(protocol.protocolId)} / revision ${escapeHtml(protocol.revision)}</p>`
     : '<p class="bad">プロトコルが未設定のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>'}
-${protocol.configured && protocol.legacyFigures ? '<p class="bad">現在の設定は3図形ではないため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>' : ''}
+${protocol.configured && protocol.legacyFigures ? '<p class="bad">現在の設定は旧方式のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>' : ''}
 ${protocol.mode === 'off' ? '<p>受付を使わない設定です。許可済みの受付は、計画どおり続けられます。</p>' : ''}</div>
 ${unavailableCount ? `<p data-part="incomplete" class="bad" role="status">受付 ${escapeHtml(unavailableCount)} 件の情報を取得できませんでした。${live ? '自動で再確認します。' : ''}</p>` : ''}
 ${items.length ? `<div class="wrap cards" data-part="table"><table><thead>${head(names)}</thead><tbody>${rows}</tbody></table></div>` : unavailableCount ? '' : '<p data-part="empty">受付はありません</p>'}
@@ -476,32 +476,34 @@ export function renderSettings(view: SettingsView, observations?: PreparedObserv
   const current: Record<string, string> = p ? { seedPolicy: p.seedPolicy, referenceMemory: p.referenceMemory ? 'on' : 'off', betweenTrials: p.betweenTrials,
     rotationMode: p.rotationMode, receptionNumberFormat: p.receptionNumberFormat } : { rotationMode: DEFAULT_ROTATION_MODE };
   const orders = new Set(p ? p.allowedOrders.map(o => o.join(',')) : []);
-  // New settings are three figures only (#268). A saved four- or six-figure setting (or a v2 one) is shown as a notice
-  // and never preselected: the researcher chooses the three figures to keep, and nothing is chosen on their behalf.
-  const selection = p && usesThreeFigures(p) ? p.figureSelection : undefined;
+  // Keep explicit saved allocations selected; legacy implicit settings require a new choice.
+  const selection = p && usesSupportedFigures(p) ? p.figureSelection : undefined;
   const customIds = new Set(selection?.mode === 'custom' ? selection.figureIds : selection?.mode === 'custom_per_trial' ? selection.trialFigureIds[0] : []);
   const secondIds = new Set(selection?.mode === 'custom_per_trial' ? selection.trialFigureIds[1] : []);
   const figureChoices = (name: string, selected: ReadonlySet<string>) => FIGURE_BANK.map(f =>
     `<label><input type="checkbox" name="${name}" value="${escapeHtml(f.id)}"${selected.has(f.id) ? ' checked' : ''}> ${escapeHtml(f.id)}</label>`).join('');
   const presetChoices = (name: string) => (presets ?? []).map(preset =>
-    `<label><input type="radio" name="${name}" value="${escapeHtml(`${preset.id}:${preset.revision}`)}"> ${escapeHtml(preset.name)} ・ ${escapeHtml(preset.figureIds.join('、'))}</label>`).join('');
+    `<label><input type="radio" name="${name}" value="${escapeHtml(`${preset.id}:${preset.revision}`)}"> ${escapeHtml(preset.name)}（${preset.figureIds.length}個） ・ ${escapeHtml(preset.figureIds.join('、'))}</label>`).join('');
   const presetSource = presets?.length ? `<div><label><input type="radio" name="figureMode" value="preset" required> プリセット</label>
 <div class="trial-figure-pair preset-pair"><fieldset><legend>1回目のプリセット</legend>${presetChoices('figureSetId')}</fieldset><fieldset><legend>2回目のプリセット</legend>${presetChoices('secondFigureSetId')}</fieldset></div></div>` : '';
   const saved = p?.figureSelection;
   const savedCount = !saved ? FIGURE_SET_SIZE : saved.mode === 'custom' ? saved.figureIds.length
-    : saved.mode === 'custom_per_trial' ? 3 : saved.mode === 'seeded_random' ? saved.figureCount ?? FIGURE_SET_SIZE : FIGURE_SETS[saved.setId]?.length;
-  const legacyNotice = p && !usesThreeFigures(p)
-    ? `<p class="bad">現在の設定は${savedCount ? savedCount + '図形' : '3図形以外'}のため、新しい受付を許可できません。図形セットで3図形を選んで保存してください。</p>` : '';
-  const sharedNotice = p && usesThreeFigures(p) && p.figureSetPolicy === 'shared'
+    : saved.mode === 'custom_per_trial' ? saved.trialFigureIds[0].length : saved.mode === 'seeded_random' ? saved.figureCount ?? FIGURE_SET_SIZE : FIGURE_SETS[saved.setId]?.length;
+  const legacyNotice = p && !usesSupportedFigures(p)
+    ? `<p class="bad">現在の設定は${savedCount ? savedCount + '図形の旧方式' : '旧方式'}のため、新しい受付を許可できません。図形数を選んで保存してください。</p>` : '';
+  const sharedNotice = p && usesSupportedFigures(p) && p.figureSetPolicy === 'shared'
     ? '<p class="muted">保存済みの設定は全試行で同じ図形です。保存し直すと試行ごとに別になります。</p>' : '';
+  const count = p ? receptionFigureCount(p) ?? 3 : 3;
+  const countOptions = SUPPORTED_FIGURE_COUNTS.map(n => `<option value="${n}"${n === count ? ' selected' : ''}>${n}</option>`).join('');
   const figureSource = `<fieldset class="figure-source"><legend>図形セット</legend>
+<label>1回あたりの図形数 <select name="figureCount">${countOptions}</select></label>
 ${presets === undefined ? '' : '<p><a href="/admin/figure-presets">図形プリセットを管理</a></p>'}${presetSource}
 <div><label><input type="radio" name="figureMode" value="seeded_random" required${selection?.mode === 'seeded_random' ? ' checked' : ''}> シード乱数</label>
-<div class="sub"><label>図形数 <select name="figureCount"><option value="3">3</option></select></label><label>シード <input type="text" name="selectionSeed" inputmode="numeric" autocomplete="off" placeholder="空欄で自動"${selection?.mode === 'seeded_random' && selection.selectionSeed !== null ? ` value="${escapeHtml(selection.selectionSeed)}"` : ''}></label></div></div>
-<div><label><input type="radio" name="figureMode" value="custom" required${selection?.mode === 'custom' || selection?.mode === 'custom_per_trial' ? ' checked' : ''}> 図形を選ぶ（3個）</label>
-<div class="trial-figure-pair"><fieldset><legend>1回目（3図形）</legend><div class="figure-options">${figureChoices('figureIds', customIds)}</div></fieldset>
-<fieldset class="second-figures"><legend>2回目（3図形）</legend><div class="figure-options">${figureChoices('secondFigureIds', secondIds)}</div></fieldset></div>
-<p class="muted">各回3図形ずつ、重複しないように選択してください。</p></div></fieldset>`;
+<div class="sub"><label>シード <input type="text" name="selectionSeed" inputmode="numeric" autocomplete="off" placeholder="空欄で自動"${selection?.mode === 'seeded_random' && selection.selectionSeed !== null ? ` value="${escapeHtml(selection.selectionSeed)}"` : ''}></label></div></div>
+<div><label><input type="radio" name="figureMode" value="custom" required${selection?.mode === 'custom' || selection?.mode === 'custom_per_trial' ? ' checked' : ''}> 図形を選ぶ</label>
+<div class="trial-figure-pair"><fieldset><legend>1回目</legend><div class="figure-options">${figureChoices('figureIds', customIds)}</div></fieldset>
+<fieldset class="second-figures"><legend>2回目</legend><div class="figure-options">${figureChoices('secondFigureIds', secondIds)}</div></fieldset></div>
+<p class="muted">各回で指定した数の図形を、重複しないように選択してください。</p></div></fieldset>`;
   const mark = (on: boolean) => on ? ' checked' : '';
   const fieldset = (name: string, legend: string, choices: [string, string][]) => `<fieldset><legend>${escapeHtml(legend)}</legend>${choices.map(([value, label]) =>
     `<label><input type="radio" name="${name}" value="${escapeHtml(value)}" required${mark(current[name] === value)}> ${escapeHtml(label)}</label>`).join('')}</fieldset>`;
@@ -551,13 +553,13 @@ export function renderFigurePresetEditor(preset: FigurePreset | null): string {
   return page(heading, `<p><a href="/admin/figure-presets">プリセット一覧へ</a></p><h1>${heading}</h1>
 <form method="post" action="${escapeHtml(action)}" class="preset-editor">${revision}
 <p><label>名前 <input type="text" name="name" value="${escapeHtml(preset?.name)}" required></label></p>
-<fieldset><legend>図形を3個選ぶ</legend><div class="figure-grid">${FIGURE_BANK.map(figure =>
+<fieldset><legend>図形を3〜6個選ぶ</legend><div class="figure-grid">${FIGURE_BANK.map(figure =>
     `<label><span class="figure-art" aria-hidden="true">${figureSvg(figure)}</span><span><input type="checkbox" name="figureIds" value="${escapeHtml(figure.id)}"${selected.has(figure.id) ? ' checked' : ''}> ${escapeHtml(figure.id)}</span></label>`).join('')}</div></fieldset>
 <p><button class="primary">保存</button></p></form>
 ${preset ? `<form method="post" action="${escapeHtml(action)}/hide">${revision}<button>プリセットを非表示</button></form>` : ''}`);
 }
 /**
- * Researcher catalogue. New receptions offer the managed three-figure presets only (#268), so they are listed on their own;
+ * Researcher catalogue. Managed presets for new receptions are listed on their own;
  * the older four- and six-figure sets are kept apart and closed, because the reception list still prints their ids for
  * receptions approved before. Without a preset port the presets section is left out, as on the settings page.
  */
@@ -566,7 +568,7 @@ export function renderFigures(presets?: readonly FigurePreset[]): string {
   const byId = new Map(FIGURE_BANK.map(f => [f.id, f]));
   const grid = (ids: readonly string[]) => `<div class="figure-grid">${ids.map(id => byId.get(id)).filter((f): f is BankFigure => Boolean(f)).map(cell).join('')}</div>`;
   const titled = (title: string, ids: readonly string[]) => `<h3>${escapeHtml(title)}</h3>${grid(ids)}`;
-  const current = presets === undefined ? '' : `<h2>新しい受付のプリセット（3図形）</h2>
+  const current = presets === undefined ? '' : `<h2>新しい受付のプリセット</h2>
 <p><a href="/admin/figure-presets">図形プリセットを管理</a></p>${presets.length ? presets.map(preset => titled(preset.name, preset.figureIds)).join('') : '<p>表示中のプリセットはありません。</p>'}`;
   const legacy = Object.entries(FIGURE_SETS);
   return page('図形一覧', `${adminNav('/admin/figures')}<h1>図形一覧</h1>

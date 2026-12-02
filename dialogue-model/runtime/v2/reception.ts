@@ -196,13 +196,12 @@ function protocolFigureSelection(value: unknown): ProtocolFigureSelection {
   if (value && typeof value === 'object' && (value as { mode?: unknown }).mode === 'custom_per_trial') {
     const pair = object(value, ['mode', 'trialFigureIds']).trialFigureIds;
     if (!Array.isArray(pair) || pair.length !== 2) return fail();
-    const trio = (ids: unknown) => {
+    const figures = (ids: unknown) => {
       const resolved = [...resolveFigureSelection({ mode: 'custom', figureIds: ids }).figureIds];
-      if (resolved.length !== 3) return fail();
       return resolved.sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
     };
-    const first = trio(pair[0]), second = trio(pair[1]);
-    if (first.some(id => second.includes(id))) return fail();
+    const first = figures(pair[0]), second = figures(pair[1]);
+    if (first.length !== second.length || first.some(id => second.includes(id))) return fail();
     return { mode: 'custom_per_trial', trialFigureIds: [first, second] };
   }
   const head = object(value, Array.isArray((value as { figureIds?: unknown } | null)?.figureIds) ? ['mode','figureIds']
