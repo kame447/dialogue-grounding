@@ -1568,7 +1568,7 @@ export default {
             participantRoleRevision: () => env.ADMIN_INDEX!.get(env.ADMIN_INDEX!.idFromName(ADMIN_INDEX_NAME)).participantRoleRevision(),
           },
           readSettings:() => env.ADMIN_INDEX!.get(env.ADMIN_INDEX!.idFromName(ADMIN_INDEX_NAME)).readReceptionSettings(),
-          owner,
+          owner, participantDialogueProfile: env.PARTICIPANT_DIALOGUE_PROFILE,
         }) : undefined,
         receptionSettings: index ? createReceptionSettingsPort(index) : undefined,
         participantDialogueProfile: env.PARTICIPANT_DIALOGUE_PROFILE,
