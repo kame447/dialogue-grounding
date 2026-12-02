@@ -9,7 +9,8 @@ export type ParticipantRoleAudit = {
   kind: 'participant_role_set'; recordId: string; from: ParticipantRole; to: ParticipantRole; at: string;
 };
 export type ParticipantRoleResult = { ok: true } | { ok: false; error: 'not_found' | 'conflict' };
-export type AdminRecordSummary = AdminSummary & { participantRole?: ParticipantRoleView };
+export type RecordReception = { receptionId: string; number: string | null; trialIndex: number };
+export type AdminRecordSummary = AdminSummary & { participantRole?: ParticipantRoleView; reception?: RecordReception };
 
 export function isParticipantRole(value: unknown): value is ParticipantRole {
   return value === 'unclassified' || value === 'human' || value === 'ai';
