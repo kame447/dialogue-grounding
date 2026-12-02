@@ -28,8 +28,7 @@ let localStage = "chat";
 let reviewStage = null;
 let messageSequence = 0;
 let typingTimer;
-let replyTypingSignature = null;
-let replyTypingSince = 0;
+let replyTyping = null;
 let openingStart = null;
 let openingDisplay = null;
 let pendingSubmission = null;
@@ -67,6 +66,9 @@ const STATE_REFRESH_MS = 10000;
 const MESSAGE_RETRY_MS = 2000;
 const OPENING_DISPLAY_MS = 2000;
 const REPLY_TYPING_DELAY_MS = 1000;
+const REPLY_TYPING_VISIBLE_MS = [4000, 7000];
+const REPLY_TYPING_PAUSE_MS = [500, 1000];
+const typingInterval = ([min, max]) => min + Math.floor(Math.random() * (max - min + 1));
 const newClientId = () => globalThis.crypto?.randomUUID?.() ??
   `chat-${Date.now().toString(36)}-${++messageSequence}-${Math.random().toString(36).slice(2, 12)}`;
 const draftKey = "joint-naming-v2-draft";
@@ -255,7 +257,7 @@ function resetLocal() {
   answers = new Map(); selected = null; selectedTarget = null;
   pending = []; pendingSubmission = null; sceneSignature = ""; followHistory = true; seenMessages = 0;
   clearTimeout(typingTimer); clearTimeout(messageRetryTimer); activitySignature = ""; activitySince = 0;
-  replyTypingSignature = null; replyTypingSince = 0;
+  replyTyping = null;
   chatStalled = false; chatDisconnected = false; submissionWarning = "";
   $("utterance").value = "";
   $("history").replaceChildren();
@@ -564,17 +566,23 @@ function renderProgress() {
   const dotsAllowed = !reviewing && !chatStalled && !retryingMessage;
   const openingDots = dotsAllowed && openingPending();
   const replyDots = dotsAllowed && !openingDots && replyWaiting && current?.aiStatus !== "error";
-  // Delay only the reply indicator, never the request or a published response.
-  // Keep the same deadline through acknowledgements and polls for this reply.
-  if (!replyDots) replyTypingSignature = null;
-  else if (replyTypingSignature !== signature) {
-    replyTypingSignature = signature;
-    replyTypingSince = Date.now();
+  // Simulate brief pauses in the visual indicator only, identically in both
+  // conditions. Keep each sampled deadline through acknowledgements and polls.
+  // Never delay a request or a published response, or replay missed phases.
+  const now = Date.now();
+  if (!replyDots) replyTyping = null;
+  else if (replyTyping?.signature !== signature) {
+    replyTyping = { signature, phase: "delay", until: now + REPLY_TYPING_DELAY_MS };
+  } else if (now >= replyTyping.until) {
+    const visible = replyTyping.phase !== "visible";
+    replyTyping.phase = visible ? "visible" : "pause";
+    replyTyping.until = now + typingInterval(visible ? REPLY_TYPING_VISIBLE_MS : REPLY_TYPING_PAUSE_MS);
   }
-  const typingRemaining = replyDots ? REPLY_TYPING_DELAY_MS - (Date.now() - replyTypingSince) : Infinity;
-  if (typingRemaining > 0) nextProgress = Math.min(nextProgress, typingRemaining);
+  if (replyTyping) nextProgress = Math.min(nextProgress, replyTyping.until - now);
   if (Number.isFinite(nextProgress)) typingTimer = setTimeout(renderProgress, nextProgress);
-  const showDots = openingDots || (replyDots && typingRemaining <= 0);
+  const showDots = openingDots || replyTyping?.phase === "visible";
+  // Keep the accessible wait status stable while only the decoration pauses.
+  const announceWait = openingDots || Boolean(replyTyping && replyTyping.phase !== "delay");
   renderTyping(showDots);
   const delayed = dialogueOpen() && !replyWaiting && current?.replyPending === false
     ? "会話の記録の処理に時間がかかっています。入力した内容は保持されています。"
@@ -589,7 +597,7 @@ function renderProgress() {
   $("chat-recovery").hidden = !message || !chatOpen();
   $("chat-recovery-message").textContent = chatOpen() ? message : "";
   const status = $("chat-status");
-  const statusMessage = chatOpen() ? message || (showDots ? "相手の返答を待っています" : "") : "";
+  const statusMessage = chatOpen() ? message || (announceWait ? "相手の返答を待っています" : "") : "";
   if (status.textContent !== statusMessage) status.textContent = statusMessage;
   if (current) {
     $("submission-status").textContent = submissionWarning || (pendingSubmission

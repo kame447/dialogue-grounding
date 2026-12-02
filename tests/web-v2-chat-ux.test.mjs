@@ -364,7 +364,8 @@ test("unchanged busy state reads do not renew the 60-second clock or block the n
   const { e, calls, advance, getState, poll } = await ui(state, undefined, { busy: true });
   const initialCount = state.events.length;
   await advance(59999);
-  assert.ok(typingShown(e));
+  assert.equal(e["chat-status"].textContent, "相手の返答を待っています");
+  assert.equal(e["chat-recovery"].hidden, true);
   await advance(1);
   assert.equal(typingCount(e), 0);
   assert.equal(e["chat-recovery-message"].textContent, RECOVERING);

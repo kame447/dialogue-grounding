@@ -82,7 +82,7 @@ function trial(count = 1): Trial {
   } };
 }
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
-type Options = { visualViewport?: Element & { height: number } };
+type Options = { visualViewport?: Element & { height: number }; random?: () => number };
 async function ui(initial: Trial, options: Options = {}) {
   const { ids: e } = makeDOM();
   let timerId = 0, now = 10000, clientSequence = 0;
@@ -92,6 +92,7 @@ async function ui(initial: Trial, options: Options = {}) {
   const observers: (() => void)[] = [];
   const documentElement = new Element("html");
   runInNewContext(script, {
+    Math: Object.create(Math, { random: { value: options.random ?? (() => 0.5) } }),
     Date: class extends Date { static now() { return now; } },
     crypto: { randomUUID: () => "client-" + ++clientSequence },
     document: { documentElement, getElementById: (id: string) => e[id], createElement: (tag: string) => new Element(tag), createElementNS: (_: string, tag: string) => new Element(tag) },
@@ -309,6 +310,59 @@ test("a published reply ends typing even while private work continues; a new mes
   await poll();
   assert.equal(bodyOf(e.history.children.at(-1)), "次の返答");
   assert.equal(typing(e).length, 0);
+});
+
+test("typing pauses have bounded random lengths, survive polls and keep the accessible wait stable", async () => {
+  const values = [0, 0, 0.999999, 0.999999, 0.5];
+  let draws = 0;
+  const { e, advance, scrollUp, arrive } = await ui(trial(30), { random: () => values[draws++] ?? 0.5 });
+  send(e, "長い質問"); await tick(); await advance(1000);
+  assert.ok(typingShown(e));
+  assert.equal(draws, 1, "only one draw at the first visible phase");
+  scrollUp(500);
+  await advance(3999);
+  assert.ok(typingShown(e));
+  assert.equal(draws, 1, "polls never resample the phase duration");
+  await advance(1);
+  assert.equal(typing(e).length, 0);
+  assert.equal(e["chat-status"].textContent, "相手の返答を待っています");
+  assert.equal(e.history.scrollTop, 500);
+  assert.equal(e["new-messages"].hidden, true);
+  await advance(499);
+  assert.equal(typing(e).length, 0);
+  await advance(1);
+  assert.ok(typingShown(e));
+  await advance(6999);
+  assert.ok(typingShown(e));
+  await advance(1);
+  assert.equal(typing(e).length, 0, "the next sampled visible interval is different");
+  await advance(999);
+  assert.equal(typing(e).length, 0);
+  await advance(1);
+  assert.ok(typingShown(e));
+  assert.equal(draws, 5);
+  assert.equal(e.history.scrollTop, 500);
+  await arrive("返答");
+  await advance(8000);
+  assert.equal(typing(e).length, 0);
+  assert.equal(bodyOf(e.history.children.at(-1)), "返答");
+});
+
+test("a reply received during a visual pause is displayed immediately and cancels the pause", async () => {
+  let draws = 0;
+  const { e, state, advance, poll } = await ui({ ...trial(1), replyPending: false }, { random: () => draws++ ? 0.999999 : 0 });
+  send(e, "質問"); await tick(); await advance(5000);
+  assert.equal(typing(e).length, 0);
+  assert.equal(e["chat-status"].textContent, "相手の返答を待っています");
+  state.trial.events.push({ id: "reply-during-pause", speaker: "ai", text: "返答" });
+  state.trial.replyPending = false;
+  state.trial.busy = true;
+  await poll();
+  assert.equal(draws, 2, "reply arrived before the pause expired");
+  assert.equal(bodyOf(e.history.children.at(-1)), "返答");
+  await advance(8000);
+  assert.equal(typing(e).length, 0, "private work does not revive the cancelled phase");
+  assert.equal(e["chat-status"].textContent, "");
 });
 
 test("a quick reply cancels the indicator deadline without delaying the message", async () => {
