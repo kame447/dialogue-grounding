@@ -16,7 +16,7 @@ import { handleAdmin, isAdminPath, type AdminLimiter } from "./admin/routes.ts";
 import { summarizeRecord, type AdminSummary } from "./admin/summary.ts";
 import type { AuditEntry } from "./admin/index-store.ts";
 import { isParticipantRole, participantRoleView } from "./admin/participant-role.ts";
-import type { ParticipantRoleResult } from "./admin/participant-role.ts";
+import type { ParticipantRole, ParticipantRoleResult } from "./admin/participant-role.ts";
 import { participantStartTiming, summarizeLatency } from "./admin/latency.ts";
 import { ACTIVE_KEY, backfillActive, deleteArchived, ledgerIds, readArchived,
   readQuestionnaire, retentionDays, writeQuestionnaire } from "./admin/archive.ts";
@@ -720,6 +720,40 @@ export class TangramSession extends DurableObject<Env> {
     return recordIds.filter(id => deleted.has(id));
   }
 
+  /** Read only records explicitly linked to this reception, not other browser history. */
+  async adminReceptionRecordBundle(id: string) {
+    if (!RECORD_ID.test(id)) return null;
+    return this.serialized(async () => {
+      const reception = await this.readReception();
+      if (!reception || reception.receptionId !== id || !reception.plan) return null;
+      const linked = reception.trials.flatMap(trial => trial.recordId === null ? [] : [trial.recordId]);
+      const deleted = new Set(await this.adminDeletedRecordIds(linked));
+      const live = linked.filter(recordId => !deleted.has(recordId));
+      if (!live.length) return null;
+      const roles: Record<string, ParticipantRole | "deleted"> = await this.index()?.recordRoles(live, true) ?? {};
+      const trials = await Promise.all(reception.plan.order.map(async (strategy, trialIndex) => {
+        const trial = reception.trials[trialIndex];
+        if (!trial?.recordId) return { trialIndex, strategy, state: 'not_started', record: null };
+        const role = roles[trial.recordId];
+        if (deleted.has(trial.recordId) || role === 'deleted') {
+          return { trialIndex: trial.index, strategy, state: 'deleted', record: null };
+        }
+        const record = await this.adminRecord(trial.recordId);
+        const source = (record as unknown as BaseRecord | null)?.assignment?.source;
+        if (!record || record.recordId !== trial.recordId || record.strategy !== strategy || !source ||
+            source.kind === 'server_config_v1' || source.receptionId !== id || source.trialIndex !== trial.index) {
+          throw new ReceptionError('reception_unavailable');
+        }
+        return { trialIndex: trial.index, strategy, state: 'recorded',
+          record: { ...record, participantRole: participantRoleView(role) } };
+      }));
+      if (!trials.some(trial => trial.state === 'recorded')) return null;
+      return { schemaVersion: 'reception_record_bundle_v1', participantId: reception.receptionId,
+        receptionId: reception.receptionId, receptionNumber: reception.number, createdAt: reception.createdAt,
+        status: reception.status, conditionOrder: reception.plan.order, trials };
+    });
+  }
+
   /** Reconcile stale index rows with the owner without returning record contents. */
   async adminRecordListStates(records: AdminListRecord[]) {
     const deleted = await this.adminDeletedRecordIds(records.map(record => record.recordId));
@@ -732,7 +766,12 @@ export class TangramSession extends DurableObject<Env> {
         interrupted.push({ recordId, at: record.termination.at });
       }
     }
-    return { deleted, interrupted };
+    const reception = await this.readReception().catch(() => null);
+    const requested = new Set(records.map(record => record.recordId));
+    const receptionLinks = reception ? reception.trials.flatMap(trial =>
+      trial.recordId !== null && requested.has(trial.recordId) && !deletedIds.has(trial.recordId)
+        ? [{ recordId: trial.recordId, receptionId: reception.receptionId, number: reception.number, trialIndex: trial.index }] : []) : [];
+    return { deleted, interrupted, receptionLinks };
   }
 
   async adminSetParticipantRole(recordId: string, role: unknown): Promise<ParticipantRoleResult> {
@@ -1605,6 +1644,8 @@ export default {
             // on ordinary list reads and omit tombstoned rows even during the outage.
             try { await index!.remove([...deleted], "admin"); } catch { /* Retry on a later list read. */ }
           }
+          const receptionLinks = new Map(states.flatMap(state =>
+            (state?.receptionLinks ?? []).map(({ recordId, ...link }) => [recordId, link] as const)));
           const live = items.filter(item => !deleted.has(item.recordId));
           const roles = await index!.recordRoles(live.map(item => item.recordId), true);
           return { items: live.flatMap(item => {
@@ -1612,7 +1653,8 @@ export default {
             if (role === 'deleted') return [];
             const at = interrupted.get(item.recordId);
             return [{ ...item, ...(at ? { status: 'interrupted', aiStatus: 'closed', updatedAt: at } : {}),
-              participantRole: participantRoleView(role) }];
+              participantRole: participantRoleView(role),
+              ...(receptionLinks.has(item.recordId) ? { reception: receptionLinks.get(item.recordId) } : {}) }];
           }), next };
         },
         getSummary: async (recordId, includeParticipantRole) => {

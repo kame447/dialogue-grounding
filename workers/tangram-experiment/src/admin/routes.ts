@@ -494,6 +494,16 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
     if (!sameOrigin(request, url)) return plain(403, 'Forbidden');
     return receptionMutation(request, deps.receptions!, receptionPath[1], receptionPath[2]);
   }
+  const bundlePath = url.pathname.match(/^\/admin\/reception\/([^/]+)\/records\.json$/u);
+  if (bundlePath) {
+    const id = bundlePath[1];
+    if (!deps.receptions?.exportRecords || !RECORD_ID.test(id)) return notFound();
+    try {
+      const bundle = await deps.receptions.exportRecords(id);
+      return bundle === null ? notFound() : respond(200, JSON.stringify(bundle, null, 2), 'application/json; charset=utf-8',
+        { 'Content-Disposition': `attachment; filename="tangram-participant-${id}.json"` });
+    } catch { return receptionError(503, 'reception_unavailable'); }
+  }
   const failedUsagePath = url.pathname.match(/^\/admin\/reception\/([^/]+)\/usage\.json$/u);
   if (failedUsagePath) {
     const id = failedUsagePath[1];
