@@ -438,7 +438,7 @@ test("opaque slots reject IDs from another board or the legacy board at every gr
 });
 
 test("explicit slot sets reject unsupported counts, duplicates and unbounded strings", () => {
-  const invalid = [null, "slots", [], OPAQUE_SLOTS.slice(1), [...OPAQUE_SLOTS, "s-extra"],
+  const invalid = [null, "slots", [], OPAQUE_SLOTS.slice(0, 2), [...OPAQUE_SLOTS, "s-extra"],
     [...OPAQUE_SLOTS.slice(0, 5), OPAQUE_SLOTS[0]], [...OPAQUE_SLOTS.slice(0, 5), ""],
     [...OPAQUE_SLOTS.slice(0, 5), "  "], [...OPAQUE_SLOTS.slice(0, 5), 7],
     [...OPAQUE_SLOTS.slice(0, 5), "x".repeat(161)]];

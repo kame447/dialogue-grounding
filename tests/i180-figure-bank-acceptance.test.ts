@@ -126,7 +126,7 @@ test('legacy and four-figure presets, seeded and custom sets preserve their matc
       }
     }
   }
-  for (const ids of [customIds.slice(1), [...customIds, 'F30'], [...customIds.slice(1), customIds[1]], [...customIds.slice(1), 'F31']]) {
+  for (const ids of [customIds.slice(0, 2), [...customIds, 'F30'], [...customIds.slice(1), customIds[1]], [...customIds.slice(1), 'F31']]) {
     assert.throws(() => resolveFigureSelection({ mode: 'custom', figureIds: ids }), TypeError);
   }
 });

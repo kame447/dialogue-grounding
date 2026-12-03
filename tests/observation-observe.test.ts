@@ -124,7 +124,7 @@ test("invalid own image and anchor sets fail before any request", async () => {
   const changed = structuredClone(input); changed.ownAnchors[0].centroid.x = -1;
   const duplicate = structuredClone(input); duplicate.ownAnchors[0].id = duplicate.ownAnchors[1].id;
   const badRegion = structuredClone(input); badRegion.ownAnchors[0].bbox.w = 0;
-  for (const value of [changed, duplicate, badRegion, { ...input, ownAnchors: input.ownAnchors.slice(1) },
+  for (const value of [changed, duplicate, badRegion, { ...input, ownAnchors: input.ownAnchors.slice(0, 2) },
     { ...input, ownImage: { mimeType: "image/png", base64: "data:image/png;base64,AAAA" } },
     { ...input, ownImage: { mimeType: "image/gif", base64: "AAAA" } }]) {
     await assert.rejects(observer.observeAll(value as ObservationInput), code("invalid_input"));
