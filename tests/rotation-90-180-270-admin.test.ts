@@ -263,13 +263,13 @@ test('a saved 4- or 6-figure ±90° protocol is switched at startup with its fig
       fields: protocolFields({ rotationMode: 'relative_pm90', figureSelection: { mode: 'custom', figureIds } }) })).ok, true);
     const { index } = await started(storage), admin = adminOver(index);
     const save = async (form: URLSearchParams) => { assert.equal((await admin(SETTINGS + '/protocol', form)).status, 303); return (await index.readReceptionSettings()).protocol; };
-    // The startup switch changed only the rotation (revision 2); the saved figures are history now, shown as a notice and not preselected.
+    // The startup switch changed only the rotation (revision 2); the saved explicit figures remain selected.
     let page = await (await admin(SETTINGS)).text();
     assert.deepEqual((await index.readReceptionSettings()).protocol.protocol.figureSelection, { mode: 'custom', figureIds });
-    assert.deepEqual(checkedValues(page, 'rotationMode'), [NEW]); assert.deepEqual(checkedValues(page, 'figureIds'), []);
-    assert.ok(page.includes(`現在の設定は${figureIds.length}図形のため`));
+    assert.deepEqual(checkedValues(page, 'rotationMode'), [NEW]); assert.deepEqual(checkedValues(page, 'figureIds'), figureIds);
+    assert.equal(submittedFrom(page).get('figureCount'), String(figureIds.length));
     // Choosing three figures saves them with the rotation the page showed.
-    const form = submittedFrom(page); form.set('figureMode', 'custom');
+    const form = submittedFrom(page); form.set('figureMode', 'custom'); form.set('figureCount', '3'); form.delete('figureIds');
     for (const id of ['F1', 'F2', 'F3']) form.append('figureIds', id);
     for (const id of ['F4', 'F5', 'F6']) form.append('secondFigureIds', id);
     let saved = await save(form);

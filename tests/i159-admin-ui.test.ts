@@ -38,7 +38,7 @@ test('settings: every input sits inside its label and fieldset, the two history 
   assert.equal((form.match(/<fieldset[ >]/g) ?? []).length, 9);
   assert.equal((form.match(/<legend>/g) ?? []).length, 9);
   assert.doesNotMatch(form, /図形セットの割付|name="figureSetPolicy"/u);
-  for (const [legend, name] of [['1回目（3図形）', 'figureIds'], ['2回目（3図形）', 'secondFigureIds']]) {
+  for (const [legend, name] of [['1回目', 'figureIds'], ['2回目', 'secondFigureIds']]) {
     const group: string | undefined = form.split(`<legend>${legend}</legend>`)[1]?.split('</fieldset>')[0];
     assert.ok(group, legend);
     assert.equal((group.match(new RegExp(`name="${name}"`, 'g')) ?? []).length, 30);

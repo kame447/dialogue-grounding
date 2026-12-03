@@ -171,7 +171,7 @@ const RECEPTION_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   invalid_order: '条件順序を選んでください。',
   protocol_unconfigured: 'プロトコルが未設定のため、許可できません。',
   protocol_changed: '設定が変わりました。開き直してから許可してください。',
-  protocol_legacy_figures: '現在の設定は3図形ではないため、許可できません。受付の設定で3図形を選んで保存してください。',
+  protocol_legacy_figures: '現在の設定は旧方式のため、許可できません。受付の設定で図形数を選んで保存してください。',
   reception_closed: '受付を使わない設定のため、許可できません。',
   reception_unavailable: '受付を確認できませんでした。開き直してから操作してください。',
   prepared_observations_unavailable: '初回観察メモの準備が完了していません。設定画面で観察メモを準備してください。',
@@ -258,11 +258,19 @@ const SINGLE: Readonly<Record<string, readonly string[]>> = Object.freeze({ seed
   betweenTrials: ['none', 'questionnaire_required'], rotationMode: ROTATION_CHOICES.map(choice => choice.value), receptionNumberFormat: ['daily_seq3'] });
 const FIGURE_KEYS = ['figureMode', 'figureSetPolicy', 'figureSetId', 'secondFigureSetId', 'selectionSeed', 'figureIds', 'secondFigureIds', 'figureCount'];
 const BANK_IDS = new Set(FIGURE_BANK.map(f => f.id));
+function formFigureCount(form: URLSearchParams) {
+  const counts = form.getAll('figureCount');
+  if (!counts.length) return undefined;
+  const count = Number(counts[0]);
+  return counts.length === 1 && isSupportedFigureCount(count) && String(count) === counts[0] ? count : null;
+}
 /** Current forms always use per-trial allocation; keep explicit policies from older forms readable. */
 function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSelection' | 'figureSetPolicy'> | null {
   const mode = form.getAll('figureMode'), policies = form.getAll('figureSetPolicy');
   const policy = policies[0] ?? 'per_trial';
   if (mode.length !== 1 || policies.length > 1 || (policy !== 'shared' && policy !== 'per_trial')) return null;
+  const count = formFigureCount(form);
+  if (count === null) return null;
   let figureSelection: ProtocolFormFields['figureSelection'];
   if (mode[0] === 'preset') {
     const set = form.getAll('figureSetId');
@@ -285,10 +293,8 @@ function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSe
       figureSelection = { mode: 'managed_preset', ...preset };
     }
   } else if (mode[0] === 'seeded_random') {
-    const seeds = form.getAll('selectionSeed'), counts = form.getAll('figureCount');
-    const rawCount = counts[0] ?? '3';
-    const figureCount = Number(rawCount);
-    if (seeds.length > 1 || counts.length > 1 || !isSupportedFigureCount(figureCount) || String(figureCount) !== rawCount) return null;
+    const seeds = form.getAll('selectionSeed'), figureCount = count ?? 3;
+    if (seeds.length > 1) return null;
     const raw = (seeds[0] ?? '').trim();
     if (raw === '') figureSelection = { mode: 'seeded_random', selectionSeed: null, figureCount };
     else {
@@ -298,11 +304,11 @@ function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSe
     }
   } else if (mode[0] === 'custom') {
     const ids = form.getAll('figureIds');
-    if (!isSupportedFigureCount(ids.length) || new Set(ids).size !== ids.length || ids.some(id => !BANK_IDS.has(id))) return null;
+    if (!isSupportedFigureCount(ids.length) || count !== undefined && count !== ids.length || new Set(ids).size !== ids.length || ids.some(id => !BANK_IDS.has(id))) return null;
     const first = FIGURE_BANK.map(f => f.id).filter(id => ids.includes(id));
     if (policy === 'per_trial') {
       const second = form.getAll('secondFigureIds');
-      if (first.length !== 3 || second.length !== 3 || new Set(second).size !== 3 ||
+      if (first.length !== second.length || new Set(second).size !== second.length ||
           second.some(id => !BANK_IDS.has(id) || first.includes(id))) return null;
       figureSelection = { mode: 'custom_per_trial', trialFigureIds: [first, FIGURE_BANK.map(f => f.id).filter(id => second.includes(id))] };
     } else {
@@ -321,7 +327,7 @@ function protocolForm(form: URLSearchParams): ProtocolFormInput | null {
   const expectedRevision = unsigned(form.get('expectedRevision')), orders = form.getAll('orders');
   if (expectedRevision === null || !orders.length || new Set(orders).size !== orders.length || orders.some(o => !Object.hasOwn(ORDER_TOKENS, o))) return null;
   for (const [k, values] of Object.entries(SINGLE)) if (!values.includes(form.get(k)!)) return null;
-  return { expectedRevision, fields: { allowedOrders: Object.keys(ORDER_TOKENS).filter(t => orders.includes(t)).map(t => [...ORDER_TOKENS[t]]),
+  return { expectedRevision, ...(form.get('figureMode') === 'preset' && formFigureCount(form) !== undefined ? { figureCount: formFigureCount(form)! } : {}), fields: { allowedOrders: Object.keys(ORDER_TOKENS).filter(t => orders.includes(t)).map(t => [...ORDER_TOKENS[t]]),
     seedPolicy: form.get('seedPolicy') as ProtocolFields['seedPolicy'], referenceMemory: form.get('referenceMemory') === 'on',
     betweenTrials: form.get('betweenTrials') as ProtocolFields['betweenTrials'], receptionNumberFormat: 'daily_seq3',
     rotationMode: form.get('rotationMode') as ProtocolFields['rotationMode'], ...figures } };
@@ -338,7 +344,7 @@ async function settingsMutation(request: Request, port: ReceptionSettingsPort, k
   const input = form && (kind === 'protocol' ? protocolForm(form) : toggleForm(form));
   if (!input) {
     const pair = kind === 'protocol' && (form?.get('figureMode') === 'custom' || form?.get('figureMode') === 'preset') && form?.get('figureSetPolicy') !== 'shared';
-    return respond(400, pair ? renderMessage(NOT_SAVED, '各回に3図形ずつ、1回目と2回目で重複しない図形を選んでください。',
+    return respond(400, pair ? renderMessage(NOT_SAVED, '各回で指定した数だけ、1回目と2回目で重複しない図形を選んでください。',
       { href: '/admin/reception-settings', label: '受付の設定へ' }) : renderMessage(NOT_SAVED, 'すべての項目を選んでください。'));
   }
   let result;
@@ -351,7 +357,7 @@ async function settingsMutation(request: Request, port: ReceptionSettingsPort, k
     case 'invalid': return respond(400, renderMessage(NOT_SAVED, 'すべての項目を選んでください。'));
     case 'protocol_unconfigured': return respond(409, renderMessage(NOT_SAVED, 'プロトコルを保存してから、受付を使ってください。'));
     case 'overlapping_figures': return respond(400, renderMessage(NOT_SAVED, '1回目と2回目で重複しない図形を選んでください。', { href: '/admin/reception-settings', label: '受付の設定へ' }));
-    case 'three_figures_required': return respond(400, renderMessage(NOT_SAVED, '図形セットは3図形にしてください。設定画面を開き直して、3図形を選んでから保存してください。'));
+    case 'invalid_figure_count': return respond(400, renderMessage(NOT_SAVED, '図形数は3〜6個です。指定した図形数と各回の図形数を一致させてください。'));
     default: return respond(503, renderMessage(NOT_SAVED, '設定を保存できませんでした。'));
   }
 }
@@ -376,13 +382,13 @@ async function figurePresetRoute(request: Request, port: FigurePresetPort, segme
     const keys = hide ? ['expectedRevision'] : ['expectedRevision', 'name', 'figureIds'];
     if (!form || expectedRevision === null || form.getAll('expectedRevision').length !== 1 ||
       [...form.keys()].some(key => !keys.includes(key)) || !hide && form.getAll('name').length !== 1) {
-      return fail(400, '名前と図形3個を確認してください。');
+      return fail(400, '名前と図形3〜6個を確認してください。');
     }
     const result = await port.save({ id, expectedRevision, ...(hide ? { hide: true } :
       { name: form.get('name')!, figureIds: form.getAll('figureIds') }) });
     if (result.ok) return plain(303, '', { Location: location });
     if (result.error === 'conflict') return fail(409, 'プリセットが変わりました。一覧から開き直してください。');
-    return fail(400, '名前と図形3個を確認してください。');
+    return fail(400, '名前と図形3〜6個を確認してください。');
   } catch { return fail(503, 'プリセットの状況を確認できませんでした。'); }
 }
 

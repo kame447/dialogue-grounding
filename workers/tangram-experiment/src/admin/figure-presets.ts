@@ -1,4 +1,4 @@
-import { FIGURE_BANK } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
+import { FIGURE_BANK, isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import type { SettingsStorage } from './reception-settings.ts';
 
 export type FigurePreset = { id: string; revision: number; name: string; figureIds: string[] };
@@ -25,9 +25,9 @@ export const isFigurePresetId = (id: unknown): id is string => typeof id === 'st
   (initialPresets.has(id) || /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(id));
 const revisionNumber = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 function figureIdsFor(value: unknown): string[] | null {
-  if (!Array.isArray(value) || value.length !== 3) return null;
+  if (!Array.isArray(value) || !isSupportedFigureCount(value.length)) return null;
   const selected = bankIds.filter(id => value.includes(id));
-  return selected.length === 3 ? selected : null;
+  return selected.length === value.length ? selected : null;
 }
 function parsePresetRow(id: string, value: unknown): PresetRow {
   const row = value as Partial<FigurePreset> & { hidden?: unknown };

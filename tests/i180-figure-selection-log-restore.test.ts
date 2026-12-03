@@ -30,7 +30,7 @@ test('protocol v3 requires explicit figureSelection and figureSetPolicy and reje
   assert.equal(validateReceptionProtocolV3(protocol()).schemaVersion, 'reception_protocol_v3');
   for (const bad of [{ figureSelection: undefined }, { figureSetPolicy: undefined }, { figureSetPolicy: 'sometimes' }, { figureSelection: { mode: 'preset', setId: 'nope' } },
     { figureSelection: { mode: 'preset', setId: 'bank-set-a', extra: 1 } }, { figureSelection: { mode: 'seeded_random' } }, { figureSelection: { mode: 'seeded_random', selectionSeed: 1.5 } },
-    { figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5'] } }, { figureSelection: { mode: 'custom', figureIds: ['F1', 'F1', 'F3', 'F4', 'F5', 'F6'] } },
+    { figureSelection: { mode: 'custom', figureIds: ['F1', 'F2'] } }, { figureSelection: { mode: 'custom', figureIds: ['F1', 'F1', 'F3', 'F4', 'F5', 'F6'] } },
     { figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5', 'F99'] } }, { figureSelection: { mode: 'mystery' } },
     { figureSelection: { mode: 'preset', setId: 'bank-set-a' }, figureSetPolicy: 'per_trial' },
     { figureSelection: { mode: 'custom', figureIds: [...FIGURE_SETS['bank-set-b']] }, figureSetPolicy: 'per_trial' }]) {
@@ -237,7 +237,7 @@ test('participant review replays the recorded selection without exposing figure 
 });
 
 
-for (const count of [3, 4]) test(`${count}-figure seeded approval freezes the selected count for both strategies and keeps legacy omissions at six`, async () => {
+for (const count of [3, 4, 5, 6]) test(`${count}-figure seeded approval freezes the selected count for both strategies and keeps legacy omissions at six`, async () => {
   for (const policy of ['shared', 'per_trial']) {
     const p = protocol({ figureSetPolicy: policy, figureSelection: { mode: 'seeded_random', selectionSeed: 41, figureCount: count } });
     const { plan } = await approve(p, [77]);
@@ -249,13 +249,13 @@ for (const count of [3, 4]) test(`${count}-figure seeded approval freezes the se
   }
   const old = await approve(protocol({ figureSelection: { mode: 'seeded_random', selectionSeed: 41 } }), [77]);
   assert.deepEqual(old.plan.trials.map((t: any) => t.figureSelection.figureIds.length), [6, 6]);
-  for (const figureCount of [0, 2, 5, 7, '4', null, undefined]) {
+  for (const figureCount of [0, 2, 7, '4', null, undefined]) {
     assert.throws(() => validateReceptionProtocolV3(protocol({ figureSelection: { mode: 'seeded_random', selectionSeed: 41, figureCount } })));
   }
 });
 
-test('four-figure tasks restore, accept exactly four names, finish at 4/4 and replay their own board in both conditions', async () => {
-  const selection = resolveFigureSelection({ mode: 'seeded_random', selectionSeed: 41, figureCount: 4 });
+for (const count of [4, 5]) test(`${count}-figure tasks restore, accept exactly ${count} names, finish at ${count}/${count} and replay their own board in both conditions`, async () => {
+  const selection = resolveFigureSelection({ mode: 'seeded_random', selectionSeed: 41, figureCount: count });
   const material = createTrialV2({ seed: 77, figureSelection: selection });
   const namesByFigure = Object.fromEntries(selection.figureIds.map((id, i) => [id, `名称${i + 1}`]));
   const namesFor = (side: 'human' | 'ai') => Object.fromEntries(Object.entries(material.key[side]).map(([slot, id]) => [slot, namesByFigure[id as string]]));
@@ -269,24 +269,24 @@ test('four-figure tasks restore, accept exactly four names, finish at 4/4 and re
       return { text: 'こんにちは。' };
     } };
     const original = await task({ strategy, figureSelection: selection, client: model });
-    assert.equal(original.t.getState().scene.shapes.length, 4);
+    assert.equal(original.t.getState().scene.shapes.length, count);
     original.t.message('こんにちは。', 'synthetic-four-hello');
     await original.t.whenIdle();
     const snapshot = original.last();
     const restored = await task({ strategy, restore: snapshot, figureSelection: resolveFigureSelection(undefined), client: model });
     assert.equal(restored.last().trialId, snapshot.trialId);
     assert.deepEqual(restored.t.getState().scene, original.t.getState().scene);
-    assert.equal(Object.keys(restored.t.researcherView().privateState.ledger).length, 4);
+    assert.equal(Object.keys(restored.t.researcherView().privateState.ledger).length, count);
     await assert.rejects(restored.t.submitHuman({ names: { ...namesFor('human'), 's-ffff': '余分' } }), (e: any) => e.code === 'invalid_submission');
     await restored.t.submitHuman({ names: namesFor('human') });
     await restored.t.submitAI();
     const state = restored.t.getState();
     assert.equal(state.status, 'completed');
-    assert.equal(state.result.total, 4); assert.equal(state.result.matchedCount, 4); assert.equal(state.result.success, true);
-    assert.match(submittedPrompts[0], /4図形/u); assert.doesNotMatch(submittedPrompts[0], /6図形|6つ/u);
+    assert.equal(state.result.total, count); assert.equal(state.result.matchedCount, count); assert.equal(state.result.success, true);
+    assert.match(submittedPrompts[0], new RegExp(`${count}図形`, 'u')); assert.doesNotMatch(submittedPrompts[0], /6図形|6つ/u);
     const review = participantReview(restored.last());
     assert.deepEqual(review.scene, state.scene);
-    assert.equal(review.scene.shapes.length, 4);
+    assert.equal(review.scene.shapes.length, count);
     for (const secret of ['figureSelection', 'figureIds', 'bankVersion', 'selectionSeed']) assert.ok(!JSON.stringify(state).includes(secret));
   }
 });

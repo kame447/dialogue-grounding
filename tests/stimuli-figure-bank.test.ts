@@ -98,7 +98,7 @@ test('invalid selections fail closed', () => {
     null, 'legacy-v1', {}, { mode: 'x' },
     { mode: 'preset', setId: 'nope' }, { mode: 'preset', setId: '__proto__' }, { mode: 'preset' },
     { mode: 'seeded_random', selectionSeed: 1.5 }, { mode: 'seeded_random', selectionSeed: '3' }, { mode: 'seeded_random', selectionSeed: 2 ** 60 },
-    { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5'] },
+    { mode: 'custom', figureIds: ['F1', 'F2'] },
     { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5', 'F5'] },
     { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5', 'F31'] },
     { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7'] },

@@ -61,7 +61,7 @@ test('four observations match exactly their own anchors; both cross-count restor
   assert.throws(() => parseInitialObservation(JSON.stringify(initial()), own(6), { observedAt }));
   assert.throws(() => buildJevDecisionPayload({ ...input(), observations: six }));
   assert.throws(() => buildJevDecisionPayload({ ...input(6), observations: four }));
-  for (const count of [2, 5, 7]) assert.throws(() => buildObservationMessages(own(count)));
+  for (const count of [2, 7]) assert.throws(() => buildObservationMessages(own(count)));
 });
 
 test('four candidate questions offer exactly 11 subsets and 16 general targets without nonexistent figures', () => {
@@ -226,7 +226,7 @@ test('compact judgment legend teaches only f0 through f3 for four figures and pr
   assert.equal(judgmentV5Legend(6), JUDGMENT_V5_LEGEND);
   assert.match(judgmentV5Legend(4), /f0〜f3はownSlots/);
   assert.doesNotMatch(judgmentV5Legend(4), /f0〜f5/);
-  for (const count of [3, 4, 6]) {
+  for (const count of [3, 4, 5, 6]) {
     const payload = buildJevDecisionPayload({ ...input(count), judgmentLedger: [] });
     const state = JSON.parse(payload.state);
     assert.deepEqual(Object.keys(state.figures), Array.from({ length: count }, (_, i) => `f${i}`));

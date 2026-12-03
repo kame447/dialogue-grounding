@@ -100,7 +100,7 @@ test('the preset editor creates, renames, replaces and hides three-figure choice
   assert.equal((html.match(/type="checkbox" name="figureIds"/gu) ?? []).length, 30);
   assert.match(html, /name="expectedRevision" value="0"/u);
   for (const form of [editorForm(0, ' ', ['F1', 'F2', 'F3']), editorForm(0, '名前', ['F1', 'F1', 'F3']),
-    editorForm(0, '名前', ['F1', 'F2', 'F31']), editorForm(0, '名前', ['F1', 'F2', 'F3', 'F4'])]) {
+    editorForm(0, '名前', ['F1', 'F2', 'F31']), editorForm(0, '名前', ['F1', 'F2'])]) {
     assert.equal((await h.request(PRESETS + '/new', form)).status, 400);
   }
   const form = editorForm(0, '確認用', ['F30', 'F2', 'F11']);
@@ -139,7 +139,7 @@ test('a preset revision is checked in the protocol transaction and only the thre
   const beforeEdit = await (await h.request(SETTINGS)).text();
   assert.equal((beforeEdit.match(/name="figureSetId"/gu) ?? []).length, 10);
   assert.match(beforeEdit, /value="trio-01-v1:1"/u);
-  assert.doesNotMatch(beforeEdit, /name="figureSetId" value="(?:legacy-v1|pilot-four-v1|bank-set-)|<option value="[46]">/u);
+  assert.doesNotMatch(beforeEdit, /name="figureSetId" value="(?:legacy-v1|pilot-four-v1|bank-set-)/u);
   const path = PRESETS + '/' + TRIO;
   assert.equal((await h.request(path, editorForm(1, '新しい名前', ['F1', 'F2', 'F3']))).status, 303);
   const state = h.snapshot();
@@ -153,7 +153,7 @@ test('a preset revision is checked in the protocol transaction and only the thre
   assert.equal((await h.request(path, editorForm(2, '新しい名前', ['F30', 'F2', 'F11']))).status, 303);
   assert.deepEqual((await h.index.readReceptionSettings()).protocol, first);
   const updated = await (await h.request(SETTINGS)).text();
-  assert.match(updated, /value="trio-01-v1:3"[^>]*> 新しい名前 ・ F2、F11、F30/u);
+  assert.match(updated, /value="trio-01-v1:3"[^>]*> 新しい名前（3個） ・ F2、F11、F30/u);
   assert.deepEqual([...updated.matchAll(/name="figureIds" value="(F\d+)" checked/gu)].map(match => match[1]), ['F1', 'F2', 'F3']);
   assert.equal((await h.request(SETTINGS + '/protocol', selectPreset(1, 3))).status, 303);
   const second = (await h.index.readReceptionSettings()).protocol!;
@@ -201,49 +201,40 @@ test('new forms omit the allocation choice and save both preset revisions as a d
   assert.deepEqual([...page.matchAll(/name="secondFigureIds" value="(F\d+)" checked/gu)].map(m => m[1]), ['F7', 'F8', 'F9']);
 });
 
-test('four- and six-figure settings are refused, never preselected or offered again, and choosing three figures migrates them with every other field kept', async () => {
-  const cases = [
-    { selection: { mode: 'preset', setId: 'pilot-four-v1' }, choices: [['figureSetId', 'pilot-four-v1']], count: '4図形' },
-    { selection: { mode: 'seeded_random', selectionSeed: 17 }, choices: [['figureCount', '6'], ['selectionSeed', '17']], count: '6図形' },
-    { selection: { mode: 'seeded_random', selectionSeed: 17, figureCount: 4 }, choices: [['figureCount', '4'], ['selectionSeed', '17']], count: '4図形' },
-    { selection: { mode: 'custom', figureIds: ['F4', 'F1', 'F3', 'F2'] }, choices: ['F1', 'F2', 'F3', 'F4'].map(id => ['figureIds', id]), count: '4図形' },
-    { selection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'] }, choices: ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].map(id => ['figureIds', id]), count: '6図形' },
-  ];
-  for (const { selection, choices, count } of cases) {
-    const h = harness();
-    // The form never saves a four- or six-figure setting, whether or not it matches a saved one.
-    const refused = await h.request(SETTINGS + '/protocol', protocolForm(0, selection.mode, choices));
-    assert.equal(refused.status, 400); assert.match(await refused.text(), /図形セットは3図形にしてください/u);
-    assert.equal((await h.index.readReceptionSettings()).protocol, null);
-    // An earlier release saved it.
-    assert.equal((await h.index.saveReceptionProtocol({ expectedRevision: 0, fields: { ...protocolFields, figureSelection: selection } })).ok, true);
-    const previous = (await h.index.readReceptionSettings()).protocol!;
-    const page = await (await h.request(SETTINGS)).text();
-    assert.ok(page.includes(`<p class="bad">現在の設定は${count}のため、新しい受付を許可できません。図形セットで3図形を選んで保存してください。</p>`), count);
-    assert.equal((page.match(/name="figureMode" value="\w+" required checked/gu) ?? []).length, 0, 'no figure source is preselected');
-    assert.equal((page.match(/name="figureIds" value="F\d+" checked/gu) ?? []).length, 0);
-    assert.doesNotMatch(page, /name="selectionSeed"[^>]*value=|<option value="[46]"|name="figureSetId" value="(?:legacy-v1|pilot-four-v1|bank-set-)/u);
-    assert.equal((page.match(/name="figureSetId"/gu) ?? []).length, 10, 'only the three-figure presets are offered');
-    const stored = h.snapshot();
-    assert.equal((await h.request(SETTINGS + '/protocol', protocolForm(1, selection.mode, choices))).status, 400);
-    assert.equal(h.snapshot(), stored, 'saving the same setting again writes nothing');
-
-    // The researcher picks three figures; every other field is what the page showed from the saved setting.
-    const migration = submittedFrom(page);
-    migration.set('figureMode', 'preset'); migration.set('figureSetId', 'trio-01-v1:1'); migration.set('secondFigureSetId', 'trio-02-v1:1');
-    assert.equal((await h.request(SETTINGS + '/protocol', migration)).status, 303);
-    const migrated = (await h.index.readReceptionSettings()).protocol!;
-    assert.equal(migrated.revision, 2); assert.equal(migrated.protocol.protocolId, previous.protocol.protocolId);
-    assert.deepEqual(migrated.protocol.schemaVersion === 'reception_protocol_v3' && migrated.protocol.figureSelection, { mode: 'custom_per_trial', trialFigureIds: [['F1', 'F2', 'F3'], ['F4', 'F5', 'F6']] });
-    const { figureSelection: now, revision: nowRevision, ...kept } = migrated.protocol as any, { figureSelection: was, revision: wasRevision, ...before } = previous.protocol as any;
-    assert.deepEqual(kept, { ...before, figureSetPolicy: 'per_trial' }, 'only the figure source and allocation change');
-    assert.notDeepEqual(now, was); assert.deepEqual([nowRevision, wasRevision], [2, 1]);
-    const history = await h.index.receptionProtocolHistory();
-    assert.equal(JSON.stringify(history[1]), JSON.stringify(previous), 'the earlier revision stays as it was');
-    const after = await (await h.request(SETTINGS)).text();
-    assert.doesNotMatch(after, /新しい受付を許可できません/u);
-    assert.deepEqual([...after.matchAll(/name="figureIds" value="(F\d+)" checked/gu)].map(match => match[1]), ['F1', 'F2', 'F3']);
+test('old static presets remain historical; explicit five-figure presets save a disjoint pair and preserve history', async () => {
+  const h = harness();
+  const selection = { mode: 'preset', setId: 'pilot-four-v1' };
+  const refused = await h.request(SETTINGS + '/protocol', protocolForm(0, 'preset', [['figureSetId', 'pilot-four-v1']]));
+  assert.equal(refused.status, 400);
+  assert.equal((await h.index.readReceptionSettings()).protocol, null);
+  assert.equal((await h.index.saveReceptionProtocol({ expectedRevision: 0, fields: { ...protocolFields, figureSelection: selection } })).ok, true);
+  const previous = (await h.index.readReceptionSettings()).protocol!;
+  const first = ['F1', 'F2', 'F3', 'F4', 'F5'], second = ['F6', 'F7', 'F8', 'F9', 'F10'];
+  for (const [name, ids] of [['first', first], ['second', second]] as const) {
+    assert.equal((await h.request(PRESETS + '/new', editorForm(0, name, ids))).status, 303);
   }
+  const presets = await h.index.listFigurePresets();
+  const ref = (name: string) => { const row = presets.find(p => p.name === name)!; return row.id + ':' + row.revision; };
+  const page = await (await h.request(SETTINGS)).text();
+  assert.match(page, /4図形の旧方式のため、新しい受付を許可できません/u);
+  const form = submittedFrom(page);
+  form.set('figureMode', 'preset'); form.set('figureSetId', ref('first')); form.set('secondFigureSetId', ref('second'));
+  const stored = h.snapshot();
+  assert.equal((await h.request(SETTINGS + '/protocol', form)).status, 400, 'selected count defaults to three, so five-figure presets must not silently change it');
+  assert.equal(h.snapshot(), stored);
+  form.set('figureCount', '5');
+  assert.equal((await h.request(SETTINGS + '/protocol', form)).status, 303);
+  const current = (await h.index.readReceptionSettings()).protocol!;
+  assert.equal(current.revision, 2);
+  assert.equal(current.protocol.protocolId, previous.protocol.protocolId);
+  assert.equal(current.protocol.schemaVersion, 'reception_protocol_v3');
+  if (current.protocol.schemaVersion !== 'reception_protocol_v3') assert.fail('expected v3');
+  assert.deepEqual(current.protocol.figureSelection, { mode: 'custom_per_trial', trialFigureIds: [first, second] });
+  const { figureSelection: _a, revision: _b, ...before } = previous.protocol as any;
+  const { figureSelection: _c, revision: _d, ...after } = current.protocol as any;
+  assert.deepEqual(after, { ...before, figureSetPolicy: 'per_trial' });
+  assert.deepEqual(await h.index.receptionProtocolHistory(), [current, previous]);
+  assert.match(await (await h.request(SETTINGS)).text(), /<option value="5" selected>5<\/option>/u);
 });
 
 test('individual approval carries the displayed protocol fields and has no figure selector', () => {
@@ -262,11 +253,11 @@ test('individual approval carries the displayed protocol fields and has no figur
 // #280: the catalogue lists what new receptions offer, and keeps the older four- and six-figure sets apart.
 test('the figure catalogue lists the presets the settings form offers, through create, rename and hide, and keeps the older sets in a closed block of their own', async () => {
   const h = harness();
-  const offered = async () => [...(await (await h.request(SETTINGS)).text()).matchAll(/name="figureSetId" value="[^"]*"> ([^<]*?) ・ ([^<]*)<\/label>/gu)]
+  const offered = async () => [...(await (await h.request(SETTINGS)).text()).matchAll(/name="figureSetId" value="[^"]*"> ([^<]*?)（[3-6]個） ・ ([^<]*)<\/label>/gu)]
     .map(match => [match[1], match[2].split('、')]);
   const catalogue = async () => {
     const html = await (await h.request('/admin/figures')).text();
-    const current = html.split(/(?=<h2>)/u).find(part => part.startsWith('<h2>新しい受付のプリセット（3図形）</h2>'));
+    const current = html.split(/(?=<h2>)/u).find(part => part.startsWith('<h2>新しい受付のプリセット</h2>'));
     assert.ok(current, 'the new-reception presets have a heading of their own');
     for (const chunk of current.split('<h3>').slice(1)) {
       const labels = [...chunk.matchAll(/aria-label="(F\d+)"/gu)].map(match => match[1]);

@@ -28,7 +28,7 @@ test('four-figure selections round-trip without adding fields to recorded select
   const six = resolveFigureSelection({ mode: 'seeded_random', selectionSeed: 12 });
   assert.deepEqual(resolveFigureSelection({ mode: 'seeded_random', selectionSeed: 12, figureCount: 6 }), six);
   assert.throws(() => validateResolvedFigureSelection({ ...six, figureIds: six.figureIds.slice(0, 4) }), TypeError);
-  for (const figureCount of [undefined, null, 0, 2, 5, 7, '4']) {
+  for (const figureCount of [undefined, null, 0, 2, 7, '4']) {
     assert.throws(() => resolveFigureSelection({ ...random, figureCount }), TypeError);
   }
   for (const figureIds of [['F1', 'F2'], ['F1', 'F2', 'F2'], ['F1', 'F2', 'F31'], ['F1', 'F2', 'F3', 'F3'], ['F1', 'F2', 'F3', 'F31']]) {
@@ -124,7 +124,8 @@ test('four-figure scoring uses a denominator of four and retains mismatch, unnam
   for (const asymmetric of [{ human: key.human, ai: six }, { human: six, ai: key.human }]) {
     assert.throws(() => scoreTrial({ key: asymmetric, humanSubmission: {}, aiSubmission: {} }), TypeError);
   }
-  assert.throws(() => slotsOf({ ...key.human, 's-0005': 'F5' }), TypeError);
+  assert.equal(slotsOf({ ...key.human, 's-0005': 'F5' }).length, 5);
+  assert.throws(() => slotsOf({ 's-0001': 'F1', 's-0002': 'F2' }), TypeError);
 });
 
 test('four-slot reference memory retains names across JSON restore and rejects foreign slots', () => {
@@ -144,7 +145,8 @@ test('four-slot reference memory retains names across JSON restore and rejects f
   assert.equal(snapshot.ownSlots[target].candidate.name, '鳥');
   assert.equal(snapshot.ownSlots[target].status, 'agreed');
   assert.deepEqual(Object.keys(JSON.parse(summarizeForJudge(restored)).ownSlots), slots);
-  assert.throws(() => createReferenceGraph({ slots: [...slots, 's-0005'] }), { code: 'invalid_slots' });
+  assert.equal(Object.keys(snapshotReferenceGraph(createReferenceGraph({ slots: [...slots, 's-0005'] })).ownSlots).length, 5);
+  assert.throws(() => createReferenceGraph({ slots: slots.slice(0, 2) }), { code: 'invalid_slots' });
   assert.throws(() => createReferenceGraph({ slots, ownObservations: [{ slot: 's-ffff', feature: '細長い' }] }), { code: 'invalid_slot' });
   restored.records[0].slots = ['s-ffff'];
   assert.throws(() => snapshotReferenceGraph(restored), { code: 'invalid_slot' });
