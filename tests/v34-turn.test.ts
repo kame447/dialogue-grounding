@@ -7,7 +7,7 @@ import { noRequests } from "../dialogue-model/runtime/jev-strategy-trial/human-r
 import { projectExecution } from "../dialogue-model/runtime/jev-strategy-trial/intervention.ts";
 import { emptyNamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
 import type { PlanSubject, TrialPlan } from "../dialogue-model/runtime/jev-strategy-trial/plan.ts";
-import type { PublicTurn } from "../dialogue-model/runtime/v26/contract.ts";
+import type { AgreementMode, PublicTurn } from "../dialogue-model/runtime/v26/contract.ts";
 
 const subject: PlanSubject = { id: "i", point: "台の長さ", ref: { kind: "existing", id: "i" }, figures: ["s1"], evidence: ["q_1_0_7"] };
 const other: PlanSubject = { id: "j", point: "肩の幅", ref: { kind: "existing", id: "j" }, figures: ["s2"], evidence: [] };
@@ -103,4 +103,58 @@ test("通常進行の追加指示はなく、私用の命名報告を欠いて�
     { text: proposed, proposal: "named", recordedProposal: { figure: "s1", name: "横台" } });
   assert.deepEqual(readTrialGeneration(`${proposed}\n##提案 s2 横台`, ["s1"]),
     { text: proposed, proposal: "named", recordedProposal: null });
+});
+
+test("直接回答する公開引用に結び付いた図形だけを QA から比較の手がかりにする", () => {
+  const selectedText = "肩の幅は？";
+  const text = selectedText + "台の長さは？";
+  const selectedQuote = `q_2_0_${selectedText.length}` as const;
+  const otherQuote = `q_2_${selectedText.length}_${text.length}` as const;
+  const publicTurns: readonly PublicTurn[] = [{ turn: 2, speaker: "human", text }];
+  const table = buildEvidenceTable({ publicTurns, qa: [
+    { id: "selected", questionQuoteId: selectedQuote, issueId: null, figures: ["s2"], status: "open", answer: null },
+    { id: "other", questionQuoteId: otherQuote, issueId: null, figures: ["s4"], status: "open", answer: null },
+  ] });
+  const selectedGroup = { figures: ["s2", "s3"], claims: { width: ["identifies", "observed", "二枚目の肩が広い", [], "s2"] } } as const;
+  const unrelatedGroup = { figures: ["s1", "s4"], claims: { base: ["identifies", "observed", "四枚目の台が長い", [], "s4"] } } as const;
+  const source: GenerationContext = {
+    ...context, publicTurns, recognition: { status: "unavailable", evidence: table },
+    comparisonIndex: { ...context.comparisonIndex, groups: [selectedGroup, unrelatedGroup] },
+  };
+  const projected = projectExecution({ ...plain, replies: [{ kind: "answer", quoteId: selectedQuote }] }, "repair-first");
+  const message = captureGeneration(source, projected.execution).messages[2].content;
+  assert.ok(typeof message === "string");
+  const data = JSON.parse(message);
+  assert.deepEqual(data.自側の比較.relations, [selectedGroup]);
+  assert.equal(data.直接の返答[0].公開の問い.text, selectedText);
+});
+
+test("命名の合意の種類と公開根拠が Terra の要求で区別される", () => {
+  const proposalText = "この図形を帆と呼びましょうか。";
+  const replyText = "見え方は違いますが、帆と呼びましょう。";
+  const proposalId = `q_1_0_${proposalText.length}` as const;
+  const replyId = `q_2_0_${replyText.length}` as const;
+  const publicTurns: readonly PublicTurn[] = [
+    { turn: 1, speaker: "ai", text: proposalText },
+    { turn: 2, speaker: "human", text: replyText },
+  ];
+  const table = buildEvidenceTable({ publicTurns, quotes: [proposalId, replyId] });
+  const source: GenerationContext = { ...context, publicTurns, recognition: { status: "unavailable", evidence: table } };
+  const expected: Record<AgreementMode, RegExp> = { full: /理解がそろった/, practical: /食い違いが残る/, elimination: /他の候補との区別/ };
+  for (const mode of ["full", "practical", "elimination"] as const) {
+    const plan: TrialPlan = { ...plain, replies: [], naming: [{
+      kind: "agree", figureId: "s2", mode, evidenceQuoteId: replyId,
+      proposal: { figureId: "s2", name: "帆", quoteId: proposalId, proposedBy: "ai", turn: 1 },
+    }] };
+    const allowed = captureGeneration(source, projectExecution(plan, "bypass-enabled").execution);
+    const repaired = captureGeneration(source, projectExecution(plan, "repair-first").execution);
+    assert.deepEqual(allowed, repaired);
+    const body = allowed.messages[2].content;
+    assert.ok(typeof body === "string");
+    const [naming] = JSON.parse(body).名前への指示;
+    assert.equal(naming.mode, mode);
+    assert.match(naming.instruction, expected[mode]);
+    assert.equal(naming.提案の公開引用.text, proposalText);
+    assert.equal(naming.合意の公開根拠.text, replyText);
+  }
 });
