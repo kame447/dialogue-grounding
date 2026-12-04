@@ -572,9 +572,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     if (chosen.arrival) fields.add(chosen.arrival.field);
     const detailQuestions = Object.fromEntries(Object.entries(questions).filter(([field]) => fields.has(field)));
     const { rootDestinations: _otherDestinations, ...detailState } = state;
+    const requestRecognition = normal ? state.requestRecognition : { status: "unavailable", selected: requests };
     return {
       request: {
-        state: JSON.stringify({ ...detailState, selectedPlan: { selections, branch, root: chosen.root, requests } }),
+        state: JSON.stringify({ ...detailState, requestRecognition, selectedPlan: { selections, branch, root: chosen.root } }),
         questions: detailQuestions,
       },
       decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }),

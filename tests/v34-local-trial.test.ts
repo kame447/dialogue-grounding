@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import type { JevChoiceInput } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { COMPARISON_MEMORY_VERSION, COMPARISON_VALIDATION_VERSION, comparisonProjectionDigest } from
   "../dialogue-model/runtime/jev-strategy-trial/comparison.ts";
 import type { ComparisonBundleContent } from "../dialogue-model/runtime/jev-strategy-trial/comparison.ts";
 import { V34_PARTICIPANT_PROFILE } from "../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { approveLocalJevStrategyTrial, createLocalJevStrategyTrial, loadLocalJevStrategyTrial } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
 import type { LocalJevStrategyTrialSettings } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
+import { createTrialMemory } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
+import type { TrialTurnState } from "../dialogue-model/runtime/jev-strategy-trial/turn.ts";
 import { rotationInitialMemo } from "../dialogue-model/runtime/observation/rotation-memo.ts";
 import { projectOwnRotationMemory, rotationMemoryPin } from "../dialogue-model/runtime/stimuli/rotation-memory.ts";
 import { researchHash } from "../dialogue-model/runtime/v2/research-profile.ts";
+import type { PublicTurn } from "../dialogue-model/runtime/v26/contract.ts";
+import { participantChoices } from "../workers/research-ai-proxy/src/participant-transport.ts";
 import { anchors, ownImage } from "./support/v26-scenarios/fixtures.ts";
 
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
@@ -22,9 +27,9 @@ const settings: LocalJevStrategyTrialSettings = {
   timeouts: { localMs: 1_000, observationMs: 2_000, decisionMs: 3_000, generationMs: 4_000 },
 };
 
-function assets(firstBankKey = "F1") {
-  const bankKeys = [firstBankKey, "F2", "F3"];
-  const rotations = new Map(anchors.flatMap(({ id }, index) => {
+function assets(firstBankKey = "F1", ownAnchors: Parameters<typeof rotationInitialMemo>[0] = anchors) {
+  const bankKeys = [firstBankKey, "F2", "F3", "F4"];
+  const rotations = new Map(ownAnchors.flatMap(({ id }, index) => {
     const rotation = projectOwnRotationMemory({ figureKey: bankKeys[index], rotation: 0 });
     return rotation ? [[id, rotation] as const] : [];
   }));
@@ -37,7 +42,7 @@ function assets(firstBankKey = "F1") {
       observer: { model: "synthetic", route: "synthetic", effort: "synthetic", instructionsSha256: digest },
       validationVersion: COMPARISON_VALIDATION_VERSION, inputDigest: digest, outputSha256: digest,
     },
-    figures: anchors.map(({ id }, index) => ({
+    figures: ownAnchors.map(({ id }, index) => ({
       view: { bankKey: bankKeys[index], absoluteRotation: 0, renderRevision: "synthetic-render" },
       slot: id, imageSha256: sha256(id), regionsSha256: digest,
       rotationObservationSha256: rotations.has(id) ? sha256(JSON.stringify(rotations.get(id))) : digest,
@@ -49,8 +54,8 @@ function assets(firstBankKey = "F1") {
   const comparisonDigest = sha256(JSON.stringify(bundle));
   const comparisonBytes = Buffer.from(JSON.stringify({ ...bundle, digest: comparisonDigest }));
   return {
-    own: { ownImage, ownAnchors: anchors },
-    observationMemo: rotationInitialMemo(anchors, rotations, approvedAt.toISOString()),
+    own: { ownImage, ownAnchors },
+    observationMemo: rotationInitialMemo(ownAnchors, rotations, approvedAt.toISOString()),
     ownViews: Object.fromEntries(bundle.figures.map(({ slot, view, imageSha256 }) => [slot, { ...view, imageSha256 }])),
     comparisonBytes,
     comparisonPin: { version: bundle.version, digest: comparisonDigest, fileSha256: sha256(comparisonBytes) },
@@ -168,4 +173,89 @@ test("the approved local entry captures prestage and prepares the same plan the 
   assert.equal(prepared.recognition.status, "ok");
   assert.match(prepared.prestageRequest.state, /比較|自側/u);
   assert.doesNotMatch(JSON.stringify(prepared.prestageRequest), /synthetic trial prefix|synthetic-bank|base64/u);
+});
+
+test("the shared transport accepts the long-history detail request for human-directed work in both conditions", async () => {
+  const boards = [...anchors, { id: "s-0004", bbox: { x: 30, y: 0, w: 8, h: 8 }, centroid: { x: 34, y: 4 } }] as const;
+  const input = assets("F1", [...boards]);
+  const approval = approveLocalJevStrategyTrial(input, settings, approvedAt);
+  const { jevModelId } = settings.modelPin;
+  const env = {
+    PARTICIPANT_MODEL_PIN_JSON: JSON.stringify({ schemaVersion: "participant_model_pin_v1",
+      lunaModelId: "gpt-6-luna-2026-10-01", terraModelId: settings.modelPin.terraModelId, jevModelId }),
+    UPSTREAM_PROVIDER: "openai", UPSTREAM_API_KEY: "local-placeholder", DIALOGUE_MODEL: "gpt-6-luna",
+    VISION_MODEL: "gpt-6.1-terra", RESEARCH_PROXY_TOKEN: "synthetic-proxy-token-for-mock-use",
+    RESEARCH_DECISIONS_ENABLED: "true", OPENROUTER_DECISIONS_API_KEY: "sk-or-local-staged-fixture",
+  };
+  const task = "図形を照合して名前を決めてください。";
+  const points = ["頭の幅", "足の向き", "台の高さ", "尾の長さ"];
+  const numerals = ["一", "二", "三", "四"];
+  const memory = createTrialMemory({ newIssues: boards.map(({ id }, index) => ({
+    id: `issue_${index}`, point: points[index], figures: [id], evidence: [],
+  })) });
+  const lastBodies: string[][] = [];
+  for (const strategy of ["repair-first", "bypass-enabled"] as const) {
+    const history: PublicTurn[] = [];
+    let priorState: TrialTurnState | undefined;
+    let focused = 0;
+    let destination = 0;
+    const bodies: string[] = [];
+    let captureLastTurn = false;
+    const runtime = createLocalJevStrategyTrial(approval, input, {
+      async jev(request, stage) {
+        if (captureLastTurn) bodies.push(JSON.stringify(request));
+        const response = await participantChoices(env, { model: "typesafe/jev-1.14", ...request }, jevModelId, async (_url, options) => {
+          const { questions } = JSON.parse(String(options?.body)) as JevChoiceInput;
+          const choices: Record<string, string> = {};
+          if (stage === "prestage") {
+            const direction = Object.entries(questions.request_direction.criteria).find(([, text]) =>
+              text.includes(`図形 ${boards[destination].id}へ移るよう求めた`));
+            assert.ok(direction);
+            choices.request_direction = direction[0];
+            choices[`hold_binding_${focused}`] = "hold_0";
+            choices[`affected_scope_${focused}`] = "included";
+          }
+          const answers = Object.fromEntries(Object.entries(questions).map(([field, question]) => {
+            const labels = Object.keys(question.criteria);
+            const rowChoice = field.startsWith("row_") ? ["carry_requested", "practical"].find(label => labels.includes(label)) : undefined;
+            const choice = choices[field] ?? rowChoice ?? labels[0];
+            assert.ok(labels.includes(choice), `${field}=${choice}`);
+            return [field, { type: "choice", choice, probabilities: Object.fromEntries(labels.map(label => [label, Number(choice === label)])) }];
+          }));
+          return Response.json({ model: jevModelId, usage: { cost: 0 }, answers });
+        });
+        if (response.status !== 200 || !("answers" in response.data)) throw new Error(`mock Jev request rejected: ${response.status}`);
+        return response.data.answers;
+      },
+      async generate() { return "その点を置いて、別の図形の向きと輪郭を確認します。"; },
+    });
+    for (let index = 0; index < 60; index++) {
+      focused = index % boards.length;
+      destination = (focused + 1) % boards.length;
+      captureLastTurn = index === 59;
+      const text = `${points[focused]}はいったん置いて、${numerals[destination]}枚目に移りましょう。`;
+      history.push({ turn: 2 * index + 1, speaker: "human", text });
+      if (captureLastTurn) {
+        assert.equal(sha256(JSON.stringify({ task, history, memory: priorState!.memory })),
+          "ad1c7d82f798e4fc3cc47de59f48e908d4dd61a4b6d50945599df8ecac31d6cc");
+      }
+      const result = await runtime.runTurn({ task, publicTurns: history, prior: memory, priorState }, strategy);
+      assert.equal(result.status, "published", `${strategy}, turn ${index + 1}, state sizes ${bodies.map(body => JSON.parse(body).state.length)}`);
+      if (captureLastTurn) {
+        assert.equal(result.selected.plan.root.kind, "human");
+        assert.deepEqual(result.selected.plan.root.destination, { kind: "figure", figureId: boards[destination].id });
+        const held = result.selected.plan.requests.holds[0];
+        assert.equal(held.issue.id, `issue_${focused}`);
+        assert.equal(result.prepared.recognition.evidence.quotes[held.quoteId]?.turn, history.at(-1)?.turn);
+      }
+      history.push(result.published);
+      priorState = result.state;
+    }
+    lastBodies.push(bodies);
+  }
+  assert.deepEqual(lastBodies[0], lastBodies[1]);
+  assert.equal(lastBodies[0].length, 3);
+  const detailState = JSON.parse((JSON.parse(lastBodies[0][2]) as JevChoiceInput).state);
+  assert.ok(detailState.requestRecognition.holds.length);
+  assert.equal(detailState.selectedPlan.requests, undefined);
 });
