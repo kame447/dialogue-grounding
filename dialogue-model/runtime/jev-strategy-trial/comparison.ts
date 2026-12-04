@@ -286,12 +286,22 @@ type FeatureStatus = 'derived' | 'hypothesis' | 'absent' | 'unrecorded';
 type FeatureNote = readonly [id: string, text: string, status?: FeatureStatus];
 type PairHint = readonly [id: string, textIndex: number, source?: Exclude<Source, 'observed'>];
 type RelationNote = readonly [kind: RelationKind, source: Source, text: string, evidence: readonly string[], focus?: FigureId];
+type MeasuredRelation = readonly [id: string, basis: number, figures: readonly FigureId[], kind: RelationKind, source: Source, focus?: FigureId];
+
+type MeasurementProjection = Readonly<{
+  values: readonly string[];
+  bases: readonly string[];
+  features: Readonly<Record<string, readonly number[]>>;
+  relations: readonly MeasuredRelation[];
+}>;
 
 export type ComparisonRecognition = Readonly<{
   guide: string;
   figures: Readonly<Record<FigureId, Readonly<Record<string, readonly FeatureNote[]>>>>;
   differenceTexts: readonly string[];
   pairDifferences: readonly (readonly [first: FigureId, second: FigureId, hints: readonly PairHint[]])[];
+  measurements?: MeasurementProjection;
+  rotationMismatch?: readonly FigureId[];
 }>;
 
 type RelationGroup = Readonly<{
@@ -312,6 +322,29 @@ export type ComparisonProjection = ComparisonRecognition & Readonly<{ relations:
 
 const GUIDE = '自側の輪郭のみ。図形→観点→[根拠ID,本文,状態]。各対の差は[関係ID,differenceTextsの0始まり位置,出所]。状態・出所の省略は観察。derived＝推論、hypothesis＝仮説、absent＝確認した不在、unrecorded・空欄＝資料なし。';
 const RELATION_GUIDE = ' 関係は[種類,出所,本文,根拠IDの列,焦点図形（あれば）]。partialは元資料に欠けがある。';
+const MEASUREMENT_GUIDE = ' measurementsのfeaturesは根拠ID→basesの位置、relationsは[関係ID,basesの位置,図形,種類,出所,焦点（あれば）]。bases内の〈番号〉はvaluesの位置。位置は0始まり。';
+const ROTATION_GUIDE = ' rotationMismatchの図形は束と向きが異なるため、向きに依存する観察、仮説、その図形を含む比較関係は利用できない。';
+
+// Keep the original measurement sentence, replacing only explicit quantities with shared references.
+const QUANTITY = /(?:(?:約|およそ|ほぼ)\s*)?[0-9０-９]+(?:[.．][0-9０-９]+)?\s*(?:倍|[%％°]|度|ミリ(?:メートル)?|センチ(?:メートル)?|ピクセル|mm|cm|px)/gu;
+
+function textIndex(indices: Map<string, number>, text: string): number {
+  const existing = indices.get(text);
+  if (existing !== undefined) return existing;
+  const index = indices.size;
+  indices.set(text, index);
+  return index;
+}
+
+function measurementBasis(basis: string, quantityIndices: Map<string, number>, basisIndices: Map<string, number>): number | undefined {
+  const excerpts: string[] = [];
+  for (const sentence of basis.split(/[。！？\n]+/u)) {
+    const text = sentence.trim();
+    const excerpt = text.replace(QUANTITY, quantity => `〈${textIndex(quantityIndices, quantity)}〉`);
+    if (excerpt !== text) excerpts.push(excerpt);
+  }
+  return excerpts.length ? textIndex(basisIndices, excerpts.join('。')) : undefined;
+}
 
 type BoundView = Readonly<{ slot: FigureId; sameRotation: boolean }>;
 
@@ -345,6 +378,10 @@ export function buildComparisonIndex(bundle: ComparisonBundleV1, ownViews: Reado
   const featureSources = new Map<string, string[]>();
   const sharedFeatureIds = new Map<string, string>();
   const differenceTextIndices = new Map<string, number>();
+  const quantityIndices = new Map<string, number>();
+  const basisIndices = new Map<string, number>();
+  const measuredFeatures = new Map<string, Set<number>>();
+  const measuredRelations: MeasuredRelation[] = [];
   const pairDifferences: ComparisonRecognition['pairDifferences'][number][] = [];
   const groups: RelationGroup[] = [];
   const relations = new Map<string, ComparisonIndex['relations'][string]>();
@@ -378,6 +415,12 @@ export function buildComparisonIndex(bundle: ComparisonBundleV1, ownViews: Reado
         }
         featureSources.get(id)!.push(`${path}/features/${rowIndex}`);
         localIds.set(feature.id, id);
+        const basis = measurementBasis(feature.basis, quantityIndices, basisIndices);
+        if (basis !== undefined) {
+          const bases = measuredFeatures.get(id) ?? new Set<number>();
+          bases.add(basis);
+          measuredFeatures.set(id, bases);
+        }
       });
 
       const differences: PairHint[] = [];
@@ -393,10 +436,13 @@ export function buildComparisonIndex(bundle: ComparisonBundleV1, ownViews: Reado
         const claim: RelationNote = focus === undefined ? [kind, source, text, evidence] : [kind, source, text, evidence, focus];
         claims.set(id, claim);
         relations.set(id, { figures: slots, claim, sourcePath: `${path}/relations/${rowIndex}` });
+        const basis = measurementBasis(relation.basis, quantityIndices, basisIndices);
+        if (basis !== undefined) {
+          measuredRelations.push(focus === undefined ? [id, basis, slots, kind, source] : [id, basis, slots, kind, source, focus]);
+        }
         if (kind === 'difference') {
-          const textIndex = differenceTextIndices.get(text) ?? differenceTextIndices.size;
-          differenceTextIndices.set(text, textIndex);
-          differences.push(source === 'observed' ? [id, textIndex] : [id, textIndex, source]);
+          const index = textIndex(differenceTextIndices, text);
+          differences.push(source === 'observed' ? [id, index] : [id, index, source]);
         }
       });
 
@@ -407,12 +453,21 @@ export function buildComparisonIndex(bundle: ComparisonBundleV1, ownViews: Reado
     });
   }
 
+  const rotationMismatch = Array.from(views.values()).filter(({ sameRotation }) => !sameRotation).map(({ slot }) => slot);
+  const measurements: MeasurementProjection | undefined = quantityIndices.size ? {
+    values: Array.from(quantityIndices.keys()),
+    bases: Array.from(basisIndices.keys()),
+    features: Object.fromEntries(Array.from(measuredFeatures, ([id, bases]) => [id, [...bases]])),
+    relations: measuredRelations,
+  } : undefined;
   return {
     recognition: {
-      guide: GUIDE,
+      guide: GUIDE + (measurements ? MEASUREMENT_GUIDE : '') + (rotationMismatch.length ? ROTATION_GUIDE : ''),
       figures: Object.fromEntries(Array.from(figures, ([slot, byAspect]) => [slot, Object.fromEntries(byAspect)])),
       differenceTexts: Array.from(differenceTextIndices.keys()),
       pairDifferences,
+      ...(measurements ? { measurements } : {}),
+      ...(rotationMismatch.length ? { rotationMismatch } : {}),
     },
     groups,
     relations: Object.fromEntries(relations),
@@ -430,7 +485,7 @@ export function projectComparisonForRecognition(index: ComparisonIndex): Compari
 }
 
 function withRelations(index: ComparisonIndex, relations: readonly RelationGroup[]): ComparisonProjection {
-  return { ...index.recognition, guide: GUIDE + RELATION_GUIDE, relations };
+  return { ...index.recognition, guide: index.recognition.guide + RELATION_GUIDE, relations };
 }
 
 export function projectComparisonForPlan(index: ComparisonIndex, selection: Readonly<{
@@ -447,13 +502,13 @@ export function projectComparisonForGeneration(index: ComparisonIndex, selection
   workFigures?: readonly FigureId[];
   comparisonFigures?: readonly FigureId[];
 }>): ComparisonProjection {
-  const requested = new Set([
+  const concerns = new Set([
     ...(selection.questionFigures ?? []),
     ...(selection.referents ?? []),
     ...(selection.workFigures ?? []),
-    ...(selection.comparisonFigures ?? []),
   ]);
-  return withRelations(index, index.groups.filter(group => requested.size === 1
-    ? group.figures.length === 2 && group.figures.some(slot => requested.has(slot))
-    : group.figures.every(slot => requested.has(slot))));
+  const requested = new Set([...concerns, ...(selection.comparisonFigures ?? [])]);
+  return withRelations(index, index.groups.filter(group =>
+    group.figures.every(slot => requested.has(slot)) ||
+    (group.figures.length === 2 && group.figures.some(slot => concerns.has(slot)))));
 }
