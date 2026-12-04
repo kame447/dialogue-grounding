@@ -105,6 +105,14 @@ test("一つの行き先、二つの起点、訂正と持ち越し、非適用�
     response.advance_destination.probabilities[label] = label === "advance_1" ? 1 : 0;
   }
   const chosen = decodePlan(prepared, response);
+  const routeAnswers = Object.fromEntries(Object.keys(prepared.routeRequest.questions).map(field => [field, response[field]]));
+  const details = prepared.prepareDetails(routeAnswers);
+  const detailAnswers = Object.fromEntries(Object.keys(details.request.questions).map(field => [field, response[field]]));
+  assert.deepEqual(details.decode(detailAnswers).plan, chosen.plan);
+  assert.throws(() => details.decode({ ...detailAnswers, turn_plan: response.turn_plan }), /invalid_v34_plan_response/);
+  assert.equal(details.request.questions.revisit_destination, undefined);
+  assert.equal(details.request.questions.row_revisit_6_0, undefined);
+  assert.equal(details.request.questions.correction_basis_1, prepared.request.questions.correction_basis_1);
   assert.deepEqual(Object.keys(prepared.request.questions.turn_plan.criteria), ["stay", "advance", "revisit"]);
   assert.equal(chosen.branch, "advance_6");
   assert.deepEqual(chosen.plan.root, { kind: "advance", destination: { kind: "issue", issueId: "k" } });

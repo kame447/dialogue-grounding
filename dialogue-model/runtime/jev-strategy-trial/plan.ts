@@ -66,7 +66,17 @@ export type TrialPlan = Readonly<{
   close: CloseChoice;
 }>;
 export type DecodedPlan = Readonly<{ plan: TrialPlan; frame: string; branch: string; inactive: readonly string[] }>;
-export type PreparedPlan = Readonly<{ request: JevChoiceInput; decode(raw: unknown): DecodedPlan }>;
+type PlanDetails = Readonly<{ request: JevChoiceInput; decode(raw: unknown): DecodedPlan }>;
+export type PreparedPlan = PlanDetails & Readonly<{
+  routeRequest: JevChoiceInput;
+  prepareDetails(raw: unknown): PlanDetails;
+}>;
+
+function choiceLabels(raw: unknown, questions: JevChoiceInput["questions"]): Record<string, string> {
+  const allowed = Object.fromEntries(Object.entries(questions).map(([key, question]) => [key, Object.keys(question.criteria)]));
+  if (!jevChoiceAnswersValid(raw, allowed)) throw new TypeError("invalid_v34_plan_response");
+  return Object.fromEntries(Object.entries(raw as Record<string, { choice: string }>).map(([key, value]) => [key, value.choice]));
+}
 
 const AI = { kind: "ai" } as const;
 const STAY = { kind: "stay" } as const;
@@ -185,6 +195,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     { kind: "partner_choice" },
   ];
   const questions: JevChoiceInput["questions"] = {};
+  const detailFields = new Set<string>();
+  function addDetail(field: string, question: JevChoiceInput["questions"][string]) {
+    questions[field] = question;
+    detailFields.add(field);
+  }
   const rows = new Map<string, Row>();
   const basisFields = new Map<string, { resolution: string; correction: string }>();
   const bases = resolutionBases(evidence);
@@ -257,8 +272,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     }
     const menu = choiceSet(instruction, alternatives);
     rows.set(field, menu);
-    questions[field] = menu.question;
-    if (holdAlternative) questions[holdAlternative.field] = holdAlternative.menu.question;
+    addDetail(field, menu.question);
+    if (holdAlternative) addDetail(holdAlternative.field, holdAlternative.menu.question);
   }
 
   function layout(prefix: string, requests: RecognizedRequests, premise: string) {
@@ -286,7 +301,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
           sources.flatMap(subject => carryOptions(subject, root, requests).map(([label, text, action]) =>
             [`s${subjects.indexOf(subject)}_${label}`, `${subject.id}。 ${text}`, action] as const)));
         rows.set(source, menu);
-        questions[source] = menu.question;
+        addDetail(source, menu.question);
       }
       const ordinaryRows = subjects.flatMap((subject, index) => {
         if ((source && sources.length === 1 && sources[0] === subject) || subject === destinationSubject) return [];
@@ -327,7 +342,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         }
         const when = fallback ? `${branchCondition(root, key, true)}。` : conditional;
         const menu = choiceSet(`${when} ${targetLabel(destination)} での追加の扱いを選んでください。`, at);
-        questions[field] = menu.question;
+        addDetail(field, menu.question);
         arrival = { field, menu };
       }
       const value: Branch = { root, destinationSubject, source, rows: ordinaryRows, arrival };
@@ -408,16 +423,16 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const correction = `correction_basis_${index}`;
     basisFields.set(subject.id, { resolution, correction });
     if (options.some(entry => entry.basis === "resolution")) {
-      questions[resolution] = choiceSet(
+      addDetail(resolution, choiceSet(
         `${subject.id} に解消を選んだ場合、共通の根拠表で示す実際の公開根拠を選ぶ。`,
         Object.entries(bases).map(([label, ids]) => [label, ids.join(" と "), ids]),
-      ).question;
+      ).question);
     }
     if (options.some(entry => entry.basis === "correction")) {
-      questions[correction] = choiceSet(
+      addDetail(correction, choiceSet(
         `${subject.id} を短い訂正の後で持ち越す場合、訂正する以前の自分の公開説明を選ぶ。`,
         corrections.map(id => [id, id, id]),
-      ).question;
+      ).question);
     }
   }
 
@@ -449,7 +464,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     };
   }
 
-  const request: JevChoiceInput = { state: JSON.stringify({
+  const state = {
     task: input.task,
     figures,
     evidence,
@@ -469,23 +484,30 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     progress: input.progress,
     progressJudgments: normal?.judgments ?? [],
     resolutionBases: bases,
-  }), questions };
-  const allowed = Object.fromEntries(Object.entries(questions).map(([key, value]) => [key, Object.keys(value.criteria)]));
+  };
+  const request: JevChoiceInput = { state: JSON.stringify(state), questions };
+  const routeRequest: JevChoiceInput = {
+    state: request.state,
+    questions: Object.fromEntries(Object.entries(questions).filter(([field]) => !detailFields.has(field))),
+  };
 
-  return { request, decode(raw) {
-    if (!jevChoiceAnswersValid(raw, allowed)) throw new TypeError("invalid_v34_plan_response");
-    const labels = Object.fromEntries(Object.entries(raw as Record<string, { choice: string }>).map(([key, value]) => [key, value.choice]));
-    const active = new Set<string>();
-    const take = (field: string) => {
-      active.add(field);
-      return labels[field];
-    };
+  function selectBranch(take: (field: string) => string) {
     const frame = fallback ? take("request_frame") : "recognized";
     const requests = fallback?.byLabel[frame] ?? normal!.requests;
     const layout = frames.get(frame)!;
     const strategy = take(layout.rootField);
     const branch = strategy === "stay" ? strategy : take(layout.destinationFields.get(strategy)!);
     const chosen = layout.branches.get(branch)!;
+    return { frame, requests, branch, chosen };
+  }
+
+  function decodeLabels(labels: Readonly<Record<string, string>>): DecodedPlan {
+    const active = new Set<string>();
+    const take = (field: string) => {
+      active.add(field);
+      return labels[field];
+    };
+    const { frame, requests, branch, chosen } = selectBranch(take);
     const source = chosen.source ? rows.get(chosen.source)!.byLabel[take(chosen.source)] : null;
     const actions = [
       ...(source ? [source] : []),
@@ -530,6 +552,33 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       close: close.byLabel[take("close")],
     };
     return { plan, frame, branch, inactive: Object.keys(labels).filter(field => !active.has(field)) };
+  }
+
+  return { request, routeRequest, decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
+    const routeLabels = choiceLabels(raw, routeRequest.questions);
+    const selections: Record<string, string> = {};
+    const { branch, requests, chosen } = selectBranch(field => {
+      selections[field] = routeLabels[field];
+      return selections[field];
+    });
+    const fields = new Set(chosen.rows.map(row => row.field));
+    if (chosen.source) fields.add(chosen.source);
+    for (const field of [...fields]) {
+      for (const { subject, action, basis } of Object.values(rows.get(field)!.byLabel)) {
+        if ("alternative" in action) fields.add(action.alternative.field);
+        if (basis) fields.add(basisFields.get(subject.id)![basis]);
+      }
+    }
+    if (chosen.arrival) fields.add(chosen.arrival.field);
+    const detailQuestions = Object.fromEntries(Object.entries(questions).filter(([field]) => fields.has(field)));
+    const { rootDestinations: _otherDestinations, ...detailState } = state;
+    return {
+      request: {
+        state: JSON.stringify({ ...detailState, selectedPlan: { selections, branch, root: chosen.root, requests } }),
+        questions: detailQuestions,
+      },
+      decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }),
+    };
   } };
 }
 

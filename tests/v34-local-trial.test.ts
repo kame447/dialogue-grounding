@@ -63,7 +63,7 @@ test("approval pins versions, own material and the prepared comparison; loading 
   const approval = approveLocalJevStrategyTrial(input, settings, approvedAt);
   const loaded = loadLocalJevStrategyTrial(JSON.parse(JSON.stringify(approval)), input);
   assert.equal(approval.participantDialogueProfile, V34_PARTICIPANT_PROFILE);
-  assert.equal(approval.runtimeVersion, "dialogue_v34_jev_strategy_v3");
+  assert.equal(approval.runtimeVersion, "dialogue_v34_jev_strategy_v4");
   assert.equal(approval.approvedAt, approvedAt.toISOString());
   assert.equal(approval.progressMode, "facts_and_judgment");
   assert.deepEqual(approval.modelPin, settings.modelPin);

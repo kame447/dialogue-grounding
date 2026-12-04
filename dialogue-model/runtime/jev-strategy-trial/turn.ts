@@ -21,7 +21,7 @@ import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { applyTrialUpdates, createTrialMemory } from "./memory.ts";
 import type { TrialAttempt, TrialMemory, TrialUpdates } from "./memory.ts";
 import { applyNamingChoices, namingSourceIds, recordNamingGrounds } from "./naming.ts";
-import { decodePlan, preparePlan } from "./plan.ts";
+import { preparePlan } from "./plan.ts";
 import type { DecodedPlan, PreparedPlan } from "./plan.ts";
 import { prepareJevRecognition } from "./prestage.ts";
 import type { PrestageResult } from "./prestage.ts";
@@ -59,7 +59,7 @@ export type TrialRecognitionMaterial = Readonly<{
 }>;
 type CallOptions = Readonly<{ timeoutMs: number; signal?: AbortSignal }>;
 export type TrialTurnPorts = Readonly<{
-  jev(request: JevChoiceInput, stage: "prestage" | "plan", options: CallOptions): Promise<unknown>;
+  jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   generate?(request: TerraGenerationRequest, options: CallOptions): Promise<string>;
   extractHuman?(material: TrialRecognitionMaterial, options: CallOptions): Promise<TrialPublicEvidence>;
   assessUptake?(material: TrialRecognitionMaterial, options: CallOptions): Promise<TrialPublicEvidence>;
@@ -347,17 +347,22 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
     const prepared = await prepareTurn(input);
     const runtimeVersion = V34_RUNTIME_VERSION;
     const { signal } = input;
-    let planAnswers: unknown;
-    try {
-      planAnswers = await ports.jev(structuredClone(prepared.planRequest), "plan", { timeoutMs: approval.timeouts.decisionMs, signal });
-    } catch {
-      return { status: "failed", runtimeVersion, stage: "plan", kind: "request_failed", prepared };
-    }
+    const planAnswers: { route?: unknown; details?: unknown } = {};
+    const options = { timeoutMs: approval.timeouts.decisionMs, signal };
+    let kind: "request_failed" | "invalid_response" = "request_failed";
     let selected: DecodedPlan;
     try {
-      selected = decodePlan(prepared.plan, planAnswers);
+      planAnswers.route = await ports.jev(structuredClone(prepared.plan.routeRequest), "plan", options);
+      kind = "invalid_response";
+      const details = prepared.plan.prepareDetails(planAnswers.route);
+      if (Object.keys(details.request.questions).length) {
+        kind = "request_failed";
+        planAnswers.details = await ports.jev(structuredClone(details.request), "plan_details", options);
+        kind = "invalid_response";
+      }
+      selected = details.decode(Object.hasOwn(planAnswers, "details") ? planAnswers.details : {});
     } catch {
-      return { status: "failed", runtimeVersion, stage: "plan", kind: "invalid_response", prepared, planAnswers };
+      return { status: "failed", runtimeVersion, stage: "plan", kind, prepared, planAnswers };
     }
     const projection = projectExecution(selected.plan, strategy);
     const generationRequest = captureGeneration(prepared.generationContext, projection.execution);

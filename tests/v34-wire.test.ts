@@ -71,6 +71,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
       assert.equal(payload.model, "typesafe/jev-1.14");
       const program: Record<string, string> = payload.questions.turn_plan ? {
         turn_plan: "advance", advance_destination: "advance_1",
+      } : payload.questions.source_advance_1 ? {
         source_advance_1: "s0_carry_else_consult", row_advance_1_1: "hold_else_repair_now",
       } : {
         qa_0: Object.keys(payload.questions.qa_0?.criteria ?? {}).find(label => label.startsWith("yes_")) ?? "none", reply_0: "answer",
@@ -101,10 +102,20 @@ test("the same Jev payloads enter both conditions and the planned destination su
   const repair = await runtime.runTurn(input, "repair-first");
   assert.equal(bypass.status, "published");
   assert.equal(repair.status, "published");
-  assert.deepEqual(wire.slice(0, 2), wire.slice(2, 4));
-  assert.equal(wire.length, 4);
+  assert.deepEqual(wire.slice(0, 3), wire.slice(3, 6));
+  assert.equal(wire.length, 6);
   assert.equal(sha256(wire[0]), "8e6adc916cfc314f9154ffa02223236237e1ae48cbbf2657ff1d0dcd9a65e859");
-  assert.equal(sha256(wire[1]), "deb494a879f6ab08d7e460e0a7c4ac55038c54b7bb037c772901e3e0467fba2a");
+  const route = JSON.parse(wire[1]) as JevChoiceInput;
+  const detail = JSON.parse(wire[2]) as JevChoiceInput;
+  assert.equal(route.state, bypass.prepared.planRequest.state);
+  assert.deepEqual(route.questions, bypass.prepared.plan.routeRequest.questions);
+  assert.equal(route.questions.source_advance_1, undefined);
+  assert.equal(detail.questions.turn_plan, undefined);
+  assert.deepEqual(Object.keys(detail.questions), [
+    "source_advance_1", "row_advance_1_0", "row_advance_1_1", "at_advance_1",
+    "resolve_basis_0", "correction_basis_0", "resolve_basis_1", "correction_basis_1",
+  ]);
+  assert.deepEqual(JSON.parse(detail.state).selectedPlan.root, bypass.selected.plan.root);
   const front = JSON.parse(wire[0]) as JevChoiceInput;
   for (const [name, question] of Object.entries(front.questions)) {
     if (!name.startsWith("hold_binding_")) continue;
@@ -135,10 +146,10 @@ test("the same Jev payloads enter both conditions and the planned destination su
     priorState: bypass.state,
   });
   assert.equal(following.progress.issueFacts[0].trial?.attempts.at(-1)?.attempt.kind, "carry");
-  assert.equal(wire.length, 5);
+  assert.equal(wire.length, 7);
 });
 
-test("prestage failure still captures one plan; failed observation and invalid generation are separate", async () => {
+test("prestage failure still permits planning; failed observation and invalid generation are separate", async () => {
   const calls: string[] = [];
   const runtime = createTrialTurns(trial, {
     jev: async (request, stage) => {
@@ -150,7 +161,7 @@ test("prestage failure still captures one plan; failed observation and invalid g
   });
   const held = await runtime.runTurn(input, "repair-first");
   assert.equal(held.status, "published");
-  assert.deepEqual(calls, ["prestage", "plan", "generation"]);
+  assert.deepEqual(calls, ["prestage", "plan", "plan_details", "generation"]);
   assert.equal(held.prepared.recognition.status, "unavailable");
   assert.equal(held.state.memory.issues[0].attempts.at(-1)?.kind, "hold");
   assert.equal(held.state.memory.issues[1].attempts.at(-1)?.kind, "practical");
@@ -171,7 +182,7 @@ test("prestage failure still captures one plan; failed observation and invalid g
   assert.equal(failed.prepared.recognition.status, "ok");
   assert.equal(failed.prepared.observation.status, "unavailable");
   assert.equal(failed.projection?.execution.issues[0].action.kind, "hold");
-  assert.deepEqual(reobserveCalls, ["prestage", "observe", "plan", "generation"]);
+  assert.deepEqual(reobserveCalls, ["prestage", "observe", "plan", "plan_details", "generation"]);
 });
 
 test("a selected public topic reaches Terra and remains addressable without opening a local issue", async () => {
@@ -179,7 +190,7 @@ test("a selected public topic reaches Terra and remains addressable without open
   const citation = `q_2_0_${publicText.length}` as const;
   const runtime = createTrialTurns(trial, {
     jev: async (request, stage) => {
-      if (stage === "plan") return choices(request, { row_human_0_0: "carry_requested" });
+      if (stage !== "prestage") return choices(request, { row_human_0_0: "carry_requested" });
       const direction = Object.entries(request.questions.request_direction.criteria)
         .find(([, criterion]) => criterion.includes(`公開の主題 ${citation}`))?.[0];
       return direction ? choices(request, { request_direction: direction, affected_scope_0: "included" }) : choices(request);
@@ -211,13 +222,13 @@ test("Terra receives the new destination issue's figure selected by Jev", async 
         if (stage === "prestage") {
           return choices(request, { new_kind_local_1: "shape", new_target_local_1: `figures_${2 ** index}` });
         }
+        if (stage === "plan_details") {
+          const { branch } = JSON.parse(request.state).selectedPlan;
+          return choices(request, { [`source_${branch}`]: "s0_carry_else_consult", [`at_${branch}`]: "on_arrival_work" });
+        }
         const branch = Object.entries(request.questions.advance_destination.criteria)
           .find(([, criterion]) => criterion.includes("論点 issue_2_local_1"))![0];
-        return choices(request, {
-          turn_plan: "advance", advance_destination: branch,
-          [`source_${branch}`]: "s0_carry_else_consult",
-          [`at_${branch}`]: "on_arrival_work",
-        });
+        return choices(request, { turn_plan: "advance", advance_destination: branch });
       },
       generate: async () => "では、そちらの形を先に見てみましょう。",
     });
@@ -317,6 +328,7 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
       assert.ok(Object.values(request.questions).every(({ criteria }) => Object.keys(criteria).length <= 256));
       assert.ok(request.state.length <= 40_000);
       assert.ok(Buffer.byteLength(JSON.stringify({ model: "typesafe/jev-1.14", ...request })) <= 1_048_576);
+      if (stage === "plan_details") return choices(request, { row_stay_0: "in_progress" });
       if (state.evidence.throughTurn === 6) {
         assert.deepEqual(attempts.attempts.map(({ attempt }: { attempt: { kind: string } }) => attempt.kind), ["repair_now", "hold", "carry"]);
         assert.deepEqual(attempts.lastWork.destination, { kind: "issue", issueId: "j" });
@@ -385,20 +397,46 @@ test("post-publication extraction adds a new question and preserves a confirmed 
   assert.equal(Object.keys(second.prepared.prestageRequest.questions).filter(name => name.startsWith("qa_")).length, 1);
 });
 
-test("an invalid plan ends that request with no substitute decision and no Terra call", async () => {
+test("a plan failure in either step uses the existing failure result without calling Terra", async () => {
+  const cases = [
+    { stage: "plan", kind: "request_failed" },
+    { stage: "plan", kind: "invalid_response" },
+    { stage: "plan_details", kind: "request_failed" },
+    { stage: "plan_details", kind: "invalid_response" },
+  ] as const;
+  for (const failure of cases) {
+    const calls: string[] = [];
+    const runtime = createTrialTurns(trial, {
+      jev: async (request, stage) => {
+        calls.push(stage);
+        if (stage !== failure.stage) return choices(request);
+        if (failure.kind === "request_failed") throw new Error("mock plan transport failure");
+        return {};
+      },
+      generate: async () => { calls.push("generation"); return "既定の応答です。"; },
+    });
+    const result = await runtime.runTurn(input, "bypass-enabled");
+    assert.equal(result.status, "failed");
+    assert.equal(result.stage, "plan");
+    assert.equal(result.kind, failure.kind);
+    assert.deepEqual(calls, failure.stage === "plan" ? ["prestage", "plan"] : ["prestage", "plan", "plan_details"]);
+    assert.equal(result.prepared.recognition.status, "ok");
+    assert.equal(result.selected, undefined);
+  }
+});
+
+test("a plan with no branch details needs only its route request", async () => {
   const calls: string[] = [];
   const runtime = createTrialTurns(trial, {
     jev: async (request, stage) => {
       calls.push(stage);
-      return stage === "prestage" ? choices(request) : {};
+      return choices(request);
     },
-    generate: async () => { calls.push("generation"); return "既定の応答です。"; },
+    generate: async () => { calls.push("generation"); return "見比べましょう。"; },
   });
-  const result = await runtime.runTurn(input, "bypass-enabled");
-  assert.equal(result.status, "failed");
-  assert.equal(result.stage, "plan");
-  assert.equal(result.kind, "invalid_response");
-  assert.deepEqual(calls, ["prestage", "plan"]);
-  assert.equal(result.prepared.recognition.status, "ok");
-  assert.equal(result.selected, undefined);
+  const result = await runtime.runTurn({ ...input, prior: createTrialMemory() }, "bypass-enabled");
+  assert.equal(result.status, "published");
+  assert.deepEqual(calls, ["prestage", "plan", "generation"]);
+  assert.deepEqual(result.selected.plan.root, { kind: "stay" });
+  assert.deepEqual(result.selected.plan.issues, []);
 });
