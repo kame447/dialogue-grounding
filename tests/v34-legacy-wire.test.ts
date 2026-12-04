@@ -102,13 +102,11 @@ test("the #328 five-figure reception, selection and grounding evidence keep thei
   assert.equal(sha256(JSON.stringify({ protocol, seeded, grounding })), "cf9d7ab9aed93a1fbe216be6649ce9ee8debcf84a81e7089985a1755b7384eda");
 });
 
-test("the S4 prompt manifest and version table keep their bytes on 33935443", async () => {
+test("the S4 prompt manifest and historical version registry keep their bytes on 33935443", async () => {
   assert.equal(sha256(JSON.stringify(await promptSourceManifest())), "e975d1b799b9b0a1e47ce61ce4b7dabbdad50acb6266f98fc5c19ecb8e0d4d29");
+  // Some registry entries reference source hashes defined outside PROMPT_VERSIONS.
   const verifier = await readFile(new URL("../dialogue-model/runtime/diagnostics/parity-verify/intervention-records.ts", import.meta.url), "utf8");
-  const start = verifier.indexOf("const PROMPT_VERSIONS:");
-  const end = verifier.indexOf("\n];", start);
-  assert.ok(start >= 0 && end > start, "expected the frozen PROMPT_VERSIONS declaration");
-  assert.equal(sha256(verifier.slice(start, end + "\n];".length)), "7280bd85bd4d84c7a22a4cbfc33b847a97efa99b61b189d281237171e6fb1e87");
+  assert.equal(sha256(verifier), "a9c23649767250ec9f3e587952f192f34e22d59760549e70bf471b710ad4cc1e");
 });
 
 test("the frozen failure fixtures, including the #328 capture, keep their bytes on 33935443", async () => {
