@@ -1,8 +1,8 @@
 import type { ChoiceQuestion } from '../local-grounding/jev-local-test.ts';
 import type { FigureId } from '../v26/contract.ts';
 
-/** Public utterance referent candidates, which can be ambiguous even during single-figure work. */
-export type Referents = readonly FigureId[];
+/** Candidate figures keyed by the reference ID of each public mention. */
+export type Referents = Readonly<Partial<Record<string, readonly FigureId[]>>>;
 
 /** An actual selected work destination. The attention scope never determines this choice. */
 export type WorkTarget =
