@@ -121,6 +121,10 @@ function locate(turns: ReadonlyMap<number, PublicTurn>, source: QuoteLocator): r
   return spans;
 }
 
+export function resolvePublicQuote(turns: ReadonlyMap<number, PublicTurn>, id: QuoteId): QuoteRef | undefined {
+  return locate(turns, id)[0];
+}
+
 function disjointSpans(first: QuoteRef, second: QuoteRef): boolean {
   return first.turn !== second.turn || first.end <= second.start || second.end <= first.start;
 }

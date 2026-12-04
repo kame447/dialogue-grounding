@@ -281,7 +281,7 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
     });
 
     const front = prepareJevRecognition({
-      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode,
+      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],
     });

@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { FigureId, OwnConstrual } from '../v26/contract.ts';
+import type { FigureId, OwnConstrual, PublicTurn } from '../v26/contract.ts';
 import type { Referents } from './attention.ts';
+import { resolvePublicQuote } from './evidence.ts';
 import type { EvidenceTable, IssueRef, MentionId, QuoteId, UnlocatedQuote, VerifiedQa } from './evidence.ts';
 import { issueTrialFacts } from './memory.ts';
-import type { IssueTrialFacts, TrialMemory } from './memory.ts';
+import type { IssueTrialFacts, TrialAttempt, TrialMemory } from './memory.ts';
 import { currentNamingAgreement, recordNamingGrounds } from './naming.ts';
 import type { NamingAgreement, NamingProposal, NamingWithdrawal } from './naming.ts';
 
@@ -155,10 +156,67 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
   };
 }
 
-/** Reuse fields already in the same request. The full facts remain available to research records. */
-export function projectProgressFacts(progress: ProgressFacts, evidence: EvidenceTable, planReferents?: ReferentSnapshot) {
-  const { latestAi: _latestAi, ...facts } = progress;
+function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) => boolean) {
+  const attempts = trial.attempts.map(row => row.attempt);
+  const recentAttemptIds = attempts.filter(row => row.kind !== 'observation').slice(-3).map(row => row.id);
+  const byKind: Partial<Record<TrialAttempt['kind'], number>> = {};
+  const lastByKind: Partial<Record<TrialAttempt['kind'], string>> = {};
+  let lastDepartureId: string | null = null;
+  let lastRepairOrConsultId: string | null = null;
+  for (const { kind, id } of attempts) {
+    byKind[kind] = (byKind[kind] ?? 0) + 1;
+    lastByKind[kind] = id;
+    if (kind === 'hold' || kind === 'carry') lastDepartureId = id;
+    if (kind === 'repair_now' || kind === 'consult') lastRepairOrConsultId = id;
+  }
+  const milestones = {
+    lastDepartureId,
+    ...(lastByKind.carry && lastByKind.carry !== lastDepartureId && { lastCarryId: lastByKind.carry }),
+    ...(lastByKind.hold && lastByKind.hold !== lastDepartureId && { lastHoldId: lastByKind.hold }),
+    lastRepairOrConsultId,
+    lastRevisitId: lastByKind.revisit ?? null,
+  };
+  const retainedIds = new Set([...recentAttemptIds, ...Object.values(milestones)]);
+
   return {
+    issueId: trial.issueId,
+    attempts: trial.attempts.filter(({ attempt }) => retainedIds.has(attempt.id)).map(({ attempt, questions }) => ({
+      attempt: {
+        ...attempt,
+        evidence: attempt.evidence.filter(includeQuote),
+        ...('origin' in attempt && attempt.origin.kind === 'human' && {
+          origin: { ...attempt.origin, evidence: attempt.origin.evidence.filter(includeQuote) },
+        }),
+      },
+      questions,
+    })),
+    recentAttemptIds,
+    ...milestones,
+    otherWorkSinceLast: {
+      count: trial.otherWorkSinceLast.length,
+      issueIds: [...new Set(trial.otherWorkSinceLast.map(row => row.issueId))],
+      latestTurn: trial.otherWorkSinceLast.reduce<number | null>((latest, { turn }) => Math.max(latest ?? turn, turn), null),
+    },
+    attemptCounts: { total: attempts.length, firstTurn: attempts[0]?.turn ?? null, byKind },
+    parentCoverage: trial.parentCoverage,
+  };
+}
+
+/** Project established facts for Jev. Archived citations are available only in the public prefix. */
+export function projectProgressInput(progress: ProgressFacts, evidence: EvidenceTable, publicTurns: readonly PublicTurn[],
+  planReferents?: ReferentSnapshot) {
+  const turns = new Map(publicTurns.filter(turn => turn.turn <= evidence.throughTurn).map(turn => [turn.turn, turn]));
+  const quotes = { ...evidence.quotes };
+  function includeQuote(id: QuoteId): boolean {
+    if (Object.hasOwn(quotes, id)) return true;
+    const quote = resolvePublicQuote(turns, id);
+    if (!quote) return false;
+    quotes[id] = quote;
+    return true;
+  }
+
+  const { latestAi: _latestAi, ...facts } = progress;
+  const projected = {
     ...facts,
     naming: facts.naming.map(row => {
       const projectAgreement = (agreement: NamingAgreement) => {
@@ -177,10 +235,9 @@ export function projectProgressFacts(progress: ProgressFacts, evidence: Evidence
       const quote = evidence.quotes[fact.quoteId];
       return [planReferents && quote && isDeepStrictEqual(after, readMention(planReferents, fact.id, quote.turn)) ? fact : { ...fact, after }];
     }),
-    issueFacts: facts.issueFacts.filter(({ issue }) => issue.kind === 'existing').map(row => {
-      if (!row.trial) return { ...row, trial: null };
-      const { lastWork, ...trial } = row.trial;
-      return { ...row, trial: { ...trial, lastWorkId: lastWork?.id ?? null } };
-    }),
+    issueFacts: facts.issueFacts.filter(({ issue }) => issue.kind === 'existing').map(row => ({
+      ...row, trial: row.trial && projectTrialFacts(row.trial, includeQuote),
+    })),
   };
+  return { progress: projected, quotes };
 }

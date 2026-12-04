@@ -1,6 +1,6 @@
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
 import type { ChoiceQuestion, JevChoiceInput } from "../local-grounding/jev-local-test.ts";
-import type { FigureId } from "../v26/contract.ts";
+import type { FigureId, PublicTurn } from "../v26/contract.ts";
 import { decodeAttention, enumerateAttentionChoices } from "./attention.ts";
 import type { Attention } from "./attention.ts";
 import type { ComparisonRecognition } from "./comparison.ts";
@@ -13,7 +13,7 @@ import {
   buildIssueRelationQuestions, choiceSet, newIssueKindChoices, readIssueRelations, readNewIssues,
 } from "./options.ts";
 import type { IssueRelationAssessment, RecognizedNewIssue } from "./options.ts";
-import { projectProgressFacts } from "./progress.ts";
+import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
 
 export type RecognitionInput = Readonly<{
@@ -24,6 +24,7 @@ export type RecognitionInput = Readonly<{
   previousAttention: Attention | null;
   progressMode: TrialProgressMode;
   progress: ProgressFacts;
+  publicTurns?: readonly PublicTurn[];
   reobserveFigures?: readonly FigureId[];
 }>;
 
@@ -175,9 +176,10 @@ export function prepareJevRecognition(input: RecognitionInput) {
     ...progress.questions,
     ...((input.reobserveFigures?.length ?? 0) > 0 && { reobserve: reobservation.question }),
   };
+  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? []);
   const request: JevChoiceInput = { state: JSON.stringify({
     task: input.task,
-    quotes: evidence.quotes,
+    evidence: { quotes: projected.quotes },
     currentHuman: evidence.currentHuman,
     latestAi: evidence.latestAi,
     mentions: evidence.mentions,
@@ -187,7 +189,7 @@ export function prepareJevRecognition(input: RecognitionInput) {
     figures,
     comparison: input.comparison,
     previousAttention: input.previousAttention,
-    progress: projectProgressFacts(input.progress, evidence),
+    progress: projected.progress,
   }), questions };
   const allowed = Object.fromEntries(Object.entries(questions).map(([key, value]) => [key, Object.keys(value.criteria)]));
 

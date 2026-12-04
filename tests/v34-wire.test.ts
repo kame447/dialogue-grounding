@@ -104,7 +104,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(repair.status, "published");
   assert.deepEqual(wire.slice(0, 3), wire.slice(3, 6));
   assert.equal(wire.length, 6);
-  assert.equal(sha256(wire[0]), "b33f5fabd679e99188f064cd3a521922b3cad9641e1b74d3d2f05f6f44971b33");
+  assert.equal(sha256(wire[0]), "5fc86a1f320156d50020f33aa0c05ae3c072d6e6cf31193e789fe6e530d3a780");
   const route = JSON.parse(wire[1]) as JevChoiceInput;
   const detail = JSON.parse(wire[2]) as JevChoiceInput;
   assert.equal(route.state, bypass.prepared.planRequest.state);
@@ -122,8 +122,8 @@ test("the same Jev payloads enter both conditions and the planned destination su
     question.instructions = "";
     question.criteria = Object.fromEntries(Object.keys(question.criteria).map(label => [label, ""]));
   }
-  // Compare the deduplicated recognition body with the C2 fixture.
-  assert.equal(sha256(JSON.stringify(front)), "69c0e6756aaa6f4dbc239adf8fefef394ee71eab0d88aa6cac0c80297781e2ea");
+  // Compare the projected recognition body with the C3 fixture.
+  assert.equal(sha256(JSON.stringify(front)), "39a684192f3828809a2fb266bfa29aca26074d614fd19b76219a31e85134eb8b");
   assert.equal(bypass.prepared.progress.qa[0].change, "updated");
   assert.equal(bypass.prepared.progress.qa[0].answer?.polarity, "yes");
   assert.match(wire[1], /後ろに長い台/);
@@ -331,10 +331,11 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
       if (stage === "plan_details") return choices(request, { row_stay_0: "in_progress" });
       if (state.evidence.throughTurn === 6) {
         assert.deepEqual(attempts.attempts.map(({ attempt }: { attempt: { kind: string } }) => attempt.kind), ["repair_now", "hold", "carry"]);
-        assert.equal(attempts.lastWorkId, "moved");
+        assert.equal(attempts.lastDepartureId, "moved");
         assert.deepEqual(attempts.attempts.find(({ attempt }: { attempt: { id: string } }) =>
-          attempt.id === attempts.lastWorkId).attempt.destination, { kind: "issue", issueId: "j" });
-        assert.deepEqual(attempts.otherWorkSinceLast, [{ issueId: "j", attemptId: "worked_elsewhere", turn: 5 }]);
+          attempt.id === attempts.lastDepartureId).attempt.destination, { kind: "issue", issueId: "j" });
+        assert.deepEqual(attempts.otherWorkSinceLast, { count: 1, issueIds: ["j"], latestTurn: 5 });
+        assert.equal(state.evidence.quotes[holdQuote].text, publicTurns[1].text);
         const destination = Object.entries(request.questions.revisit_destination.criteria).find(([, text]) =>
           text.includes("論点 i "))?.[0];
         assert.ok(destination);
@@ -342,8 +343,8 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
         return choices(request, { turn_plan: "revisit", revisit_destination: destination });
       }
       assert.equal(attempts.attempts.find(({ attempt }: { attempt: { id: string } }) =>
-        attempt.id === attempts.lastWorkId).attempt.kind, "revisit");
-      assert.deepEqual(attempts.otherWorkSinceLast, []);
+        attempt.id === attempts.lastRevisitId).attempt.kind, "revisit");
+      assert.deepEqual(attempts.otherWorkSinceLast, { count: 0, issueIds: [], latestTurn: null });
       assert.equal(state.revisitContext.turns.at(-1).text, "丸みは上の方ですか？");
       return choices(request, { turn_plan: "stay", row_stay_0: "in_progress" });
     },
@@ -369,7 +370,7 @@ test("post-publication extraction adds a new question and preserves a confirmed 
   const runtime = createTrialTurns(trial, {
     jev: async (request, stage) => {
       const state = JSON.parse(request.state);
-      if (stage !== "prestage" || !state.currentHuman.some((id: string) => state.quotes[id].turn === 2)) return choices(request);
+      if (stage !== "prestage" || !state.currentHuman.some((id: string) => state.evidence.quotes[id].turn === 2)) return choices(request);
       const yes = Object.keys(request.questions.qa_0.criteria).find(label => label.startsWith("yes_"))!;
       return choices(request, { qa_0: yes });
     },

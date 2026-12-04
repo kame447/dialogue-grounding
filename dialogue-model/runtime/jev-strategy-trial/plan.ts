@@ -13,7 +13,7 @@ import type { NamingChoice } from "./naming.ts";
 import { canLeaveBackgroundIssue, choiceSet, resolutionBases } from "./options.ts";
 import { replyQuestions } from "./prestage.ts";
 import type { PrestageResult, ReplyDuty } from "./prestage.ts";
-import { projectProgressFacts } from "./progress.ts";
+import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
 
 export type PlanInput = Readonly<{
@@ -466,10 +466,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   }
 
   const referents = normal?.referents ?? { status: "unavailable" } as const;
+  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? [], referents);
   const state = {
     task: input.task,
     figures,
-    evidence,
+    evidence: { ...evidence, quotes: projected.quotes },
     subjects,
     destinations,
     rootDestinations: Object.fromEntries([...byScope.values()].map(({ rootField, destinationCriteria }) => [rootField, destinationCriteria])),
@@ -483,7 +484,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     referents,
     replies: normal?.replies ?? null,
     comparison: input.comparison,
-    progress: projectProgressFacts(input.progress, evidence, referents),
+    progress: projected.progress,
     progressJudgments: normal?.judgments ?? [],
     resolutionBases: bases,
   };
