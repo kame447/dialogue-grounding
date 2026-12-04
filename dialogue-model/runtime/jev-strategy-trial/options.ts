@@ -1,4 +1,5 @@
 import type { ChoiceQuestion } from "../local-grounding/jev-local-test.ts";
+import type { FigureId } from "../v26/contract.ts";
 import type { EvidenceTable, IssueEvidenceLink, IssueRef, IssueRelation, LocalIssueId, QuoteId } from "./evidence.ts";
 
 export type ChoiceSet<T> = Readonly<{
@@ -86,16 +87,18 @@ export type RecognizedNewIssue = Readonly<{
   id: LocalIssueId;
   kind: NewIssueKind;
   quoteId: QuoteId;
+  figures: readonly FigureId[] | null;
 }>;
 
 export function readNewIssues(
   evidence: EvidenceTable, kindLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
+  ownTargets: Readonly<Partial<Record<LocalIssueId, readonly FigureId[] | null>>>,
 ): readonly RecognizedNewIssue[] {
   return evidence.localIssues.flatMap(({ id, quoteId }) => {
     const label = kindLabels[id];
     if (!label || !Object.hasOwn(newIssueKindChoices.byLabel, label)) throw new TypeError("invalid_v34_issue_kind_choice");
     const kind = newIssueKindChoices.byLabel[label];
-    return kind ? [{ id, kind, quoteId }] : [];
+    return kind ? [{ id, kind, quoteId, figures: ownTargets[id] ?? null }] : [];
   });
 }
 

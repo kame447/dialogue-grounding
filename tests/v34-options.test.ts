@@ -167,3 +167,53 @@ test("前段の形式失敗では既存の保留依頼と直接応答を同じ�
   assert.deepEqual(decoded.plan.replies, [{ quoteId: now, kind: "answer" }]);
   assert.throws(() => decodePlan(prepared, {}), /invalid_v34_plan_response/);
 });
+
+test("比較の言及は、論点の作業対象に混ざらない", () => {
+  const text = "一枚目の先端は二枚目より細く見えます。";
+  const start = text.indexOf("二枚目");
+  const table = buildEvidenceTable({
+    publicTurns: [{ turn: 2, speaker: "human", text }],
+    existingIssues: [{ id: "i", point: "先端の位置", figures: ["s1"], evidence: [] }],
+    mentions: [{ turn: 2, speaker: "human", start, end: start + 3 }],
+  });
+  const local = table.localIssues[0];
+  const recognized = recognize({
+    [`new_kind_${local.id}`]: "shape",
+    [`new_target_${local.id}`]: "figures_1",
+    [`referent_m_${local.quoteId.slice(2)}`]: "figures_1",
+    [`referent_m_2_${start}_${start + 3}`]: "figures_2",
+  }, table);
+  const prepared = plan(recognized);
+  const state = JSON.parse(prepared.request.state);
+  assert.deepEqual(state.subjects[1].figures, ["s1"]);
+  assert.deepEqual(recognized.referents.values[`m_2_${start}_${start + 3}`], ["s2"]);
+  assert.equal(prepared.request.questions.turn_plan.criteria.advance_0, undefined);
+  assert.match(prepared.request.questions.turn_plan.criteria.advance_1, /図形 s2/);
+  assert.ok(prepared.request.questions.source_advance_1.criteria.s1_carry_else_consult);
+  assert.ok(prepared.request.questions.turn_plan.criteria.advance_4, "同じ図形でも別論点への移行は残る");
+});
+
+test("人が指定した公開の主題は新規論点を起票せずに着地できる", () => {
+  const text = "次は胴の部分を見ましょう。";
+  const table = buildEvidenceTable({
+    publicTurns: [{ turn: 2, speaker: "human", text }],
+    existingIssues: [{ id: "i", point: "先端の位置", figures: ["s1"], evidence: [] }],
+  });
+  const local = table.localIssues[0];
+  const directions = recognitionRequest(table, false).request.questions.request_direction.criteria;
+  const direction = Object.entries(directions).find(([, choice]) => choice.includes(`公開の主題 ${local.quoteId}`))![0];
+  const prepared = plan(recognize({ request_direction: direction, [`new_kind_${local.id}`]: "none" }, table));
+  const decoded = decodePlan(prepared, answers(prepared.request));
+  const state = JSON.parse(prepared.request.state) as {
+    evidence: EvidenceTable; subjects: readonly { id: string }[]; destinations: readonly unknown[];
+  };
+  assert.equal(decoded.plan.root.kind, "human");
+  assert.equal(decoded.plan.root.destination?.kind, "public_topic");
+  assert.deepEqual(decoded.plan.root.destination, { kind: "public_topic", topicId: "issue_2_local_1", quoteId: local.quoteId });
+  assert.deepEqual(state.destinations, [decoded.plan.root.destination]);
+  assert.equal(state.evidence.quotes[decoded.plan.root.destination.quoteId]?.text, text);
+  assert.deepEqual(state.subjects.map(subject => subject.id), ["i"]);
+  const raised = plan(recognize({ request_direction: direction, [`new_kind_${local.id}`]: "shape" }, table));
+  assert.deepEqual(decodePlan(raised, answers(raised.request)).plan.root, decoded.plan.root);
+  assert.ok(JSON.parse(raised.request.state).subjects.some(({ id }: { id: string }) => id === "issue_2_local_1"));
+});

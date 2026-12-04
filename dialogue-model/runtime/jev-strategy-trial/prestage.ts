@@ -113,16 +113,16 @@ function answerDescription(answer: QaAnswer | null): string {
   return `${answer.quoteId} は ${answerTypes[answer.polarity]}。`;
 }
 
-function mentionChoices(name: MentionId, figures: readonly FigureId[]) {
+function figureChoices(instructions: string, figures: readonly FigureId[], none: string) {
   const options: [string, string, readonly FigureId[] | null][] = [
-    ["none", "いずれの図形も指していない。", []],
+    ["none", none, []],
     ["unknown", "範囲を判断できない。", null],
   ];
   for (let mask = 1; mask < 2 ** figures.length; mask++) {
     const candidates = figures.filter((_, index) => mask & (1 << index));
-    options.push([`figures_${mask}`, `${candidates.join("・")} が指示対象の候補。`, candidates]);
+    options.push([`figures_${mask}`, candidates.join("・"), candidates]);
   }
-  return choiceSet(`公開の言及 ${name} が指す自側の図形候補を選んでください。その言及の図形と実際に取り組む図形は区別します。`, options);
+  return choiceSet(instructions, options);
 }
 
 export function prepareJevRecognition(input: RecognitionInput) {
@@ -139,8 +139,17 @@ export function prepareJevRecognition(input: RecognitionInput) {
   const qa = buildQaMenu(evidence);
   const mentions = Object.entries(evidence.mentions).map(([name]) => {
     const id = name as MentionId;
-    return { id, name: `referent_${id}`, menu: mentionChoices(id, figures) };
+    return { id, name: `referent_${id}`, menu: figureChoices(
+      `公開の言及 ${id} が指す自側の図形候補を選んでください。その言及の図形と実際に取り組む図形は区別します。`,
+      figures, "いずれの図形も指していない。",
+    ) };
   });
+  const newTargets = evidence.localIssues.map(({ id, quoteId }) => ({
+    id, name: `new_target_${id}`, menu: figureChoices(
+      `候補 ${id}（${quoteId}）に独立の新しい論点がある場合、その論点自体の対象を選んでください。比較の物差しに言及しただけの図形は含めません。`,
+      figures, "特定の図形を対象としない論点。",
+    ),
+  }));
   const qaQuestions = qa.map(({ question, byLabel }, index) => ({
     id: question.id,
     name: `qa_${index}`,
@@ -158,6 +167,7 @@ export function prepareJevRecognition(input: RecognitionInput) {
       ...newIssueKindChoices.question,
       instructions: `候補 ${id}（${quoteId}）。 ${newIssueKindChoices.question.instructions}`,
     }])),
+    ...Object.fromEntries(newTargets.map(({ name, menu }) => [name, menu.question])),
     ...Object.fromEntries(qaQuestions.map(({ name, question }) => [name, question])),
     ...requests.questions,
     ...replies.questions,
@@ -203,13 +213,14 @@ export function prepareJevRecognition(input: RecognitionInput) {
     }
     const updated = withQaAnswers(withIssueEvidenceLinks(evidence, selectedRelations.quoteLinks), answers);
     const kinds = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_kind_${id}`]]));
+    const targets = Object.fromEntries(newTargets.map(({ id, name, menu }) => [id, menu.byLabel[choices[name]]]));
     return {
       status: "ok",
       evidence: updated,
       relations: selectedRelations,
       attention: selectedAttention,
       referents: { status: "recorded", throughTurn: updated.throughTurn, values, unknown },
-      newIssues: readNewIssues(updated, kinds as Partial<Record<LocalIssueId, string>>),
+      newIssues: readNewIssues(updated, kinds as Partial<Record<LocalIssueId, string>>, targets),
       requests: requests.decode(choices),
       replies: replies.decode(choices),
       judgments: progress.decode(choices),

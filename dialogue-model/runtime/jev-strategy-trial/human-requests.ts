@@ -5,8 +5,11 @@ import type { EvidenceTable, IssueRef, QuoteId } from "./evidence.ts";
 import { choiceSet } from "./options.ts";
 
 export type RequestedWork =
-  | Readonly<{ kind: "specified"; destination: WorkTarget }>
+  | Readonly<{ kind: "specified"; destination: TrialWorkTarget }>
   | Readonly<{ kind: "delegate_to_ai" | "human_selects_next" | "unspecified" }>;
+
+export type TrialWorkTarget = WorkTarget |
+  Readonly<{ kind: "public_topic"; topicId: string; quoteId: QuoteId }>;
 
 export type DirectionChoice =
   | Readonly<{ kind: "none" }>
@@ -30,9 +33,10 @@ export function sameIssue(first: IssueRef, second: IssueRef): boolean {
   return first.kind === second.kind && first.id === second.id;
 }
 
-export function targetLabel(target: WorkTarget): string {
+export function targetLabel(target: TrialWorkTarget): string {
   if (target.kind === "figure") return `図形 ${target.figureId}`;
   if (target.kind === "issue") return `論点 ${target.issueId}`;
+  if (target.kind === "public_topic") return `公開の主題 ${target.quoteId}`;
   return "次の作業を相手自身が選ぶ";
 }
 
@@ -41,9 +45,12 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     ...evidence.existingIssues.map(({ id }) => ({ kind: "existing", id } as const)),
     ...evidence.localIssues.map(({ id }) => ({ kind: "local", id } as const)),
   ];
-  const destinations: WorkTarget[] = [
+  const destinations: TrialWorkTarget[] = [
     ...figures.map(figureId => ({ kind: "figure", figureId } as const)),
-    ...subjects.map(issue => ({ kind: "issue", issueId: issuePlanId(issue, evidence.throughTurn) } as const)),
+    ...evidence.existingIssues.map(({ id }) => ({ kind: "issue", issueId: id } as const)),
+    ...evidence.localIssues.map(({ id, quoteId }) => ({
+      kind: "public_topic", topicId: issuePlanId({ kind: "local", id }, evidence.throughTurn), quoteId,
+    } as const)),
   ];
   const workChoices: readonly Readonly<{ work: RequestedWork; description: string }>[] = [
     ...destinations.map(destination => ({
@@ -102,8 +109,11 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       }),
       affectedScope: direction.kind === "advance" ? holds.flatMap(({ issue, scopeField }) => {
         const work = direction.requestedWork;
-        const namesThisIssue = work.kind === "specified" && work.destination.kind === "issue" &&
-          work.destination.issueId === issuePlanId(issue, evidence.throughTurn);
+        const id = issuePlanId(issue, evidence.throughTurn);
+        const namesThisIssue = work.kind === "specified" && (
+          work.destination.kind === "issue" && work.destination.issueId === id ||
+          work.destination.kind === "public_topic" && work.destination.topicId === id
+        );
         return !namesThisIssue && answers[scopeField] === "included" ? [issue] : [];
       }) : [],
     };

@@ -5,7 +5,7 @@ import type { WorkTarget } from "./attention.ts";
 import type { ComparisonProjection } from "./comparison.ts";
 import type { EvidenceIssue, IssueRef, QuoteId } from "./evidence.ts";
 import { buildUnavailableRequestChoices, issuePlanId, sameIssue, targetLabel } from "./human-requests.ts";
-import type { RecognizedRequests } from "./human-requests.ts";
+import type { RecognizedRequests, TrialWorkTarget } from "./human-requests.ts";
 import { buildParentCoverageBasis } from "./memory.ts";
 import type { ParentCoverage, TrialMemory, TrialOrigin } from "./memory.ts";
 import { buildNamingMenu, currentNamingAgreement } from "./naming.ts";
@@ -22,9 +22,10 @@ export type PlanInput = Readonly<{
   memory: TrialMemory;
   comparison: ComparisonProjection;
   progress: ProgressFacts;
+  priorPublicTopics?: readonly Extract<TrialWorkTarget, { kind: "public_topic" }>[];
 }>;
 
-export type PlanSubject = EvidenceIssue & Readonly<{ ref: IssueRef; localKind?: string }>;
+export type PlanSubject = EvidenceIssue & Readonly<{ ref: IssueRef; localKind?: string; targetUncertain?: true }>;
 export type Alternative = "repair_now" | "consult";
 type AiOrigin = Extract<TrialOrigin, { kind: "ai" }>;
 type HumanOrigin = Extract<TrialOrigin, { kind: "human" }>;
@@ -45,7 +46,7 @@ type IssueSelection = Readonly<{ subject: PlanSubject; action: IssueAction }>;
 export type PlanRoot =
   | Readonly<{ kind: "stay" }>
   | Readonly<{ kind: "advance" | "revisit"; destination: WorkTarget }>
-  | Readonly<{ kind: "human"; destination: WorkTarget | null; origin: HumanOrigin }>;
+  | Readonly<{ kind: "human"; destination: TrialWorkTarget | null; origin: HumanOrigin }>;
 export type Arrival =
   | Readonly<{ kind: "work" }>
   | Readonly<{ kind: "hold"; dependency: "arrival" | "independent"; subject: PlanSubject; action: Hold }>;
@@ -101,9 +102,13 @@ function carryOrigins(
   }));
 }
 
-function isDestination(subject: PlanSubject, destination: WorkTarget): boolean {
-  return destination.kind === "issue" ? subject.id === destination.issueId
-    : destination.kind === "figure" && subject.figures.length === 1 && subject.figures[0] === destination.figureId;
+function isDestination(subject: PlanSubject, destination: TrialWorkTarget): boolean {
+  switch (destination.kind) {
+    case "issue": return subject.id === destination.issueId;
+    case "public_topic": return subject.id === destination.topicId;
+    case "figure": return subject.figures.includes(destination.figureId);
+    case "partner_choice": return false;
+  }
 }
 
 type ConfiguredAction = Readonly<{
@@ -127,16 +132,12 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     ...evidence.existingIssues.map(issue => ({ ...issue, ref: { kind: "existing", id: issue.id } as const })),
     ...(normal?.newIssues ?? []).map(local => {
       const ref = { kind: "local", id: local.id } as const;
-      const matchingMentions = Object.entries(evidence.mentions).filter(([, quoteId]) => {
-        const mention = quoteId && evidence.quotes[quoteId];
-        const source = evidence.quotes[local.quoteId];
-        return mention && source && mention.turn === source.turn && mention.start >= source.start && mention.end <= source.end;
-      });
       return {
         id: issuePlanId(ref, evidence.throughTurn),
         point: evidence.quotes[local.quoteId]!.text,
         evidence: [local.quoteId],
-        figures: [...new Set(matchingMentions.flatMap(([mention]) => normal?.referents.values[mention] ?? []))],
+        figures: local.figures ?? [],
+        ...(local.figures === null && { targetUncertain: true } as const),
         ref,
         localKind: local.kind,
       };
@@ -229,7 +230,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         questions[source] = menu.question;
       }
       const ordinaryRows = subjects.flatMap((subject, index) => {
-        if ((source && sources.length === 1 && sources[0] === subject) || (destination?.kind === "issue" && destination.issueId === subject.id)) return [];
+        const addressed = destination?.kind === "issue" || destination?.kind === "public_topic";
+        if ((source && sources.length === 1 && sources[0] === subject) || (addressed && isDestination(subject, destination))) return [];
         const protectedRow = !!holdOrigin(requests, subject);
         const field = `row_${key}_${index}${fallback && protectedRow ? "_protected" : ""}`;
         const when = fallback
@@ -242,7 +244,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       });
       let arrival: Branch["arrival"];
       if (destination && destination.kind !== "partner_choice") {
-        const subject = destination.kind === "issue" ? subjects.find(candidate => candidate.id === destination.issueId) : undefined;
+        const subject = destination.kind === "issue" || destination.kind === "public_topic"
+          ? subjects.find(candidate => isDestination(candidate, destination)) : undefined;
         const field = `at_${key}`;
         const at: [string, string, Arrival | null][] = [
           ["no_extra_adjustment", "直接の回答や決めた作業以外に、着地の調整は追加しない。", null],
@@ -325,6 +328,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     }
     frames.set(frame, table);
   }
+  const destinations = [...new Map([...byScope.values()].flatMap(({ branches }) => [...branches.values()].flatMap(({ root }) =>
+    root.kind !== "stay" && root.destination ? [[JSON.stringify(root.destination), root.destination] as const] : [],
+  ))).values()];
 
   for (const [index, subject] of subjects.entries()) {
     const options = [...rows.values()].flatMap(menu => Object.values(menu.byLabel)).filter(entry => entry.subject === subject);
@@ -378,6 +384,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     figures,
     evidence,
     subjects,
+    destinations,
+    ...(input.priorPublicTopics?.length && {
+      priorPublicTopics: input.priorPublicTopics.filter(topic => evidence.quotes[topic.quoteId]),
+    }),
     relationAssessment: normal ? { status: "ok", assessed: normal.relations.assessed } : { status: "unavailable" },
     requestRecognition: normal ? { status: "ok", ...normal.requests } : { status: "unavailable" },
     attention: normal?.attention ?? null,
