@@ -13,6 +13,7 @@ import {
   buildIssueRelationQuestions, choiceSet, newIssueKindChoices, readIssueRelations, readNewIssues,
 } from "./options.ts";
 import type { IssueRelationAssessment, RecognizedNewIssue } from "./options.ts";
+import { projectProgressFacts } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
 
 export type RecognitionInput = Readonly<{
@@ -186,7 +187,7 @@ export function prepareJevRecognition(input: RecognitionInput) {
     figures,
     comparison: input.comparison,
     previousAttention: input.previousAttention,
-    progress: input.progress,
+    progress: projectProgressFacts(input.progress, evidence),
   }), questions };
   const allowed = Object.fromEntries(Object.entries(questions).map(([key, value]) => [key, Object.keys(value.criteria)]));
 

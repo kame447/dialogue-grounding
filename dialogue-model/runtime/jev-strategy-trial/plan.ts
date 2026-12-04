@@ -13,6 +13,7 @@ import type { NamingChoice } from "./naming.ts";
 import { canLeaveBackgroundIssue, choiceSet, resolutionBases } from "./options.ts";
 import { replyQuestions } from "./prestage.ts";
 import type { PrestageResult, ReplyDuty } from "./prestage.ts";
+import { projectProgressFacts } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
 
 export type PlanInput = Readonly<{
@@ -464,6 +465,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     };
   }
 
+  const referents = normal?.referents ?? { status: "unavailable" } as const;
   const state = {
     task: input.task,
     figures,
@@ -478,10 +480,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     relationAssessment: normal ? { status: "ok", assessed: normal.relations.assessed } : { status: "unavailable" },
     requestRecognition: normal ? { status: "ok", ...normal.requests } : { status: "unavailable" },
     attention: normal?.attention ?? null,
-    referents: normal?.referents ?? { status: "unavailable" },
+    referents,
     replies: normal?.replies ?? null,
     comparison: input.comparison,
-    progress: input.progress,
+    progress: projectProgressFacts(input.progress, evidence, referents),
     progressJudgments: normal?.judgments ?? [],
     resolutionBases: bases,
   };

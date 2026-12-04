@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { FigureId, OwnConstrual } from '../v26/contract.ts';
 import type { Referents } from './attention.ts';
 import type { EvidenceTable, IssueRef, MentionId, QuoteId, UnlocatedQuote, VerifiedQa } from './evidence.ts';
@@ -151,5 +152,35 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
       ...evidence.existingIssues.map(issue => issueFacts({ kind: 'existing', id: issue.id }, issue.evidence, issue.figures, issue.unlocatedEvidence)),
       ...evidence.localIssues.map(issue => issueFacts({ kind: 'local', id: issue.id }, [issue.quoteId], [])),
     ],
+  };
+}
+
+/** Reuse fields already in the same request. The full facts remain available to research records. */
+export function projectProgressFacts(progress: ProgressFacts, evidence: EvidenceTable, planReferents?: ReferentSnapshot) {
+  const { latestAi: _latestAi, ...facts } = progress;
+  return {
+    ...facts,
+    naming: facts.naming.map(row => {
+      const projectAgreement = (agreement: NamingAgreement) => {
+        const { proposal, ...rest } = agreement;
+        const proposalIndex = row.proposals.findIndex(candidate => isDeepStrictEqual(proposal, candidate));
+        return proposalIndex === -1 ? agreement : { ...rest, proposalIndex };
+      };
+      return {
+        ...row,
+        agreement: row.agreement && projectAgreement(row.agreement),
+        lastWithdrawal: row.lastWithdrawal && { ...row.lastWithdrawal, agreement: projectAgreement(row.lastWithdrawal.agreement) },
+      };
+    }),
+    referents: facts.referents.flatMap(({ after, ...fact }): (Omit<ReferentFact, 'after'> & { after?: MentionReading })[] => {
+      if (fact.before.status === 'unavailable' && after.status === 'unavailable') return [];
+      const quote = evidence.quotes[fact.quoteId];
+      return [planReferents && quote && isDeepStrictEqual(after, readMention(planReferents, fact.id, quote.turn)) ? fact : { ...fact, after }];
+    }),
+    issueFacts: facts.issueFacts.filter(({ issue }) => issue.kind === 'existing').map(row => {
+      if (!row.trial) return { ...row, trial: null };
+      const { lastWork, ...trial } = row.trial;
+      return { ...row, trial: { ...trial, lastWorkId: lastWork?.id ?? null } };
+    }),
   };
 }

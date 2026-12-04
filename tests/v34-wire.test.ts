@@ -104,7 +104,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(repair.status, "published");
   assert.deepEqual(wire.slice(0, 3), wire.slice(3, 6));
   assert.equal(wire.length, 6);
-  assert.equal(sha256(wire[0]), "8e6adc916cfc314f9154ffa02223236237e1ae48cbbf2657ff1d0dcd9a65e859");
+  assert.equal(sha256(wire[0]), "b33f5fabd679e99188f064cd3a521922b3cad9641e1b74d3d2f05f6f44971b33");
   const route = JSON.parse(wire[1]) as JevChoiceInput;
   const detail = JSON.parse(wire[2]) as JevChoiceInput;
   assert.equal(route.state, bypass.prepared.planRequest.state);
@@ -122,8 +122,8 @@ test("the same Jev payloads enter both conditions and the planned destination su
     question.instructions = "";
     question.criteria = Object.fromEntries(Object.keys(question.criteria).map(label => [label, ""]));
   }
-  // The same projection of the frozen 79ff1537 request keeps the question IDs and labels.
-  assert.equal(sha256(JSON.stringify(front)), "4ea272b7e257e139eae3e5ceae5b920cb7f92bb67593613652c1213a751906da");
+  // Compare the deduplicated recognition body with the C2 fixture.
+  assert.equal(sha256(JSON.stringify(front)), "69c0e6756aaa6f4dbc239adf8fefef394ee71eab0d88aa6cac0c80297781e2ea");
   assert.equal(bypass.prepared.progress.qa[0].change, "updated");
   assert.equal(bypass.prepared.progress.qa[0].answer?.polarity, "yes");
   assert.match(wire[1], /後ろに長い台/);
@@ -331,7 +331,9 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
       if (stage === "plan_details") return choices(request, { row_stay_0: "in_progress" });
       if (state.evidence.throughTurn === 6) {
         assert.deepEqual(attempts.attempts.map(({ attempt }: { attempt: { kind: string } }) => attempt.kind), ["repair_now", "hold", "carry"]);
-        assert.deepEqual(attempts.lastWork.destination, { kind: "issue", issueId: "j" });
+        assert.equal(attempts.lastWorkId, "moved");
+        assert.deepEqual(attempts.attempts.find(({ attempt }: { attempt: { id: string } }) =>
+          attempt.id === attempts.lastWorkId).attempt.destination, { kind: "issue", issueId: "j" });
         assert.deepEqual(attempts.otherWorkSinceLast, [{ issueId: "j", attemptId: "worked_elsewhere", turn: 5 }]);
         const destination = Object.entries(request.questions.revisit_destination.criteria).find(([, text]) =>
           text.includes("論点 i "))?.[0];
@@ -339,7 +341,8 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
         assert.match(request.questions.revisit_destination.instructions, /revisitContext\.guide/);
         return choices(request, { turn_plan: "revisit", revisit_destination: destination });
       }
-      assert.equal(attempts.lastWork.kind, "revisit");
+      assert.equal(attempts.attempts.find(({ attempt }: { attempt: { id: string } }) =>
+        attempt.id === attempts.lastWorkId).attempt.kind, "revisit");
       assert.deepEqual(attempts.otherWorkSinceLast, []);
       assert.equal(state.revisitContext.turns.at(-1).text, "丸みは上の方ですか？");
       return choices(request, { turn_plan: "stay", row_stay_0: "in_progress" });
