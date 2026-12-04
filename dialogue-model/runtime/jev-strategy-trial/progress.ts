@@ -3,7 +3,7 @@ import type { Referents } from './attention.ts';
 import type { EvidenceTable, IssueRef, MentionId, QuoteId, UnlocatedQuote, VerifiedQa } from './evidence.ts';
 import { issueTrialFacts } from './memory.ts';
 import type { IssueTrialFacts, TrialMemory } from './memory.ts';
-import { currentNamingAgreement } from './naming.ts';
+import { currentNamingAgreement, recordNamingGrounds } from './naming.ts';
 import type { NamingAgreement, NamingProposal, NamingWithdrawal } from './naming.ts';
 
 export type ReferentSnapshot =
@@ -69,13 +69,17 @@ function readMention(snapshot: ReferentSnapshot, id: MentionId, quoteTurn: numbe
   return figures ? { status: 'recorded', throughTurn: snapshot.throughTurn, figures: [...figures] } : { status: 'unavailable' };
 }
 
+function sameFigureSet(first: readonly FigureId[], second: readonly FigureId[]): boolean {
+  const previous = new Set(first);
+  const current = new Set(second);
+  return previous.size === current.size && [...previous].every(figure => current.has(figure));
+}
+
 function mentionChange(before: MentionReading, after: MentionReading): ReferentFact['change'] {
   if (before.status === 'not_applicable' || after.status === 'not_applicable') return 'not_applicable';
   if (before.status === 'unavailable' || after.status === 'unavailable') return 'unavailable';
   if (before.status !== 'recorded' || after.status !== 'recorded') return 'unknown';
-  const previous = new Set(before.figures);
-  const current = new Set(after.figures);
-  return previous.size === current.size && [...previous].every(figure => current.has(figure)) ? 'unchanged' : 'changed';
+  return sameFigureSet(before.figures, after.figures) ? 'unchanged' : 'changed';
 }
 
 function answerSignature(answer: VerifiedQa['answer']): readonly string[] {
@@ -95,6 +99,7 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
     if (previousQa === null) return { ...row, change: 'unavailable' };
     if (!before) return { ...row, change: 'new' };
     const same = before.status === row.status && before.questionQuoteId === row.questionQuoteId &&
+      before.issueId === row.issueId && before.attemptId === row.attemptId && sameFigureSet(before.figures, row.figures) &&
       JSON.stringify([answerSignature(before.answer), ...(before.previousAnswers ?? []).map(answerSignature)]) ===
       JSON.stringify([answerSignature(row.answer), ...(row.previousAnswers ?? []).map(answerSignature)]);
     return { ...row, change: same ? 'unchanged' : 'updated' };
@@ -105,9 +110,11 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
     ...evidence.namingGrounds.map(ground => ground.figureId),
     ...memory.naming.proposals.map(proposal => proposal.figureId),
   ]);
+  // Current public grounds are part of this hand's facts. The stored ledger still determines agreement and withdrawal.
+  const { proposals } = recordNamingGrounds(memory.naming, evidence, evidence.namingGrounds);
   const naming = [...figureIds].map((figureId): ProgressNamingFact => ({
     figureId,
-    proposals: memory.naming.proposals.filter(proposal => proposal.figureId === figureId),
+    proposals: proposals.filter(proposal => proposal.figureId === figureId),
     agreement: currentNamingAgreement(memory.naming, figureId) ?? null,
     lastWithdrawal: memory.naming.withdrawals.filter(row => row.agreement.proposal.figureId === figureId).at(-1) ?? null,
   }));

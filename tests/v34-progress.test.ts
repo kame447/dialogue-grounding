@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildEvidenceTable, buildQaMenu, decodeQaAnswer, withQaAnswers } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
 import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
+import { buildNamingMenu, recordNamingGrounds } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
 import { buildProgressFacts } from '../dialogue-model/runtime/jev-strategy-trial/progress.ts';
 import type { QuoteId, VerifiedQa } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
 import type { PublicTurn } from '../dialogue-model/runtime/v26/contract.ts';
@@ -78,4 +79,43 @@ test('repeated questions and changing candidate counts remain descriptive facts'
   assert.deepEqual(facts.issueFacts[0].questionIds, ['width', 'width-again']);
   assert.ok(!Object.hasOwn(facts.issueFacts[0], 'jointProgress'));
   assert.equal(memory.issues[0].resolution, null);
+});
+
+test('each new QA association is visible as a fact update on the same open question', () => {
+  const unlinked: VerifiedQa = { ...question, figures: [], issueId: null, attemptId: undefined };
+  const previous = createTrialMemory({ newIssues: memory.issues, qa: [unlinked] });
+  for (const updated of [
+    { ...unlinked, figures: ['s1', 's2'] },
+    { ...unlinked, issueId: 'i1' },
+    { ...unlinked, issueId: 'i1', attemptId: 'a1' },
+  ]) {
+    const evidence = buildEvidenceTable({ publicTurns: events.slice(0, 2), qa: [updated] });
+    const facts = buildProgressFacts({ evidence, memory: previous });
+    assert.equal(facts.qa[0].change, 'updated');
+    assert.equal(facts.qa[0].status, 'open');
+    assert.equal(facts.qa[0].answer, null);
+    assert.equal(buildProgressFacts({
+      evidence, memory: previous, previousQa: [{ ...updated, figures: [...updated.figures].reverse() }],
+    }).qa[0].change, 'unchanged');
+  }
+  const issueLinked = { ...unlinked, issueId: 'i1' };
+  const withAttempt = buildEvidenceTable({ publicTurns: events.slice(0, 2), qa: [{ ...issueLinked, attemptId: 'a1' }] });
+  assert.equal(buildProgressFacts({ evidence: withAttempt, memory: previous, previousQa: [issueLinked] }).qa[0].change, 'updated');
+});
+
+test('a proposal from current public evidence appears in facts before agreement or recording', () => {
+  const turn = { turn: 1, speaker: 'human', text: '帆と呼ぶのはどうでしょう。' } as const;
+  const quoteId: QuoteId = `q_${turn.turn}_0_${turn.text.length}`;
+  const evidence = buildEvidenceTable({
+    publicTurns: [turn], namingGrounds: [{ figureId: 's1', name: '帆', source: quoteId }],
+  });
+  const previous = createTrialMemory();
+  const menu = buildNamingMenu({ evidence, ledger: previous.naming, figures: ['s1'] });
+  assert.ok(Object.values(menu[0].byLabel).some(choice => choice.kind === 'agree' && choice.evidenceQuoteId === quoteId));
+  const facts = buildProgressFacts({ evidence, memory: previous });
+  assert.deepEqual(facts.naming[0].proposals, [{ figureId: 's1', name: '帆', quoteId, proposedBy: 'human', turn: 1 }]);
+  assert.equal(facts.naming[0].agreement, null);
+  assert.deepEqual(previous.naming.proposals, []);
+  const recorded = { ...previous, naming: recordNamingGrounds(previous.naming, evidence, evidence.namingGrounds) };
+  assert.deepEqual(buildProgressFacts({ evidence, memory: recorded }).naming, facts.naming);
 });
