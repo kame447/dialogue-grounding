@@ -22,12 +22,11 @@ const settings: LocalJevStrategyTrialSettings = {
   timeouts: { localMs: 1_000, observationMs: 2_000, decisionMs: 3_000, generationMs: 4_000 },
 };
 
-function assets() {
-  const bankKeys = ["F1", "F2", "F3"];
-  const rotations = new Map(anchors.map(({ id }, index) => {
+function assets(firstBankKey = "F1") {
+  const bankKeys = [firstBankKey, "F2", "F3"];
+  const rotations = new Map(anchors.flatMap(({ id }, index) => {
     const rotation = projectOwnRotationMemory({ figureKey: bankKeys[index], rotation: 0 });
-    assert.ok(rotation);
-    return [id, rotation];
+    return rotation ? [[id, rotation] as const] : [];
   }));
   const bundle: ComparisonBundleContent = {
     version: COMPARISON_MEMORY_VERSION,
@@ -41,8 +40,8 @@ function assets() {
     figures: anchors.map(({ id }, index) => ({
       view: { bankKey: bankKeys[index], absoluteRotation: 0, renderRevision: "synthetic-render" },
       slot: id, imageSha256: sha256(id), regionsSha256: digest,
-      rotationObservationSha256: sha256(JSON.stringify(rotations.get(id))),
-      regionIds: rotations.get(id)!.regions.map(region => region.id),
+      rotationObservationSha256: rotations.has(id) ? sha256(JSON.stringify(rotations.get(id))) : digest,
+      regionIds: rotations.get(id)?.regions.map(region => region.id) ?? [],
     })),
     pairs: [],
     sets: [],
@@ -104,4 +103,43 @@ test("approval rejects a bundle bound to the wrong own slots or to different rot
   input.observationMemo.figures.find(figure => figure.id === first)!.rotation =
     input.observationMemo.figures.find(figure => figure.id === second)!.rotation;
   assert.throws(() => approveLocalJevStrategyTrial(input, settings, approvedAt), /invalid_local_jev_strategy_rotation_observation/u);
+});
+
+test("a rotated own view requires its current rotation memo at approval and loading", () => {
+  const input = assets();
+  const [first] = anchors;
+  const { bankKey } = input.ownViews[first.id];
+  input.ownViews[first.id] = { ...input.ownViews[first.id], absoluteRotation: 90, imageSha256: sha256("rotated own view") };
+  const figure = input.observationMemo.figures[0];
+  const stale = figure.rotation;
+  const current = projectOwnRotationMemory({ figureKey: bankKey, rotation: 90 });
+  assert.ok(current);
+  figure.rotation = current;
+
+  const approval = approveLocalJevStrategyTrial(input, settings, approvedAt);
+  assert.deepEqual(loadLocalJevStrategyTrial(approval, input).observationMemo.figures[0].rotation, current);
+  figure.rotation = stale;
+  assert.throws(() => approveLocalJevStrategyTrial(input, settings, approvedAt), /invalid_local_jev_strategy_rotation_observation/u);
+  assert.throws(() => loadLocalJevStrategyTrial(approval, input), /invalid_local_jev_strategy_rotation_observation/u);
+});
+
+test("only figures absent from the pinned source can omit their rotation memo", () => {
+  const withMissingMemo = assets();
+  delete withMissingMemo.observationMemo.figures[0].rotation;
+  assert.throws(() => approveLocalJevStrategyTrial(withMissingMemo, settings, approvedAt),
+    /invalid_local_jev_strategy_rotation_observation/u);
+  const withoutSourceEntry = assets("synthetic-bank-figure-without-rotation-memo");
+  const approval = approveLocalJevStrategyTrial(withoutSourceEntry, settings, approvedAt);
+  assert.equal(loadLocalJevStrategyTrial(approval, withoutSourceEntry).observationMemo.figures[0].rotation, undefined);
+});
+
+test("the local approval requires the dated Jev response model ID", () => {
+  const input = assets();
+  const modelPin = { ...settings.modelPin, jevModelId: "typesafe/jev-1.14" };
+  assert.throws(() => approveLocalJevStrategyTrial(input, { ...settings, modelPin }, approvedAt),
+    /invalid_local_jev_strategy_model_pin/u);
+  const { sha256: _sha256, ...body } = approveLocalJevStrategyTrial(input, settings, approvedAt);
+  const aliasRecord = { ...body, modelPin };
+  assert.throws(() => loadLocalJevStrategyTrial({ ...aliasRecord, sha256: researchHash(aliasRecord) }, input),
+    /invalid_local_jev_strategy_model_pin/u);
 });

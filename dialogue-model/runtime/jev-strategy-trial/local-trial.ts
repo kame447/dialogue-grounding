@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { MODEL_CONTRACT_V2 } from "../model-identity-contract.ts";
 import type { ObservationInput, ObservationMemo } from "../observation/contract.ts";
 import { snapshotObservationInput, validateObservationMemo } from "../observation/observe.ts";
-import { rotationMemoryPin } from "../stimuli/rotation-memory.ts";
+import { projectOwnRotationMemory, rotationMemoryPin } from "../stimuli/rotation-memory.ts";
 import type { RotationMemoryPin } from "../stimuli/rotation-memory-shape.ts";
 import { validateParticipantModelPin } from "../v2/participant-model-pin.ts";
 import type { AllTerraParticipantModelPin } from "../v2/participant-model-pin.ts";
@@ -79,7 +78,7 @@ function validateSettings(input: LocalJevStrategyTrialSettings): LocalJevStrateg
     throw new TypeError("invalid_local_jev_strategy_settings");
   }
   const modelPin = validateParticipantModelPin(input.modelPin);
-  if (modelPin.schemaVersion !== "participant_model_pin_v3" || !MODEL_CONTRACT_V2.acceptedReturned.includes(modelPin.jevModelId)) {
+  if (modelPin.schemaVersion !== "participant_model_pin_v3" || modelPin.jevModelId !== "typesafe/jev-1.14-20261014") {
     throw new TypeError("invalid_local_jev_strategy_model_pin");
   }
   return { modelPin, terraServiceTierPolicy, progressMode, timeouts };
@@ -99,11 +98,18 @@ function prepare(assets: LocalJevStrategyTrialAssets, pin: ComparisonPin) {
   const bundle = readPinnedComparison(assets.comparisonBytes, pin);
   const comparisonIndex = buildComparisonIndex(bundle, ownViews);
   const storedByBank = new Map(bundle.figures.map(figure => [figure.view.bankKey, figure]));
+  const hasPinnedRotationSource = sameRotationMemoryPin(bundle.provenance.rotationMemoryPin, rotationMemoryPin());
   for (const { id, rotation } of observationMemo.figures) {
     const view = ownViews[id];
     const stored = storedByBank.get(view.bankKey)!;
+    const expected = hasPinnedRotationSource
+      ? projectOwnRotationMemory({ figureKey: view.bankKey, rotation: view.absoluteRotation })
+      : undefined;
+    if (expected && !isDeepStrictEqual(rotation, expected)) {
+      throw new TypeError("invalid_local_jev_strategy_rotation_observation");
+    }
     if (rotation && view.absoluteRotation === stored.view.absoluteRotation &&
-        sha256(JSON.stringify(rotation)) !== stored.rotationObservationSha256) {
+        sha256(JSON.stringify(expected ?? rotation)) !== stored.rotationObservationSha256) {
       throw new TypeError("invalid_local_jev_strategy_rotation_observation");
     }
   }
