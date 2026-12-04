@@ -330,7 +330,7 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
       referents: afterReferents.status === "recorded" ? Object.values(afterReferents.values).flatMap(values => values ?? []) : [],
       destinationFigures: figures,
     });
-    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics });
+    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns });
     return {
       prestageRequest: front.request, prestageAnswers, recognition, planRequest: plan.request, plan, prior, observation, progress,
       progressSha256: researchHash(progress),

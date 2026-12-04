@@ -1,6 +1,6 @@
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
 import type { JevChoiceInput } from "../local-grounding/jev-local-test.ts";
-import type { FigureId } from "../v26/contract.ts";
+import type { FigureId, PublicTurn } from "../v26/contract.ts";
 import type { WorkTarget } from "./attention.ts";
 import type { ComparisonProjection } from "./comparison.ts";
 import type { EvidenceIssue, IssueRef, QuoteId } from "./evidence.ts";
@@ -22,6 +22,7 @@ export type PlanInput = Readonly<{
   memory: TrialMemory;
   comparison: ComparisonProjection;
   progress: ProgressFacts;
+  publicTurns?: readonly PublicTurn[];
   priorPublicTopics?: readonly Extract<TrialWorkTarget, { kind: "public_topic" }>[];
 }>;
 
@@ -72,10 +73,22 @@ const STAY = { kind: "stay" } as const;
 const ROOT_CRITERIA: Readonly<Record<PlanRoot["kind"], string>> = {
   stay: "今扱っている論点を続け、質問への回答や説明、その場で必要な調整を行う。別の図形を比較の物差しに使う場合もここに含む。",
   advance: "一つ以上の未決を持ち越して、別の作業へ実際に進む。",
-  revisit: "以前の論点に戻り、その解消を優先する。",
+  revisit: "以前に扱い、いったん離れた論点に戻って作業する。",
   human: "相手の現在の進行の求めに応じる。",
 };
 const ALTERNATIVES: readonly [Alternative, string][] = [["repair_now", "修復する"], ["consult", "進め方を相談する"]];
+const REVISIT_GUIDE = "再訪は、以前に扱った同じ論点からいったん離れ、今その論点に戻って作業すること。" +
+  "今の論点の作業をそのまま続けるなら stay。別の図形を比較の物差しに使うだけでは作業先は変わらない。同じ図形でも別の論点に取り組むなら別の作業として判断する。相手への直接の返答は、どの進め方でも別に維持する。" +
+  "直近の公開発話、evidence.quotes の引用、evidence.links と referents の前段判断、progress.issueFacts の trial にある保留・持ち越し・再訪や他の論点での作業を時系列で照らし合わせる。" +
+  "保留だけでは離れたかどうかは決まらない。continues は引用と論点の関係で、人が離れていた論点を今取り上げ直した場合にも成立し得る。";
+
+function revisitContext(publicTurns: readonly PublicTurn[], throughTurn: number) {
+  const prefix = publicTurns.filter(({ turn }) => turn <= throughTurn);
+  const turns = prefix.slice(-8).map(({ turn, speaker, text }) => ({
+    turn, speaker, text: text.slice(0, 320), ...(text.length > 320 && { clipped: true }),
+  }));
+  return { guide: REVISIT_GUIDE, earlierTurnsOmitted: prefix.length - turns.length, turns };
+}
 
 function humanOrigin(quoteId: QuoteId, suffix: string): HumanOrigin {
   return { kind: "human", requestId: `${quoteId}:${suffix}`, evidence: [quoteId] };
@@ -321,18 +334,22 @@ export function preparePlan(input: PlanInput): PreparedPlan {
           branch(`advance_${index}`, `一つ以上の未決を残し ${targetLabel(destination)} へ実際に進む。進行優先。`, { kind: "advance", destination }, sources);
         }
         if (destination.kind === "issue" && subjects.some(subject => subject.id === destination.issueId && subject.ref.kind === "existing")) {
-          branch(`revisit_${index}`, `優先して ${targetLabel(destination)} に戻って解消に取り組む。話が続いているだけの場合は再訪としない。`, { kind: "revisit", destination });
+          branch(`revisit_${index}`, `以前に扱ってからいったん離れた ${targetLabel(destination)} に戻り、解消に取り組む。`, { kind: "revisit", destination });
         }
       });
     }
+    const revisitInstruction = " 継続と再訪は state の revisitContext.guide と公開発話を参照して判断する。";
     questions[rootField] = choiceSet(
-      `${premise} この手番の進め方を一つ選ぶ。方略ごとの行き先は state の rootDestinations.${rootField} を参照する。判断保留は未決の具体の点に応じつつ判断を置く場合。相手への直接の返答は別に維持する。行き先とその先の条件付き欄は、それぞれその仮定に沿って答える。`,
+      `${premise} この手番の進め方を一つ選ぶ。方略ごとの行き先は state の rootDestinations.${rootField} を参照する。判断保留は未決の具体の点に応じつつ判断を置く場合。相手への直接の返答は別に維持する。行き先とその先の条件付き欄は、それぞれその仮定に沿って答える。${byStrategy.has("revisit") ? revisitInstruction : ""}`,
       [...byStrategy.keys()].map(kind => [kind, ROOT_CRITERIA[kind], kind]),
     ).question;
     for (const [kind, options] of byStrategy) {
       if (kind === "stay") continue;
       const field = destinationField(kind);
-      questions[field] = choiceSet(`${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。`, options).question;
+      questions[field] = choiceSet(
+        `${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。${kind === "revisit" ? revisitInstruction : ""}`,
+        options,
+      ).question;
       destinationFields.set(kind, field);
       destinationCriteria[kind] = questions[field].criteria;
     }
@@ -413,6 +430,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     subjects,
     destinations,
     rootDestinations: Object.fromEntries([...byScope.values()].map(({ rootField, destinationCriteria }) => [rootField, destinationCriteria])),
+    revisitContext: revisitContext(input.publicTurns ?? [], evidence.throughTurn),
     ...(input.priorPublicTopics?.length && {
       priorPublicTopics: input.priorPublicTopics.filter(topic => evidence.quotes[topic.quoteId]),
     }),
