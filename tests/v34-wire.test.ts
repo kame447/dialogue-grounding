@@ -230,6 +230,69 @@ test("Terra receives the new destination issue's figure selected by Jev", async 
   assert.equal(declined.projection.execution.arrival, null);
 });
 
+test("the continuation keeps the published hold, attention and references when the original seed is present", async () => {
+  const runtime = createTrialTurns(trial, {
+    jev: async (request, stage) => choices(request, stage === "prestage" ? { attention: "single_2" } : { row_stay_0: "hold_else_consult" }),
+    generate: async () => "その点の判断は少し置きましょう。",
+  });
+  const seeded: TrialTurnInput = {
+    ...input,
+    previousAttention: { mode: "global", figures, center: null },
+    previousReferents: { status: "recorded", throughTurn: 1, values: {}, unknown: [] },
+  };
+  const first = await runtime.runTurn(seeded, "bypass-enabled");
+  assert.equal(first.status, "published");
+  const held = first.state.memory.issues[0].attempts.at(-1);
+  assert.equal(held?.kind, "hold");
+  const second = await runtime.runTurn({
+    ...seeded, priorState: first.state,
+    publicTurns: [...dialogue, first.published, { turn: 4, speaker: "human", text: "分かりました。幅はどうですか？" }],
+  }, "bypass-enabled");
+  assert.equal(second.status, "published");
+  assert.deepEqual(second.prepared.previousAttention, first.state.attention);
+  assert.deepEqual(second.prepared.previousReferents, first.state.referents);
+  const prompt = JSON.parse(second.prepared.planRequest.state);
+  assert.deepEqual(prompt.progress.issueFacts[0].trial.attempts.at(-1).attempt, held);
+  assert.deepEqual(second.state.memory.issues[0].attempts.slice(0, -1), first.state.memory.issues[0].attempts);
+});
+
+test("post-publication extraction adds a new question and preserves a confirmed answer across turns", async () => {
+  const originalQuestion = prior.qa[0];
+  const publishedText = "台の高さはどうですか？";
+  const runtime = createTrialTurns(trial, {
+    jev: async (request, stage) => {
+      const state = JSON.parse(request.state);
+      if (stage !== "prestage" || !state.currentHuman.some((id: string) => state.quotes[id].turn === 2)) return choices(request);
+      const yes = Object.keys(request.questions.qa_0.criteria).find(label => label.startsWith("yes_"))!;
+      return choices(request, { qa_0: yes });
+    },
+    generate: async () => publishedText,
+    extractPublished: async (_material, published) => ({
+      qa: [originalQuestion, {
+        id: "new-question", questionQuoteId: `q_${published.turn}_0_${published.text.length}`,
+        issueId: "j", figures: [figures[1]], status: "open", answer: null,
+      }],
+    }),
+  });
+  const first = await runtime.runTurn(input, "bypass-enabled");
+  assert.equal(first.status, "published");
+  const confirmed = first.state.memory.qa[0];
+  assert.equal(confirmed.status, "answered");
+  assert.equal(confirmed.answer?.polarity, "yes");
+  const extracted = await runtime.completeDeferredExtraction(first);
+  assert.equal(extracted.status, "ok");
+  assert.equal(extracted.evidence.qa?.[0].status, "open");
+  const second = await runtime.runTurn({
+    task: input.task, priorState: first.state, publicEvidence: extracted.evidence,
+    publicTurns: [...dialogue, first.published, { turn: 4, speaker: "human", text: "なるほど。" }],
+  }, "bypass-enabled");
+  assert.equal(second.status, "published");
+  assert.deepEqual(second.prepared.progress.qa[0], { ...confirmed, change: "unchanged" });
+  assert.deepEqual(second.state.memory.qa[0], confirmed);
+  assert.equal(second.state.memory.qa.find(row => row.id === "new-question")?.status, "open");
+  assert.equal(Object.keys(second.prepared.prestageRequest.questions).filter(name => name.startsWith("qa_")).length, 1);
+});
+
 test("an invalid plan ends that request with no substitute decision and no Terra call", async () => {
   const calls: string[] = [];
   const runtime = createTrialTurns(trial, {

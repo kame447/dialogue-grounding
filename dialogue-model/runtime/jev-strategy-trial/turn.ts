@@ -235,15 +235,15 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
   async function prepareTurn(input: TrialTurnInput): Promise<PreparedTurn> {
     const publicTurns = verifiedInput(input.publicTurns);
     const { task, signal } = input;
-    const prior = input.prior ?? input.priorState?.memory ?? createTrialMemory();
+    const prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
       issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn) ||
       [...prior.naming.proposals, ...prior.naming.agreements, ...prior.naming.withdrawals].some(entry => entry.turn > throughTurn)) {
       throw new TypeError("invalid_v34_trial_prior");
     }
-    const previousAttention = input.previousAttention === undefined ? input.priorState?.attention ?? null : input.previousAttention;
-    const previousReferents = input.previousReferents ?? input.priorState?.referents ?? noReferents;
+    const previousAttention = input.priorState ? input.priorState.attention : input.previousAttention ?? null;
+    const previousReferents = input.priorState?.referents ?? input.previousReferents ?? noReferents;
     const priorPublicTopics = input.priorState?.publicTopics ?? [];
     let observationMemo = trial.observationMemo;
     if (input.priorState) {
@@ -262,8 +262,12 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
     const additional = [input.publicEvidence, extracted.status === "fulfilled" ? extracted.value : undefined,
       uptake.status === "fulfilled" ? uptake.value : undefined];
     const qa = new Map<string, VerifiedQa>(prior.qa.map(row => [row.id, row]));
+    const recordedAnswers = new Set(prior.qa.filter(row => row.answer !== null || row.previousAnswers?.length).map(row => row.id));
     for (const result of additional) {
-      for (const row of result?.qa ?? []) qa.set(row.id, row);
+      for (const row of result?.qa ?? []) {
+        // A question rediscovered by extraction can add evidence. Its stored answer stays authoritative.
+        if (!recordedAnswers.has(row.id)) qa.set(row.id, row);
+      }
     }
     const evidence = buildEvidenceTable({
       publicTurns,
