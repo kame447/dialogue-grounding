@@ -128,6 +128,46 @@ test('recognition keeps all figures, referenceable differences and distinct evid
   assert.doesNotMatch(JSON.stringify(full), /内部|分割線|private-|非送信|sourcePath|Sha256/u);
 });
 
+test('all stages resolve measured facts once from both outline features and comparison relations', () => {
+  function indexFor(ratio: string) {
+    const data = content();
+    const [pair, ...pairs] = data.pairs;
+    const [set, ...sets] = data.sets;
+    const pairWithBasis = { ...pair, features: pair.features.map((row, i) => i === 0
+      ? { ...row, basis: `幅は高さの${ratio}倍。点検した。` }
+      : row.layer === 'partition' ? { ...row, basis: '内部の長さは30px。' } : row) };
+    const setWithBasis = { ...set, relations: set.relations.map((row, i) => i === 0
+      ? { ...row, basis: `幅が高さの${ratio}倍で、ほかは縦長。` } : row) };
+    const { bytes, pin } = serialize({ ...data, pairs: [pairWithBasis, ...pairs], sets: [setWithBasis, ...sets] });
+    return buildComparisonIndex(readPinnedComparison(bytes, pin), ownViews);
+  }
+  const index = indexFor('約1.6');
+  const changed = indexFor('約1.9');
+  const project = (current: typeof index) => [
+    projectComparisonForRecognition(current),
+    projectComparisonForPlan(current, { referents: ['a'], destinationFigures: [] }),
+    projectComparisonForGeneration(current, { comparisonFigures: ['a', 'b', 'c'] }),
+  ];
+  assert.notEqual(comparisonProjectionDigest(index), comparisonProjectionDigest(changed));
+  const changedStages = project(changed);
+  project(index).forEach((stage, i) => {
+    const measurement = stage.measurements;
+    assert.ok(measurement);
+    assert.deepEqual(measurement.values, ['約1.6倍']);
+    const feature = stage.figures.a['輪郭'][0][0];
+    assert.deepEqual(measurement.features[feature].map(basis => measurement.bases[basis]), ['幅は高さの〈0〉']);
+    assert.equal(measurement.relations.length, 1);
+    const [relation, basis, slots] = measurement.relations[0];
+    assert.deepEqual(slots, ['a', 'b', 'c']);
+    assert.deepEqual(index.relations[relation].figures, slots);
+    assert.equal(measurement.bases[basis], '幅が高さの〈0〉で、ほかは縦長');
+    const wire = JSON.stringify(stage);
+    assert.equal(wire.match(/約1\.6倍/gu)?.length, 1);
+    assert.doesNotMatch(wire, /30px|点検した。/u);
+    assert.notEqual(wire, JSON.stringify(changedStages[i]));
+  });
+});
+
 test('planning includes destinations outside the current referents and generation includes the requested pairs and sets', () => {
   const index = buildComparisonIndex(prepared(), ownViews);
   const known = projectComparisonForRecognition(index);
@@ -145,10 +185,22 @@ test('planning includes destinations outside the current referents and generatio
   assert.deepEqual(ordinary.relations, []);
   const response = projectComparisonForGeneration(index, { questionFigures: ['a'], referents: ['c'], workFigures: ['d'] });
   assert.deepEqual(response.figures, known.figures);
-  assert.deepEqual(response.relations.map(group => group.figures.join('')), ['ac', 'ad', 'cd', 'acd']);
+  assert.deepEqual(response.relations.map(group => group.figures.join('')), ['ab', 'ac', 'ad', 'bc', 'bd', 'cd', 'acd']);
   const all = projectComparisonForGeneration(index, { comparisonFigures: ['d', 'c', 'b', 'a'] });
   assert.equal(all.relations.length, 11);
   assert.ok(all.relations.some(group => group.figures.join('') === 'abcd'));
+});
+
+test('adding a separate work figure preserves the original question comparisons and adds its own', () => {
+  const index = buildComparisonIndex(prepared(), ownViews);
+  const question = { questionFigures: ['a'] };
+  const solo = projectComparisonForGeneration(index, question);
+  const combined = projectComparisonForGeneration(index, { ...question, workFigures: ['b'] });
+  const fields = (groups: typeof solo.relations) => groups.map(group => group.figures.join(''));
+  assert.deepEqual(fields(solo.relations), ['ab', 'ac', 'ad']);
+  assert.deepEqual(fields(combined.relations), ['ab', 'ac', 'ad', 'bc', 'bd']);
+  assert.deepEqual(combined.relations.filter(group => group.figures.includes('a')), solo.relations);
+  assert.ok(Object.values(combined.relations[1].claims).some(claim => claim[1] === 'hypothesis'));
 });
 
 test('rebinds own slots and reuses only checked invariant observations at a different rotation', () => {
@@ -161,6 +213,12 @@ test('rebinds own slots and reuses only checked invariant observations at a diff
   assert.deepEqual(rotated.recognition.figures.d['輪郭'], exact.recognition.figures.d['輪郭']);
   assert.equal(rotated.recognition.figures.a['向き'][0][1], '右に尖る。');
   assert.ok(rotated.groups.every(group => !group.figures.includes('d')));
+  assert.equal(exact.recognition.rotationMismatch, undefined);
+  for (const projection of [rotated.recognition, projectComparisonForPlan(rotated, { referents: ['d'], destinationFigures: [] }),
+    projectComparisonForGeneration(rotated, { questionFigures: ['d'] })]) {
+    assert.deepEqual(projection.rotationMismatch, ['d']);
+    assert.match(projection.guide, /束と向きが異なる/u);
+  }
   assert.notEqual(comparisonProjectionDigest(rotated), comparisonProjectionDigest(exact));
   const rebound = buildComparisonIndex(bundle, { ...ownViews, a: ownViews.b, b: ownViews.a });
   assert.equal(rebound.recognition.figures.a['切れ込み'][0][2], 'absent');
@@ -213,5 +271,13 @@ test('projects the b0 and b1 r1 artifacts from the private run', { skip: fixture
     const evidenceIds = new Set(Object.values(first.figures).flatMap(aspects => Object.values(aspects).flatMap(notes => notes.map(note => note[0]))));
     assert.ok(Object.values(index.relations).every(({ claim }) => claim[3].every(id => evidenceIds.has(id))));
     assert.doesNotMatch(JSON.stringify(full), /bankKey|imageSha256|rotationMemoryPin|大きな三角領域/u);
+    if (board === 'b1') {
+      assert.deepEqual(first.measurements?.values, ['約2倍']);
+      const measuredWidth = first.figures[slots[1]]['縦横比'][0][0];
+      assert.equal(first.measurements?.features[measuredWidth].length, 1);
+      assert.equal(first.measurements?.relations.length, 4);
+      assert.deepEqual(plan.measurements, first.measurements);
+      assert.deepEqual(full.measurements, first.measurements);
+    }
   }
 });
