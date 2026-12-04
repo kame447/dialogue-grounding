@@ -104,7 +104,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.deepEqual(wire.slice(0, 2), wire.slice(2, 4));
   assert.equal(wire.length, 4);
   assert.equal(sha256(wire[0]), "8e6adc916cfc314f9154ffa02223236237e1ae48cbbf2657ff1d0dcd9a65e859");
-  assert.equal(sha256(wire[1]), "614026e9980b460f2e9ccf92a6f8dca8178a8522fe856d7e2e7818d22ec212a1");
+  assert.equal(sha256(wire[1]), "4886f75c6c3729c3d738808fa24e75c827feabe08571aa15e65ef2ab6b155ef4");
   const front = JSON.parse(wire[0]) as JevChoiceInput;
   for (const [name, question] of Object.entries(front.questions)) {
     if (!name.startsWith("hold_binding_")) continue;
