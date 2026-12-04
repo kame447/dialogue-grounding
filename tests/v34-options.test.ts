@@ -90,9 +90,16 @@ test("前段が選んだ過去と現在の引用を、関係ごとに計画へ�
 
 test("一つの行き先、二つの起点、訂正と持ち越し、非適用の条件欄", () => {
   const prepared = plan(recognize({ reply_0: "answer" }));
-  const labels = { turn_plan: "advance_6", source_advance_6: "s0_carry_else_repair_now",
+  const labels = { turn_plan: "advance", advance_destination: "advance_6", source_advance_6: "s0_carry_else_repair_now",
     row_advance_6_1: "carry_else_consult_correct", at_advance_6: "on_arrival_hold_else_consult", correction_basis_1: old };
-  const chosen = decodePlan(prepared, answers(prepared.request, labels));
+  const response = answers(prepared.request, labels);
+  response.turn_plan.probabilities = { stay: 0.8, advance: 0.12, revisit: 0.08 };
+  for (const label of Object.keys(response.advance_destination.probabilities)) {
+    response.advance_destination.probabilities[label] = label === "advance_1" ? 1 : 0;
+  }
+  const chosen = decodePlan(prepared, response);
+  assert.deepEqual(Object.keys(prepared.request.questions.turn_plan.criteria), ["stay", "advance", "revisit"]);
+  assert.equal(chosen.branch, "advance_6");
   assert.deepEqual(chosen.plan.root, { kind: "advance", destination: { kind: "issue", issueId: "k" } });
   assert.deepEqual(chosen.plan.issues.map(({ subject, action }) => [subject.id, action]), [
     ["i", { kind: "carry", origin: { kind: "ai" }, ifRefused: "repair_now" }],
@@ -101,19 +108,31 @@ test("一つの行き先、二つの起点、訂正と持ち越し、非適用�
   assert.equal(chosen.plan.arrival?.kind, "hold");
   assert.ok(chosen.inactive.includes("row_advance_6_0"));
   assert.ok(chosen.inactive.includes("row_revisit_6_0"));
+  assert.ok(chosen.inactive.includes("revisit_destination"));
+  assert.ok(!chosen.inactive.includes("advance_destination"));
+  const { rootDestinations } = JSON.parse(prepared.request.state);
+  assert.deepEqual(rootDestinations.turn_plan, {
+    advance: prepared.request.questions.advance_destination.criteria,
+    revisit: prepared.request.questions.revisit_destination.criteria,
+  });
+  assert.match(prepared.request.questions.turn_plan.instructions, /rootDestinations\.turn_plan/);
+  assert.match(prepared.request.questions.advance_destination.instructions, /turn_plan で advance/);
+  assert.match(prepared.request.questions.at_advance_6.instructions, /turn_plan で advance、対応する advance_destination で advance_6/);
   assert.equal(prepared.request.questions.row_advance_6_1.criteria.in_progress, undefined);
   assert.equal(prepared.request.questions.row_advance_6_1.criteria.repair_before_revisit, undefined);
   assert.ok(prepared.request.questions.row_revisit_6_1.criteria.repair_before_revisit);
   assert.deepEqual(decodePlan(prepared, answers(prepared.request, {
-    ...labels, row_advance_6_0: "practical", row_revisit_6_0: "repair_before_revisit", row_stay_0: "consult",
+    ...labels, revisit_destination: "revisit_6", row_advance_6_0: "practical", row_revisit_6_0: "repair_before_revisit", row_stay_0: "consult",
   })).plan, chosen.plan);
   const stay = decodePlan(prepared, answers(prepared.request, { row_stay_0: "hold_else_consult", row_stay_1: "consult", close: "consult" }));
   assert.equal(stay.plan.issues[0].action.kind, "hold");
   assert.equal(stay.plan.issues[1].action.kind, "consult");
   assert.equal(stay.plan.close, "consult");
   assert.deepEqual(stay.plan.replies, chosen.plan.replies);
-  assert.ok(prepared.request.questions.turn_plan.criteria.advance_1, "以前に試した未命名の s2");
-  assert.ok(prepared.request.questions.turn_plan.criteria.advance_5, "同じ図形の別論点 j");
+  assert.ok(stay.inactive.includes("advance_destination"));
+  assert.ok(stay.inactive.includes("revisit_destination"));
+  assert.ok(prepared.request.questions.advance_destination.criteria.advance_1, "以前に試した未命名の s2");
+  assert.ok(prepared.request.questions.advance_destination.criteria.advance_5, "同じ図形の別論点 j");
 });
 
 test("人の保留とAIの追加の持ち越し、AIへの委任と人の選択を区別する", () => {
@@ -124,9 +143,9 @@ test("人の保留とAIの追加の持ち越し、AIへの委任と人の選択�
   });
   assert.equal(stay.plan.issues[1].action.kind, "practical");
   assert.ok(protectedPlan.request.questions.row_stay_1.criteria.confirm_request);
-  assert.equal(protectedPlan.request.questions.turn_plan.criteria.revisit_4, undefined);
+  assert.equal(protectedPlan.request.questions.revisit_destination.criteria.revisit_4, undefined);
   const carry = decodePlan(protectedPlan, answers(protectedPlan.request, {
-    turn_plan: "advance_5", source_advance_5: "s0_carry_keep_requested_hold",
+    turn_plan: "advance", advance_destination: "advance_5", source_advance_5: "s0_carry_keep_requested_hold",
     at_advance_5: "independent_hold_else_consult",
   }));
   assert.deepEqual(carry.plan.issues[0].action, { kind: "carry", origin: { kind: "ai" },
@@ -137,13 +156,14 @@ test("人の保留とAIの追加の持ち越し、AIへの委任と人の選択�
   const choiceFor = (fragment: string) => Object.entries(directions).find(([, text]) => text.includes(fragment))![0];
   const delegated = plan(recognize({ request_direction: choiceFor("AIに明示的に委任"), affected_scope_0: "included" }));
   assert.equal(delegated.request.questions.turn_plan.criteria.stay, undefined);
-  assert.equal(Object.keys(delegated.request.questions.turn_plan.criteria).length, 6);
+  assert.deepEqual(Object.keys(delegated.request.questions.turn_plan.criteria), ["human"]);
+  assert.equal(Object.keys(delegated.request.questions.human_destination.criteria).length, 6);
   const delegatedPlan = decodePlan(delegated, answers(delegated.request, { row_human_0_0: "keep_requested_hold" }));
   assert.equal(delegatedPlan.plan.issues[0].action.kind, "hold");
   assert.equal(delegatedPlan.plan.issues[0].action.origin.kind, "human");
   const humanChooses = plan(recognize({ request_direction: choiceFor("相手が自分で選ぶ") }));
-  assert.deepEqual(Object.keys(humanChooses.request.questions.turn_plan.criteria), ["human_0"]);
-  assert.match(humanChooses.request.questions.turn_plan.criteria.human_0, /相手が自分で/);
+  assert.deepEqual(Object.keys(humanChooses.request.questions.turn_plan.criteria), ["human"]);
+  assert.match(humanChooses.request.questions.human_destination.criteria.human_0, /相手が自分で/);
   const assent = plan(recognize({ request_direction: "assent_0" }));
   assert.ok(assent.request.questions.turn_plan.criteria.stay);
   const close = plan(recognize({ request_direction: "close_0", reply_0: "answer" }));
@@ -162,6 +182,7 @@ test("前段の形式失敗では既存の保留依頼と直接応答を同じ�
   assert.equal(decoded.plan.issues[0].action.origin.kind, "human");
   assert.equal(decoded.plan.issues[1].action.kind, "consult");
   assert.ok(decoded.inactive.includes("frame_open_turn_plan"));
+  assert.ok(decoded.inactive.includes("frame_1_advance_destination"));
   assert.ok(decoded.inactive.includes("row_stay_0"));
   assert.ok(Object.keys(prepared.request.questions).length <= 128);
   assert.deepEqual(decoded.plan.replies, [{ quoteId: now, kind: "answer" }]);
@@ -187,10 +208,10 @@ test("比較の言及は、論点の作業対象に混ざらない", () => {
   const state = JSON.parse(prepared.request.state);
   assert.deepEqual(state.subjects[1].figures, ["s1"]);
   assert.deepEqual(recognized.referents.values[`m_2_${start}_${start + 3}`], ["s2"]);
-  assert.equal(prepared.request.questions.turn_plan.criteria.advance_0, undefined);
-  assert.match(prepared.request.questions.turn_plan.criteria.advance_1, /図形 s2/);
+  assert.equal(prepared.request.questions.advance_destination.criteria.advance_0, undefined);
+  assert.match(prepared.request.questions.advance_destination.criteria.advance_1, /図形 s2/);
   assert.ok(prepared.request.questions.source_advance_1.criteria.s1_carry_else_consult);
-  assert.ok(prepared.request.questions.turn_plan.criteria.advance_4, "同じ図形でも別論点への移行は残る");
+  assert.ok(prepared.request.questions.advance_destination.criteria.advance_4, "同じ図形でも別論点への移行は残る");
 });
 
 test("二枚を比較する論点を残し、片方だけの作業へ移れる", () => {
@@ -202,8 +223,10 @@ test("二枚を比較する論点を残し、片方だけの作業へ移れる",
   for (const index of [0, 1]) {
     const branch = `advance_${index}`;
     const figureId = figures[index];
-    assert.match(prepared.request.questions.turn_plan.criteria[branch], new RegExp(`図形 ${figureId}`));
-    const decoded = decodePlan(prepared, answers(prepared.request, { turn_plan: branch, [`source_${branch}`]: "s0_carry_else_consult" }));
+    assert.match(prepared.request.questions.advance_destination.criteria[branch], new RegExp(`図形 ${figureId}`));
+    const decoded = decodePlan(prepared, answers(prepared.request, {
+      turn_plan: "advance", advance_destination: branch, [`source_${branch}`]: "s0_carry_else_consult",
+    }));
     assert.deepEqual(decoded.plan.root, { kind: "advance", destination: { kind: "figure", figureId } });
     assert.equal(decoded.plan.issues[0].action.kind, "carry");
     assert.deepEqual(decoded.plan.issues[0].subject.figures, ["s1", "s2"]);

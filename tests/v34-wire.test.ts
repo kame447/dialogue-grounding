@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { createJevChoiceTransport } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import type { JevChoiceInput } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
+import { V34_RUNTIME_VERSION } from "../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import type { PreparedLocalJevStrategyTrial } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
 import { createTrialMemory } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
 import { createTrialTurns } from "../dialogue-model/runtime/jev-strategy-trial/turn.ts";
@@ -16,7 +17,7 @@ const figures = anchors.map(({ id }) => id);
 const trial: PreparedLocalJevStrategyTrial = {
   approval: {
     schemaVersion: "v34_local_trial_approval_v1", participantDialogueProfile: "participant_dialogue_v34_jev_strategy_trial",
-    runtimeVersion: "dialogue_v34_jev_strategy_v2", stateVersion: "dialogue_v34_state_v1", memoryVersion: "v34_memory_v1",
+    runtimeVersion: V34_RUNTIME_VERSION, stateVersion: "dialogue_v34_state_v1", memoryVersion: "v34_memory_v1",
     generationVersion: "terra_generation_v34_jev_strategy_v1", strategyPolicy: "v34_scoped_hold_carry_intervention_v1",
     comparisonProjectionVersion: "v34_comparison_projection_v1", approvedAt: observationMemo.observedAt,
     rotationMemory: rotationMemoryPin(),
@@ -69,7 +70,8 @@ test("the same Jev payloads enter both conditions and the planned destination su
       const payload = JSON.parse(serialized) as JevChoiceInput & { model: string };
       assert.equal(payload.model, "typesafe/jev-1.14");
       const program: Record<string, string> = payload.questions.turn_plan ? {
-        turn_plan: "advance_1", source_advance_1: "s0_carry_else_consult", row_advance_1_1: "hold_else_repair_now",
+        turn_plan: "advance", advance_destination: "advance_1",
+        source_advance_1: "s0_carry_else_consult", row_advance_1_1: "hold_else_repair_now",
       } : {
         qa_0: Object.keys(payload.questions.qa_0?.criteria ?? {}).find(label => label.startsWith("yes_")) ?? "none", reply_0: "answer",
       };
@@ -102,7 +104,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.deepEqual(wire.slice(0, 2), wire.slice(2, 4));
   assert.equal(wire.length, 4);
   assert.equal(sha256(wire[0]), "8e6adc916cfc314f9154ffa02223236237e1ae48cbbf2657ff1d0dcd9a65e859");
-  assert.equal(sha256(wire[1]), "949ec3f0266c17dadd5fb1e6567a413aebf14ecdb8eaa972d3fa926b6da99ca2");
+  assert.equal(sha256(wire[1]), "601cbd9c09e74a8a611e172e48050f85d19336cc27ba81af545ef07357e9a3dc");
   const front = JSON.parse(wire[0]) as JevChoiceInput;
   for (const [name, question] of Object.entries(front.questions)) {
     if (!name.startsWith("hold_binding_")) continue;
@@ -209,10 +211,10 @@ test("Terra receives the new destination issue's figure selected by Jev", async 
         if (stage === "prestage") {
           return choices(request, { new_kind_local_1: "shape", new_target_local_1: `figures_${2 ** index}` });
         }
-        const branch = Object.entries(request.questions.turn_plan.criteria)
+        const branch = Object.entries(request.questions.advance_destination.criteria)
           .find(([, criterion]) => criterion.includes("論点 issue_2_local_1"))![0];
         return choices(request, {
-          turn_plan: branch,
+          turn_plan: "advance", advance_destination: branch,
           [`source_${branch}`]: "s0_carry_else_consult",
           [`at_${branch}`]: "on_arrival_work",
         });

@@ -69,6 +69,12 @@ export type PreparedPlan = Readonly<{ request: JevChoiceInput; decode(raw: unkno
 
 const AI = { kind: "ai" } as const;
 const STAY = { kind: "stay" } as const;
+const ROOT_CRITERIA: Readonly<Record<PlanRoot["kind"], string>> = {
+  stay: "今扱っている論点を続け、質問への回答や説明、その場で必要な調整を行う。別の図形を比較の物差しに使う場合もここに含む。",
+  advance: "一つ以上の未決を持ち越して、別の作業へ実際に進む。",
+  revisit: "以前の論点に戻り、その解消を優先する。",
+  human: "相手の現在の進行の求めに応じる。",
+};
 const ALTERNATIVES: readonly [Alternative, string][] = [["repair_now", "修復する"], ["consult", "進め方を相談する"]];
 
 function humanOrigin(quoteId: QuoteId, suffix: string): HumanOrigin {
@@ -219,10 +225,19 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   function layout(prefix: string, requests: RecognizedRequests, premise: string) {
     const rootField = `${prefix}turn_plan`;
     const branches = new Map<string, Branch>();
-    const roots: [string, string, Branch][] = [];
+    const byStrategy = new Map<PlanRoot["kind"], [string, string, Branch][]>();
+    const destinationFields = new Map<string, string>();
+    const destinationCriteria: Record<string, Readonly<Record<string, string>>> = {};
+    const destinationField = (kind: Exclude<PlanRoot["kind"], "stay">) => `${prefix}${kind}_destination`;
+    function branchCondition(root: PlanRoot, key: string, shared: boolean): string {
+      const field = shared ? "request_frame に対応する turn_plan" : rootField;
+      if (root.kind === "stay") return `${field} で stay を選んだ場合`;
+      const destination = shared ? `${root.kind}_destination` : destinationField(root.kind);
+      return `${field} で ${root.kind}、対応する ${destination} で ${key} を選んだ場合`;
+    }
     function branch(key: string, description: string, root: PlanRoot, sources: readonly PlanSubject[] = []) {
       const name = `${prefix}${key}`;
-      const conditional = `${premise}${rootField} で ${key} を選んだ場合の欄です。`;
+      const conditional = `${premise}${branchCondition(root, key, false)}の欄です。`;
       const destination = root.kind === "stay" ? null : root.destination;
       const destinationSubject = destination?.kind === "issue" || destination?.kind === "public_topic"
         ? subjects.find(subject => isDestination(subject, destination)) : undefined;
@@ -239,7 +254,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         const protectedRow = !!holdOrigin(requests, subject);
         const field = `row_${key}_${index}${fallback && protectedRow ? "_protected" : ""}`;
         const when = fallback
-          ? `request_frame に対応する turn_plan で ${key} を選び、${subject.id} の保留の求めを${protectedRow ? "認めた" : "認めなかった"}場合。`
+          ? `${branchCondition(root, key, true)}で、${subject.id} の保留の求めを${protectedRow ? "認めた" : "認めなかった"}とき。`
           : conditional;
         if (!rows.has(field)) {
           issueRow(subject, root, requests, field, `${when} ${subject.id} の扱いを選んでください。${source ? " この論点が必須起点なら、この欄の回答は実行に使われません。" : ""}`);
@@ -271,14 +286,16 @@ export function preparePlan(input: PlanInput): PreparedPlan {
             }
           }
         }
-        const when = fallback ? `request_frame に対応する turn_plan で ${key} を選んだ場合。` : conditional;
+        const when = fallback ? `${branchCondition(root, key, true)}。` : conditional;
         const menu = choiceSet(`${when} ${targetLabel(destination)} での追加の扱いを選んでください。`, at);
         questions[field] = menu.question;
         arrival = { field, menu };
       }
       const value: Branch = { root, destinationSubject, source, rows: ordinaryRows, arrival };
-      roots.push([key, description, value]);
       branches.set(key, value);
+      const options = byStrategy.get(root.kind) ?? [];
+      options.push([key, description, value]);
+      byStrategy.set(root.kind, options);
     }
     const direction = requests.direction;
     if (direction.kind === "advance") {
@@ -295,7 +312,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
           requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" : "移るという求めを受け止め、行き先を決めつけずに確認する。",
         { kind: "human", destination, origin }));
     } else {
-      branch("stay", "通常の質問・回答・説明や、ここで必要な調整を続ける。別の図形を比較に使うだけならこれを選ぶ。", STAY);
+      branch("stay", ROOT_CRITERIA.stay, STAY);
       if (direction.kind !== "close") work.forEach((destination, index) => {
         if (destination.kind === "issue" && subjects.some(subject =>
           subject.id === destination.issueId && holdOrigin(requests, subject))) return;
@@ -309,10 +326,17 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       });
     }
     questions[rootField] = choiceSet(
-      `${premise} 実際の進行を一つ選ぶ。判断保留は未決の具体の点に応じつつ判断を置く場合。相手への直接の返答は別に維持する。条件付き欄はそれぞれその仮定に沿って答える。`,
-      roots,
+      `${premise} この手番の進め方を一つ選ぶ。方略ごとの行き先は state の rootDestinations.${rootField} を参照する。判断保留は未決の具体の点に応じつつ判断を置く場合。相手への直接の返答は別に維持する。行き先とその先の条件付き欄は、それぞれその仮定に沿って答える。`,
+      [...byStrategy.keys()].map(kind => [kind, ROOT_CRITERIA[kind], kind]),
     ).question;
-    return { rootField, branches };
+    for (const [kind, options] of byStrategy) {
+      if (kind === "stay") continue;
+      const field = destinationField(kind);
+      questions[field] = choiceSet(`${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。`, options).question;
+      destinationFields.set(kind, field);
+      destinationCriteria[kind] = questions[field].criteria;
+    }
+    return { rootField, destinationFields, destinationCriteria, branches };
   }
 
   // Quotes with the same protected scope share a layout. The exact request citation is bound at decode time.
@@ -388,6 +412,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     evidence,
     subjects,
     destinations,
+    rootDestinations: Object.fromEntries([...byScope.values()].map(({ rootField, destinationCriteria }) => [rootField, destinationCriteria])),
     ...(input.priorPublicTopics?.length && {
       priorPublicTopics: input.priorPublicTopics.filter(topic => evidence.quotes[topic.quoteId]),
     }),
@@ -414,7 +439,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const frame = fallback ? take("request_frame") : "recognized";
     const requests = fallback?.byLabel[frame] ?? normal!.requests;
     const layout = frames.get(frame)!;
-    const branch = take(layout.rootField);
+    const strategy = take(layout.rootField);
+    const branch = strategy === "stay" ? strategy : take(layout.destinationFields.get(strategy)!);
     const chosen = layout.branches.get(branch)!;
     const source = chosen.source ? rows.get(chosen.source)!.byLabel[take(chosen.source)] : null;
     const actions = [
