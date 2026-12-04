@@ -190,6 +190,46 @@ test("a selected public topic reaches Terra and remains addressable without open
   assert.equal(state.evidence.quotes[citation].text, publicText);
 });
 
+test("Terra receives the new destination issue's figure selected by Jev", async () => {
+  function withDestinationFigure(index: number) {
+    return createTrialTurns(trial, {
+      jev: async (request, stage) => {
+        if (stage === "prestage") {
+          return choices(request, { new_kind_local_1: "shape", new_target_local_1: `figures_${2 ** index}` });
+        }
+        const branch = Object.entries(request.questions.turn_plan.criteria)
+          .find(([, criterion]) => criterion.includes("論点 issue_2_local_1"))![0];
+        return choices(request, {
+          turn_plan: branch,
+          [`source_${branch}`]: "s0_carry_else_consult",
+          [`at_${branch}`]: "on_arrival_work",
+        });
+      },
+      generate: async () => "では、そちらの形を先に見てみましょう。",
+    });
+  }
+
+  const runs = await Promise.all([0, 1].map(index => withDestinationFigure(index).runTurn(input, "bypass-enabled")));
+  for (const [index, result] of runs.entries()) {
+    assert.equal(result.status, "published");
+    assert.deepEqual(result.projection.execution.root, { kind: "advance", destination: { kind: "issue", issueId: "issue_2_local_1" } });
+    assert.deepEqual(result.projection.execution.arrival, { kind: "work" });
+    assert.deepEqual(result.projection.execution.destinationSubject?.figures, [figures[index]]);
+    const message = result.generationRequest.messages.find(message => message.role === "user" && typeof message.content === "string");
+    assert.ok(typeof message?.content === "string");
+    const body = JSON.parse(message.content);
+    assert.deepEqual(body.次の作業.行き先.figures, [figures[index]]);
+  }
+  assert.equal(runs[0].status, "published");
+  assert.equal(runs[1].status, "published");
+  assert.notDeepEqual(runs[0].generationRequest.messages, runs[1].generationRequest.messages);
+
+  const declined = await withDestinationFigure(0).runTurn(input, "repair-first");
+  assert.equal(declined.status, "published");
+  assert.equal(declined.projection.execution.destinationSubject, undefined);
+  assert.equal(declined.projection.execution.arrival, null);
+});
+
 test("an invalid plan ends that request with no substitute decision and no Terra call", async () => {
   const calls: string[] = [];
   const runtime = createTrialTurns(trial, {

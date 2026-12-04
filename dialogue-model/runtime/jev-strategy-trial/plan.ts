@@ -54,6 +54,7 @@ export type CloseChoice = "continue" | "consult" | "acknowledge_human";
 
 export type TrialPlan = Readonly<{
   root: PlanRoot;
+  destinationSubject?: PlanSubject;
   requests: RecognizedRequests;
   issues: readonly IssueSelection[];
   arrival: Arrival | null;
@@ -106,7 +107,8 @@ function isDestination(subject: PlanSubject, destination: TrialWorkTarget): bool
   switch (destination.kind) {
     case "issue": return subject.id === destination.issueId;
     case "public_topic": return subject.id === destination.topicId;
-    case "figure": return subject.figures.includes(destination.figureId);
+    case "figure": return subject.figures[0] === destination.figureId &&
+      subject.figures.every(figure => figure === destination.figureId);
     case "partner_choice": return false;
   }
 }
@@ -119,6 +121,7 @@ type ConfiguredAction = Readonly<{
 type Row = ReturnType<typeof choiceSet<ConfiguredAction>>;
 type Branch = Readonly<{
   root: PlanRoot;
+  destinationSubject?: PlanSubject;
   source?: string;
   rows: readonly Readonly<{ subject: PlanSubject; field: string }>[];
   arrival?: Readonly<{ field: string; menu: ReturnType<typeof choiceSet<Arrival | null>> }>;
@@ -221,6 +224,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       const name = `${prefix}${key}`;
       const conditional = `${premise}${rootField} で ${key} を選んだ場合の欄です。`;
       const destination = root.kind === "stay" ? null : root.destination;
+      const destinationSubject = destination?.kind === "issue" || destination?.kind === "public_topic"
+        ? subjects.find(subject => isDestination(subject, destination)) : undefined;
       const source = sources.length ? `source_${name}` : undefined;
       if (source) {
         const menu = choiceSet(`${conditional} 少なくとも一つ、未決のまま同じ行き先へ持ち越す起点と代替を選んでください。`,
@@ -230,8 +235,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         questions[source] = menu.question;
       }
       const ordinaryRows = subjects.flatMap((subject, index) => {
-        const addressed = destination?.kind === "issue" || destination?.kind === "public_topic";
-        if ((source && sources.length === 1 && sources[0] === subject) || (addressed && isDestination(subject, destination))) return [];
+        if ((source && sources.length === 1 && sources[0] === subject) || subject === destinationSubject) return [];
         const protectedRow = !!holdOrigin(requests, subject);
         const field = `row_${key}_${index}${fallback && protectedRow ? "_protected" : ""}`;
         const when = fallback
@@ -244,8 +248,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       });
       let arrival: Branch["arrival"];
       if (destination && destination.kind !== "partner_choice") {
-        const subject = destination.kind === "issue" || destination.kind === "public_topic"
-          ? subjects.find(candidate => isDestination(candidate, destination)) : undefined;
+        const subject = destinationSubject;
         const field = `at_${key}`;
         const at: [string, string, Arrival | null][] = [
           ["no_extra_adjustment", "直接の回答や決めた作業以外に、着地の調整は追加しない。", null],
@@ -273,7 +276,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         questions[field] = menu.question;
         arrival = { field, menu };
       }
-      const value: Branch = { root, source, rows: ordinaryRows, arrival };
+      const value: Branch = { root, destinationSubject, source, rows: ordinaryRows, arrival };
       roots.push([key, description, value]);
       branches.set(key, value);
     }
@@ -439,6 +442,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       ? { ...selectedArrival, action: bindHold(selectedArrival.action, selectedArrival.subject) } : selectedArrival;
     const plan: TrialPlan = {
       root: chosen.root,
+      ...(chosen.destinationSubject && { destinationSubject: chosen.destinationSubject }),
       issues,
       arrival,
       requests,

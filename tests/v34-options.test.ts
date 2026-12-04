@@ -193,6 +193,23 @@ test("比較の言及は、論点の作業対象に混ざらない", () => {
   assert.ok(prepared.request.questions.turn_plan.criteria.advance_4, "同じ図形でも別論点への移行は残る");
 });
 
+test("二枚を比較する論点を残し、片方だけの作業へ移れる", () => {
+  const table = buildEvidenceTable({
+    publicTurns: [{ turn: 2, speaker: "human", text: "台の高さは二枚で同じでしょうか。" }],
+    existingIssues: [{ id: "comparison", point: "一枚目と二枚目の台の高さの比較", figures: ["s1", "s2"], evidence: [] }],
+  });
+  const prepared = plan(recognize({}, table));
+  for (const index of [0, 1]) {
+    const branch = `advance_${index}`;
+    const figureId = figures[index];
+    assert.match(prepared.request.questions.turn_plan.criteria[branch], new RegExp(`図形 ${figureId}`));
+    const decoded = decodePlan(prepared, answers(prepared.request, { turn_plan: branch, [`source_${branch}`]: "s0_carry_else_consult" }));
+    assert.deepEqual(decoded.plan.root, { kind: "advance", destination: { kind: "figure", figureId } });
+    assert.equal(decoded.plan.issues[0].action.kind, "carry");
+    assert.deepEqual(decoded.plan.issues[0].subject.figures, ["s1", "s2"]);
+  }
+});
+
 test("人が指定した公開の主題は新規論点を起票せずに着地できる", () => {
   const text = "次は胴の部分を見ましょう。";
   const table = buildEvidenceTable({

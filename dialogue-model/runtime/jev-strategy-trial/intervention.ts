@@ -69,7 +69,8 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy): Projected
   }
   return {
     strategy, changes, execution: {
-      root, issues, arrival, requestDirection: plan.requests.direction, confirmDirection: plan.confirmDirection,
+      root, ...(reached && plan.destinationSubject && { destinationSubject: plan.destinationSubject }),
+      issues, arrival, requestDirection: plan.requests.direction, confirmDirection: plan.confirmDirection,
       replies: plan.replies, naming: plan.naming, parentCoverage: plan.parentCoverage, close: plan.close,
     },
   };
