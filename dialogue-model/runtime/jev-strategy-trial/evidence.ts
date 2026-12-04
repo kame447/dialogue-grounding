@@ -245,7 +245,17 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
     ...Array.from(currentHuman, quoteId => ({ quoteId, candidateKey: null })),
     ...extractions.map(({ quoteId, candidateKey }) => ({ quoteId, candidateKey })),
   ];
-  const localIssues = localSources.map((source, index) => Object.freeze({ ...source, id: `local_${index + 1}` as const }));
+  const literalIssues = new Set<string>();
+  const localIssues = localSources.flatMap((source, index) => {
+    if (source.candidateKey === null) {
+      const { turn, start, text } = quotes[source.quoteId]!;
+      const textLength = text.replace(/[、。！？!?；;]+$/u, '').length;
+      const occurrence = `${turn}:${start}:${textLength}`;
+      if (literalIssues.has(occurrence)) return [];
+      literalIssues.add(occurrence);
+    }
+    return [Object.freeze({ ...source, id: `local_${index + 1}` as const })];
+  });
   return Object.freeze({
     throughTurn, quotes: Object.freeze(quotes), currentHuman: Object.freeze([...currentHuman]), latestAi: previousAiSpans[0] ?? null,
     mentions: Object.freeze(mentions), existingIssues: Object.freeze(existingIssues), localIssues: Object.freeze(localIssues),

@@ -67,6 +67,16 @@ test('literal identity uses occurrence offsets and candidate keys', () => {
     { quoteId: q(1, 0, 1), candidateKey: 'size', readings: [{ reading: '大きさ' }] },
   ]);
   assert.notEqual(table.mentions.m_1_0_1, table.mentions.m_1_2_3);
+  assert.deepEqual(table.localIssues, [
+    { id: 'local_1', quoteId: q(1, 0, 4), candidateKey: null },
+    { id: 'local_2', quoteId: q(1, 0, 2), candidateKey: null },
+    { id: 'local_3', quoteId: q(1, 2, 4), candidateKey: null },
+    { id: 'local_6', quoteId: q(1, 0, 1), candidateKey: key },
+    { id: 'local_7', quoteId: q(1, 2, 3), candidateKey: key },
+    { id: 'local_8', quoteId: q(1, 0, 1), candidateKey: 'size' },
+  ]);
+  assert.ok(table.currentHuman.includes(q(1, 0, 1)));
+  assert.ok(table.currentHuman.includes(q(1, 2, 3)));
 });
 
 const openQa = (id: string, questionQuoteId: QuoteId): VerifiedQa => ({
