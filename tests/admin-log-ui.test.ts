@@ -111,3 +111,35 @@ test('narrow layout: the sheet scrolls within its container; the experiment prev
   assert.match(ADMIN_CSS, /@media \(max-width:699px\)\{ol\.chat li,ol\.chat li\.human\{max-width:none;margin-left:0\}/);
   assert.match(ADMIN_CSS, /ol\.chat p\{[^}]*overflow-wrap:anywhere/); assert.match(ADMIN_CSS, /\.turn-sheet\{[^}]*overflow:auto/); assert.match(ADMIN_CSS, /\.turn-sheet th\{position:sticky;top:0/); assert.match(ADMIN_CSS, /details\.diag>\.body\{[^}]*overflow-x:auto/);
 });
+
+
+test('participant row groups never contain unlinked records, even when legacy and reception records are interleaved', () => {
+  const receptionId = '33333333-3333-4333-8333-333333333333';
+  const otherReception = '44444444-4444-4444-8444-444444444444';
+  const first = '11111111-1111-4111-8111-111111111111';
+  const second = '22222222-2222-4222-8222-222222222222';
+  const standalone = '55555555-5555-4555-8555-555555555555';
+  const other = '66666666-6666-4666-8666-666666666666';
+  const legacy = '77777777-7777-4777-8777-777777777777';
+  const summary = (recordId: string) => summaryOf(record({ recordId }));
+  const linked = (recordId: string, receptionId: string, trialIndex: number) => ({
+    ...summary(recordId), reception: { receptionId, trialIndex, number: '004' },
+  });
+  const html = renderList([summary(standalone), linked(second, receptionId, 1),
+    linked(other, otherReception, 0), linked(first, receptionId, 0), summary(legacy)], { ...filter }, null, []);
+  const sections = [...html.matchAll(/<section aria-labelledby="([^"]+)">([\s\S]*?)<\/section>/g)];
+  assert.deepEqual(sections.map(match => match[1]), ['linked-records-heading', 'unlinked-records-heading']);
+  const groups = [...sections[0][2].matchAll(/<tbody class="participant-records">([\s\S]*?)<\/tbody>/g)];
+  assert.equal(groups.length, 2, 'same daily number does not identify a participant');
+  const ids = (markup: string) => [...markup.matchAll(/href="\/admin\/record\/([a-f0-9-]+)">/g)].map(match => match[1]);
+  assert.deepEqual(ids(groups[0][1]), [first, second]);
+  assert.deepEqual(ids(groups[1][1]), [other]);
+  assert.match(groups[0][1], /1回目/);
+  assert.match(groups[0][1], /2回目/);
+  assert.match(groups[0][1], /004（2件表示）/);
+  assert.match(groups[1][1], /004（1件表示）/);
+  assert.deepEqual(ids(sections[1][2]), [standalone, legacy]);
+  assert.doesNotMatch(sections[1][2], /records\.json|[12]回目|participant-group/);
+  assert.doesNotMatch(renderList([summary(standalone)], { ...filter }, null, []), /id="linked-records-heading"/);
+  assert.doesNotMatch(renderList([linked(first, receptionId, 0)], { ...filter }, null, []), /id="unlinked-records-heading"/);
+});
