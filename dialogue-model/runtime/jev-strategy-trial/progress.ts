@@ -1,6 +1,6 @@
 import type { FigureId, OwnConstrual } from '../v26/contract.ts';
 import type { Referents } from './attention.ts';
-import type { EvidenceTable, IssueRef, MentionId, QuoteId, VerifiedQa } from './evidence.ts';
+import type { EvidenceTable, IssueRef, MentionId, QuoteId, UnlocatedQuote, VerifiedQa } from './evidence.ts';
 import { issueTrialFacts } from './memory.ts';
 import type { IssueTrialFacts, TrialMemory } from './memory.ts';
 import { currentNamingAgreement } from './naming.ts';
@@ -37,6 +37,7 @@ export type ProgressNamingFact = Readonly<{
 export type IssueProgressFact = Readonly<{
   issue: IssueRef;
   quoteIds: readonly QuoteId[];
+  unlocatedEvidence?: readonly UnlocatedQuote[];
   questionIds: readonly string[];
   namingFigureIds: readonly FigureId[];
   mentionIds: readonly MentionId[];
@@ -94,7 +95,8 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
     if (previousQa === null) return { ...row, change: 'unavailable' };
     if (!before) return { ...row, change: 'new' };
     const same = before.status === row.status && before.questionQuoteId === row.questionQuoteId &&
-      JSON.stringify(answerSignature(before.answer)) === JSON.stringify(answerSignature(row.answer));
+      JSON.stringify([answerSignature(before.answer), ...(before.previousAnswers ?? []).map(answerSignature)]) ===
+      JSON.stringify([answerSignature(row.answer), ...(row.previousAnswers ?? []).map(answerSignature)]);
     return { ...row, change: same ? 'unchanged' : 'updated' };
   });
 
@@ -119,7 +121,7 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
     return [{ id, quoteId, before, after, change: mentionChange(before, after) }];
   });
 
-  function issueFacts(issue: IssueRef, sources: readonly QuoteId[], figures: readonly FigureId[]): IssueProgressFact {
+  function issueFacts(issue: IssueRef, sources: readonly QuoteId[], figures: readonly FigureId[], unlocatedEvidence?: readonly UnlocatedQuote[]): IssueProgressFact {
     const related = evidence.links.filter(link => link.issue.kind === issue.kind && link.issue.id === issue.id && link.relation !== 'unrelated');
     const quoteIds = [...new Set([...sources, ...related.map(link => link.quoteId)])];
     const latestAiTurn = evidence.latestAi && evidence.quotes[evidence.latestAi]?.turn;
@@ -128,7 +130,7 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
       return quote?.speaker === 'ai' && quote.turn === latestAiTurn;
     });
     return {
-      issue, quoteIds,
+      issue, quoteIds, ...(unlocatedEvidence && { unlocatedEvidence }),
       questionIds: issue.kind === 'existing' ? qa.filter(row => row.issueId === issue.id).map(row => row.id) : [],
       namingFigureIds: figures.filter(id => figureIds.has(id)),
       mentionIds: mentionFacts.filter(fact => quoteIds.includes(fact.quoteId)).map(fact => fact.id),
@@ -139,7 +141,7 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
   return {
     qa, naming, referents: mentionFacts, ownObservation, latestAi: evidence.latestAi,
     issueFacts: [
-      ...evidence.existingIssues.map(issue => issueFacts({ kind: 'existing', id: issue.id }, issue.evidence, issue.figures)),
+      ...evidence.existingIssues.map(issue => issueFacts({ kind: 'existing', id: issue.id }, issue.evidence, issue.figures, issue.unlocatedEvidence)),
       ...evidence.localIssues.map(issue => issueFacts({ kind: 'local', id: issue.id }, [issue.quoteId], [])),
     ],
   };

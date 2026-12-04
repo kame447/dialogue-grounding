@@ -12,7 +12,6 @@ const events = [
   { turn: 3, speaker: 'human', text: '頭と台も見てください。' },
   { turn: 4, speaker: 'ai', text: '頭は丸い？台は長い？' },
   { turn: 5, speaker: 'human', text: '丸い。違う。幅は？' },
-  { turn: 6, speaker: 'ai', text: '未来の発話です。' },
 ] as const satisfies readonly PublicTurn[];
 const q = (turn: number, start: number, end: number): QuoteId => `q_${turn}_${start}_${end}`;
 
@@ -32,7 +31,7 @@ test('older public agreement grounds and the current independent question may bo
   assert.equal(table.quotes[aiAgreement]?.speaker, 'ai');
   assert.equal(table.quotes[currentQuestion]?.text, '幅は？');
   assert.equal(table.latestAi, q(4, 0, events[3].text.length));
-  assert.equal(table.quotes[q(6, 0, events[5].text.length)], undefined);
+  assert.equal(table.quotes[q(6, 0, 2)], undefined);
   assert.ok(table.currentHuman.includes(currentQuestion));
   assert.equal(table.mentions.m_5_6_9, currentQuestion);
   assert.ok(table.localIssues.some(candidate => candidate.quoteId === currentQuestion));
@@ -102,8 +101,75 @@ test('saved QA is verified for role, ordering and prefix after reconstructing so
   const valid = { ...previous, status: 'answered', answer: { polarity: 'yes', quoteId: q(5, 0, 3) } } as const;
   const wrongSpeaker = { ...valid, id: 'wrong speaker', answer: { polarity: 'yes', quoteId: q(4, 5, 10) } } as const;
   const wrongOrder = { ...valid, id: 'wrong order', answer: { polarity: 'yes', quoteId: q(3, 0, 2) } } as const;
-  const table = buildEvidenceTable({ publicTurns: events, throughTurn: 6, qa: [valid, wrongSpeaker, wrongOrder] });
+  const table = buildEvidenceTable({ publicTurns: events, qa: [valid, wrongSpeaker, wrongOrder] });
   assert.deepEqual(table.qa, [valid]);
   assert.equal(table.quotes[valid.answer.quoteId]?.text, '丸い。');
-  assert.deepEqual(buildEvidenceTable({ publicTurns: events, throughTurn: 4, qa: [valid] }).qa, []);
+  assert.deepEqual(buildEvidenceTable({ publicTurns: events.slice(0, 4), qa: [valid] }).qa, []);
+});
+
+test('one mixed answer can cite two posts in the same human batch', () => {
+  const ai = { turn: 1, speaker: 'ai', text: '頭と台はどうですか？' } as const;
+  const head = { turn: 2, speaker: 'human', text: '頭はそう。' } as const;
+  const base = { turn: 3, speaker: 'human', text: '台は違います。' } as const;
+  const question = openQa('both', q(1, 0, ai.text.length));
+  const publicTurns = [ai, head, base];
+  const table = buildEvidenceTable({ publicTurns, qa: [question] });
+  const yes = q(2, 0, head.text.length);
+  const no = q(3, 0, base.text.length);
+  const menu = buildQaMenu(table);
+  assert.equal(decodeQaAnswer(menu, question.id, `mixed_${yes}_${yes}`), undefined);
+  const mixed = decodeQaAnswer(menu, question.id, `mixed_${yes}_${no}`);
+  assert.ok(mixed);
+  const restored = buildEvidenceTable({ publicTurns, qa: withQaAnswers(table, [mixed]).qa });
+  assert.deepEqual(restored.qa[0].answer, { polarity: 'mixed', yesQuoteId: yes, noQuoteId: no });
+  assert.equal(restored.quotes[yes]?.text, head.text);
+  assert.equal(restored.quotes[no]?.text, base.text);
+});
+
+test('two partial replies remain attached to one open question after restoring it', () => {
+  const prefix = [
+    { turn: 1, speaker: 'ai', text: '頭と胴と台の形は？' },
+    { turn: 2, speaker: 'human', text: '頭は丸。' },
+    { turn: 3, speaker: 'ai', text: '続けてください。' },
+    { turn: 4, speaker: 'human', text: '胴は四角。' },
+  ] as const satisfies readonly PublicTurn[];
+  const question = openQa('parts', q(1, 0, prefix[0].text.length));
+  const applyPartial = (table: ReturnType<typeof buildEvidenceTable>, quoteId: QuoteId) => {
+    const partial = decodeQaAnswer(buildQaMenu(table), question.id, `partial_${quoteId}`);
+    assert.ok(partial);
+    return withQaAnswers(table, [partial]);
+  };
+  const one = q(2, 0, prefix[1].text.length);
+  const two = q(4, 0, prefix[3].text.length);
+  const first = applyPartial(buildEvidenceTable({ publicTurns: prefix.slice(0, 2), qa: [question] }), one);
+  const second = applyPartial(buildEvidenceTable({ publicTurns: prefix, qa: first.qa }), two);
+  const restored = buildEvidenceTable({ publicTurns: prefix, qa: second.qa });
+  assert.equal(restored.qa.length, 1);
+  assert.equal(restored.qa[0].id, question.id);
+  assert.equal(restored.qa[0].status, 'open');
+  assert.deepEqual(restored.qa[0].previousAnswers, [{ polarity: 'partial', quoteId: one }]);
+  assert.deepEqual(restored.qa[0].answer, { polarity: 'partial', quoteId: two });
+  assert.equal(restored.quotes[one]?.text, prefix[1].text);
+  assert.equal(restored.quotes[two]?.text, prefix[3].text);
+});
+
+test('an unlocated old citation retains candidates distinct from two confirmed occurrences', () => {
+  const human = { turn: 1, speaker: 'human', text: '頭は同じと言えない。胴は同じです。' } as const;
+  const ai = { turn: 2, speaker: 'ai', text: '承知しました。' } as const;
+  const source = { turn: 1, speaker: 'human', quote: '同じ' } as const;
+  const start = human.text.indexOf(source.quote);
+  const end = human.text.lastIndexOf(source.quote);
+  const first = q(1, start, start + source.quote.length);
+  const second = q(1, end, end + source.quote.length);
+  const row = { id: 'head', point: '頭', figures: ['s1'] };
+  const publicTurns = [human, ai];
+  const ambiguous = buildEvidenceTable({ publicTurns, existingIssues: [{ ...row, evidence: [source] }] });
+  const confirmed = buildEvidenceTable({ publicTurns, existingIssues: [{ ...row, evidence: [first, second] }] });
+  assert.deepEqual(ambiguous.existingIssues[0].evidence, []);
+  assert.deepEqual(ambiguous.existingIssues[0].unlocatedEvidence, [{ source, candidates: [first, second] }]);
+  assert.equal(ambiguous.quotes[first]?.text, source.quote);
+  assert.equal(ambiguous.quotes[second]?.text, source.quote);
+  assert.deepEqual(confirmed.existingIssues[0].evidence, [first, second]);
+  assert.equal(confirmed.existingIssues[0].unlocatedEvidence, undefined);
+  assert.deepEqual(buildEvidenceTable({ publicTurns, existingIssues: ambiguous.existingIssues }), ambiguous);
 });

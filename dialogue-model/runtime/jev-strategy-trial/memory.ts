@@ -72,6 +72,9 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
     if (issues.has(issue.id)) continue;
     issues.set(issue.id, Object.freeze({
       ...issue, figures: Object.freeze([...issue.figures]), evidence: Object.freeze([...new Set(issue.evidence)]),
+      ...(issue.unlocatedEvidence && { unlocatedEvidence: Object.freeze(issue.unlocatedEvidence.map(group => Object.freeze({
+        source: Object.freeze({ ...group.source }), candidates: Object.freeze([...group.candidates]),
+      }))) }),
       attempts: Object.freeze([]), resolution: null, parentCoverage: Object.freeze([]),
     }));
   }
@@ -96,7 +99,10 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
   }
   const qa = new Map(memory.qa.map(row => [row.id, row]));
   for (const row of updates.qa ?? []) {
-    qa.set(row.id, Object.freeze({ ...row, figures: Object.freeze([...row.figures]), answer: row.answer && Object.freeze({ ...row.answer }) }));
+    qa.set(row.id, Object.freeze({
+      ...row, figures: Object.freeze([...row.figures]), answer: row.answer && Object.freeze({ ...row.answer }),
+      ...(row.previousAnswers && { previousAnswers: Object.freeze(row.previousAnswers.map(answer => Object.freeze({ ...answer }))) }),
+    }));
   }
   return Object.freeze({
     version: memory.version,

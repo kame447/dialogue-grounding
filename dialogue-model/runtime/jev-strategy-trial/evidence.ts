@@ -15,11 +15,13 @@ export type QuoteLocator = QuoteId | Quote | Pick<QuoteRef, 'turn' | 'speaker' |
 export type IssueRef =
   | Readonly<{ kind: 'existing'; id: string }>
   | Readonly<{ kind: 'local'; id: LocalIssueId }>;
+export type UnlocatedQuote = Readonly<{ source: Quote; candidates: readonly QuoteId[] }>;
 export type EvidenceIssue = Readonly<{
   id: string;
   point: string;
   figures: readonly FigureId[];
   evidence: readonly QuoteId[];
+  unlocatedEvidence?: readonly UnlocatedQuote[];
 }>;
 export type IssueRelation = 'unrelated' | 'continues' | 'raises_issue' | 'possible_resolution' | 'uncertain';
 export type IssueEvidenceLink = Readonly<{ issue: IssueRef; quoteId: QuoteId; relation: IssueRelation }>;
@@ -44,6 +46,7 @@ export type VerifiedQa = Readonly<{
   figures: readonly FigureId[];
   status: 'open' | 'answered';
   answer: QaAnswer | null;
+  previousAnswers?: readonly QaAnswer[];
 }>;
 
 export type EvidenceInput = Readonly<{
@@ -119,25 +122,36 @@ function locate(turns: ReadonlyMap<number, PublicTurn>, source: QuoteLocator): r
 }
 
 function disjointSpans(first: QuoteRef, second: QuoteRef): boolean {
-  return first.turn === second.turn && (first.end <= second.start || second.end <= first.start);
+  return first.turn !== second.turn || first.end <= second.start || second.end <= first.start;
+}
+
+function sameAnswer(first: QaAnswer, second: QaAnswer): boolean {
+  if (first.polarity === 'mixed') {
+    return second.polarity === 'mixed' && first.yesQuoteId === second.yesQuoteId && first.noQuoteId === second.noQuoteId;
+  }
+  return second.polarity === first.polarity && first.quoteId === second.quoteId;
 }
 
 function verifyQa(qa: VerifiedQa, locateId: (id: QuoteId) => QuoteRef | undefined): VerifiedQa | null {
   const question = locateId(qa.questionQuoteId);
   if (!question || (!qa.answer && qa.status === 'answered')) return null;
-  const answer = qa.answer;
   const reply = (id: QuoteId) => {
     const span = locateId(id);
     return span && span.speaker !== question.speaker && span.turn > question.turn ? span : undefined;
   };
-  if (answer?.polarity === 'mixed') {
+  function validAnswer(answer: QaAnswer): boolean {
+    if (answer.polarity !== 'mixed') return POLARITIES.includes(answer.polarity) && !!reply(answer.quoteId);
     const yes = reply(answer.yesQuoteId);
     const no = reply(answer.noQuoteId);
-    if (!yes || !no || !disjointSpans(yes, no)) return null;
-  } else if (answer && (!POLARITIES.includes(answer.polarity) || !reply(answer.quoteId))) {
-    return null;
+    return !!yes && !!no && disjointSpans(yes, no);
   }
-  return Object.freeze({ ...qa, figures: Object.freeze([...qa.figures]), answer: answer && Object.freeze({ ...answer }) });
+  if ((qa.answer && !validAnswer(qa.answer)) || qa.previousAnswers?.some(answer => !validAnswer(answer))) return null;
+  return Object.freeze({
+    ...qa,
+    figures: Object.freeze([...qa.figures]),
+    answer: qa.answer && Object.freeze({ ...qa.answer }),
+    ...(qa.previousAnswers && { previousAnswers: Object.freeze(qa.previousAnswers.map(answer => Object.freeze({ ...answer }))) }),
+  });
 }
 
 /** Keep the current public prefix and the cited older facts available before any semantic decision. */
@@ -166,9 +180,24 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   }
 
   for (const source of input.quotes ?? []) sourceIds(source);
-  const existingIssues = (input.existingIssues ?? []).map(issue => Object.freeze({
-    ...issue, figures: Object.freeze([...issue.figures]), evidence: Object.freeze([...new Set(issue.evidence.flatMap(sourceIds))]),
-  }));
+  const existingIssues = (input.existingIssues ?? []).map(({ evidence, unlocatedEvidence, ...issue }): EvidenceIssue => {
+    const located = new Set<QuoteId>();
+    const ambiguous = new Map<string, UnlocatedQuote>();
+    for (const source of [...evidence, ...(unlocatedEvidence ?? []).map(group => group.source)]) {
+      const ids = sourceIds(source);
+      if (ids.length > 1 && typeof source !== 'string' && 'quote' in source) {
+        ambiguous.set(JSON.stringify([source.turn, source.speaker, source.quote]), Object.freeze({
+          source: Object.freeze({ ...source }), candidates: Object.freeze(ids),
+        }));
+      } else if (ids[0]) {
+        located.add(ids[0]);
+      }
+    }
+    return Object.freeze({
+      ...issue, figures: Object.freeze([...issue.figures]), evidence: Object.freeze([...located]),
+      ...(ambiguous.size && { unlocatedEvidence: Object.freeze([...ambiguous.values()]) }),
+    });
+  });
   if (new Set(existingIssues.map(issue => issue.id)).size !== existingIssues.length) throw new TypeError('duplicate_v34_issue_id');
 
   const extractionGroups = new Map<string, {
@@ -279,7 +308,13 @@ export function decodeQaAnswer(menu: QaMenu, questionId: string, label: string):
   const answer = row.byLabel[label];
   if (!answer) return null;
   const status = answer.polarity === 'partial' || answer.polarity === 'unknown' ? 'open' : 'answered';
-  return Object.freeze({ ...row.question, answer, status });
+  const previous = row.question.answer;
+  return Object.freeze({
+    ...row.question, answer, status,
+    ...(previous && !sameAnswer(previous, answer) && {
+      previousAnswers: Object.freeze([...(row.question.previousAnswers ?? []), previous]),
+    }),
+  });
 }
 
 export function withQaAnswers(table: EvidenceTable, answers: readonly VerifiedQa[]): EvidenceTable {

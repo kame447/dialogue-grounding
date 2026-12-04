@@ -31,7 +31,7 @@ function findChoice<T extends 'agree' | 'retract'>(menu: NamingMenu, kind: T, ev
 test('select named actions from the same menu and readopt with fresh evidence from before the last AI turn', () => {
   const oldGround = { figureId: 's1', name: '舟', source: q(0) } as const;
   const newGround = { ...oldGround, source: q(4) };
-  const firstEvidence = buildEvidenceTable({ throughTurn: 1, publicTurns: events, namingGrounds: [oldGround] });
+  const firstEvidence = buildEvidenceTable({ publicTurns: events.slice(0, 1), namingGrounds: [oldGround] });
   const first = buildNamingMenu({ evidence: firstEvidence, ledger: unregistered, figures: ['s1'] });
   assert.equal(decodeNamingChoice(first, 's1', 'may_propose')?.kind, 'may_propose');
   const firstAgreement = findChoice(first, 'agree', q(0));
@@ -39,7 +39,7 @@ test('select named actions from the same menu and readopt with fresh evidence fr
   assert.equal(currentNamingAgreement(agreed, 's1')?.proposal.proposedBy, 'human');
   assert.equal(currentNamingAgreement(agreed, 's1')?.evidenceQuoteId, q(0));
 
-  const retractEvidence = buildEvidenceTable({ throughTurn: 3, publicTurns: events, quotes: namingSourceIds(agreed) });
+  const retractEvidence = buildEvidenceTable({ publicTurns: events.slice(0, 3), quotes: namingSourceIds(agreed) });
   const retractMenu = buildNamingMenu({ evidence: retractEvidence, ledger: agreed, figures: ['s1'] });
   assert.equal(decodeNamingChoice(retractMenu, 's1', 'may_propose'), undefined);
   const retraction = findChoice(retractMenu, 'retract', q(2));
@@ -64,7 +64,7 @@ test('select named actions from the same menu and readopt with fresh evidence fr
 test('proposal speaker and public lexical grounding determine menu provenance before a choice', () => {
   const human = { figureId: 's1', name: '舟', quoteId: q(0) } as const;
   const ai = { ...human, quoteId: q(1) };
-  const evidence = buildEvidenceTable({ throughTurn: 3, publicTurns: events, quotes: [q(0), q(1)] });
+  const evidence = buildEvidenceTable({ publicTurns: events.slice(0, 3), quotes: [q(0), q(1)] });
   const ledger = recordNamingGrounds(unregistered, evidence, [human, ai, { ...ai, name: '橋' }]);
   assert.deepEqual(ledger.proposals.map(({ proposedBy, quoteId }) => [proposedBy, quoteId]), [
     ['human', q(0)], ['ai', q(1)],
