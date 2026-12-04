@@ -133,9 +133,10 @@ function isDestination(subject: PlanSubject, destination: TrialWorkTarget): bool
   }
 }
 
+type HoldAlternative = Readonly<{ field: string; menu: ReturnType<typeof choiceSet<Alternative>> }>;
 type ConfiguredAction = Readonly<{
   subject: PlanSubject;
-  action: IssueAction;
+  action: IssueAction | Readonly<{ kind: "hold"; alternative: HoldAlternative }>;
   basis?: "resolution" | "correction";
 }>;
 type Row = ReturnType<typeof choiceSet<ConfiguredAction>>;
@@ -197,8 +198,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
 
   function issueRow(subject: PlanSubject, root: PlanRoot, requests: RecognizedRequests, field: string, instruction: string) {
     const hold = holdOrigin(requests, subject);
+    let holdAlternative: HoldAlternative | undefined;
     const alternatives: [string, string, ConfiguredAction][] = [];
-    const add = (label: string, text: string, action: IssueAction, basis?: ConfiguredAction["basis"]) =>
+    const add = (label: string, text: string, action: ConfiguredAction["action"], basis?: ConfiguredAction["basis"]) =>
       alternatives.push([label, text, { subject, action, basis }]);
     if (hold) {
       add("keep_requested_hold", "この点は相手が求めた範囲で未決のまま保つ。", { kind: "hold", origin: hold });
@@ -224,8 +226,19 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       if (uncertain) {
         add("confirm_request", "この論点を置くよう求めているか、相手に範囲を短く確認する。", { kind: "confirm_request", quoteId: uncertain.quoteId });
       }
-      for (const [ifRefused, text] of ALTERNATIVES) {
-        add(`hold_else_${ifRefused}`, `答えるべきことには答え、この点の判断を保留する。保留できない場合は同じ論点で${text}。`, { kind: "hold", origin: AI, ifRefused });
+      if (stays) {
+        const menu = choiceSet(
+          `${field} で hold を選んだ場合、この論点の判断を保留できないときの扱いを選んでください。`,
+          ALTERNATIVES.map(([kind, text]) => [kind, `同じ論点で${text}。`, kind]),
+        );
+        holdAlternative = { field: `${field}_hold_alternative`, menu };
+        add("hold", "答えるべきことには答え、この点の判断を保留する。", {
+          kind: "hold", alternative: holdAlternative,
+        });
+      } else {
+        for (const [ifRefused, text] of ALTERNATIVES) {
+          add(`hold_else_${ifRefused}`, `答えるべきことには答え、この点の判断を保留する。保留できない場合は同じ論点で${text}。`, { kind: "hold", origin: AI, ifRefused });
+        }
       }
     }
     if (root.kind !== "stay" && root.destination && !isDestination(subject, root.destination)) {
@@ -234,6 +247,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const menu = choiceSet(instruction, alternatives);
     rows.set(field, menu);
     questions[field] = menu.question;
+    if (holdAlternative) questions[holdAlternative.field] = holdAlternative.menu.question;
   }
 
   function layout(prefix: string, requests: RecognizedRequests, premise: string) {
@@ -470,6 +484,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       fallback && action.origin.kind === "human" ? { kind: "hold", origin: holdOrigin(requests, subject)! } : action;
     const issues = actions.map(({ subject, action, basis }): IssueSelection => {
       const fields = basisFields.get(subject.id)!;
+      if ("alternative" in action) {
+        const { field, menu } = action.alternative;
+        return { subject, action: { kind: "hold", origin: AI, ifRefused: menu.byLabel[take(field)] } };
+      }
       if (action.kind === "resolve" && basis === "resolution") {
         return { subject, action: { kind: "resolve", evidence: bases[take(fields.resolution)] } };
       }

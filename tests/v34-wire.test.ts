@@ -104,7 +104,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.deepEqual(wire.slice(0, 2), wire.slice(2, 4));
   assert.equal(wire.length, 4);
   assert.equal(sha256(wire[0]), "8e6adc916cfc314f9154ffa02223236237e1ae48cbbf2657ff1d0dcd9a65e859");
-  assert.equal(sha256(wire[1]), "4886f75c6c3729c3d738808fa24e75c827feabe08571aa15e65ef2ab6b155ef4");
+  assert.equal(sha256(wire[1]), "83d9e336a3c89a6a55895b9f007a83525013e228bfd5d5a274461f9040378f0e");
   const front = JSON.parse(wire[0]) as JevChoiceInput;
   for (const [name, question] of Object.entries(front.questions)) {
     if (!name.startsWith("hold_binding_")) continue;
@@ -246,7 +246,9 @@ test("Terra receives the new destination issue's figure selected by Jev", async 
 
 test("the continuation keeps the published hold, attention and references when the original seed is present", async () => {
   const runtime = createTrialTurns(trial, {
-    jev: async (request, stage) => choices(request, stage === "prestage" ? { attention: "single_2" } : { row_stay_0: "hold_else_consult" }),
+    jev: async (request, stage) => choices(request, stage === "prestage"
+      ? { attention: "single_2" }
+      : { row_stay_0: "hold", row_stay_0_hold_alternative: "consult" }),
     generate: async () => "その点の判断は少し置きましょう。",
   });
   const seeded: TrialTurnInput = {

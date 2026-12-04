@@ -109,6 +109,7 @@ test("一つの行き先、二つの起点、訂正と持ち越し、非適用�
   assert.ok(chosen.inactive.includes("row_advance_6_0"));
   assert.ok(chosen.inactive.includes("row_revisit_6_0"));
   assert.ok(chosen.inactive.includes("revisit_destination"));
+  assert.ok(chosen.inactive.includes("row_stay_0_hold_alternative"));
   assert.ok(!chosen.inactive.includes("advance_destination"));
   const { rootDestinations } = JSON.parse(prepared.request.state);
   assert.deepEqual(rootDestinations.turn_plan, {
@@ -124,9 +125,13 @@ test("一つの行き先、二つの起点、訂正と持ち越し、非適用�
   assert.deepEqual(decodePlan(prepared, answers(prepared.request, {
     ...labels, revisit_destination: "revisit_6", row_advance_6_0: "practical", row_revisit_6_0: "repair_before_revisit", row_stay_0: "consult",
   })).plan, chosen.plan);
-  const stay = decodePlan(prepared, answers(prepared.request, { row_stay_0: "hold_else_consult", row_stay_1: "consult", close: "consult" }));
-  assert.equal(stay.plan.issues[0].action.kind, "hold");
+  const stay = decodePlan(prepared, answers(prepared.request, {
+    row_stay_0: "hold", row_stay_0_hold_alternative: "consult", row_stay_1: "consult", close: "consult",
+  }));
+  assert.deepEqual(stay.plan.issues[0].action, { kind: "hold", origin: { kind: "ai" }, ifRefused: "consult" });
   assert.equal(stay.plan.issues[1].action.kind, "consult");
+  assert.ok(!stay.inactive.includes("row_stay_0_hold_alternative"));
+  assert.ok(stay.inactive.includes("row_stay_1_hold_alternative"));
   assert.equal(stay.plan.close, "consult");
   assert.deepEqual(stay.plan.replies, chosen.plan.replies);
   assert.ok(stay.inactive.includes("advance_destination"));
@@ -142,6 +147,7 @@ test("人の保留とAIの追加の持ち越し、AIへの委任と人の選択�
     kind: "hold", origin: { kind: "human", requestId: `${now}:hold:i`, evidence: [now] },
   });
   assert.equal(stay.plan.issues[1].action.kind, "practical");
+  assert.equal(protectedPlan.request.questions.row_stay_0_hold_alternative, undefined);
   assert.ok(protectedPlan.request.questions.row_stay_1.criteria.confirm_request);
   assert.equal(protectedPlan.request.questions.revisit_destination.criteria.revisit_4, undefined);
   const carry = decodePlan(protectedPlan, answers(protectedPlan.request, {
