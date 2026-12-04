@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
@@ -15,7 +16,7 @@ const figures = anchors.map(({ id }) => id);
 const trial: PreparedLocalJevStrategyTrial = {
   approval: {
     schemaVersion: "v34_local_trial_approval_v1", participantDialogueProfile: "participant_dialogue_v34_jev_strategy_trial",
-    runtimeVersion: "dialogue_v34_jev_strategy_v1", stateVersion: "dialogue_v34_state_v1", memoryVersion: "v34_memory_v1",
+    runtimeVersion: "dialogue_v34_jev_strategy_v2", stateVersion: "dialogue_v34_state_v1", memoryVersion: "v34_memory_v1",
     generationVersion: "terra_generation_v34_jev_strategy_v1", strategyPolicy: "v34_scoped_hold_carry_intervention_v1",
     comparisonProjectionVersion: "v34_comparison_projection_v1", approvedAt: observationMemo.observedAt,
     rotationMemory: rotationMemoryPin(),
@@ -46,6 +47,7 @@ const prior = createTrialMemory({
     figures: [figures[0]], status: "open", answer: null }],
 });
 const input: TrialTurnInput = { task: "図形の呼び名", publicTurns: dialogue, prior };
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
 function choices(request: JevChoiceInput, overrides: Readonly<Record<string, string>> = {}) {
   return Object.fromEntries(Object.entries(request.questions).map(([field, question]) => {
@@ -99,6 +101,16 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(repair.status, "published");
   assert.deepEqual(wire.slice(0, 2), wire.slice(2, 4));
   assert.equal(wire.length, 4);
+  assert.equal(sha256(wire[0]), "8e6adc916cfc314f9154ffa02223236237e1ae48cbbf2657ff1d0dcd9a65e859");
+  assert.equal(sha256(wire[1]), "949ec3f0266c17dadd5fb1e6567a413aebf14ecdb8eaa972d3fa926b6da99ca2");
+  const front = JSON.parse(wire[0]) as JevChoiceInput;
+  for (const [name, question] of Object.entries(front.questions)) {
+    if (!name.startsWith("hold_binding_")) continue;
+    question.instructions = "";
+    question.criteria = Object.fromEntries(Object.keys(question.criteria).map(label => [label, ""]));
+  }
+  // The same projection of the frozen 79ff1537 request keeps the question IDs and labels.
+  assert.equal(sha256(JSON.stringify(front)), "4ea272b7e257e139eae3e5ceae5b920cb7f92bb67593613652c1213a751906da");
   assert.equal(bypass.prepared.progress.qa[0].change, "updated");
   assert.equal(bypass.prepared.progress.qa[0].answer?.polarity, "yes");
   assert.match(wire[1], /後ろに長い台/);

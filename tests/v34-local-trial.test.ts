@@ -63,6 +63,7 @@ test("approval pins versions, own material and the prepared comparison; loading 
   const approval = approveLocalJevStrategyTrial(input, settings, approvedAt);
   const loaded = loadLocalJevStrategyTrial(JSON.parse(JSON.stringify(approval)), input);
   assert.equal(approval.participantDialogueProfile, V34_PARTICIPANT_PROFILE);
+  assert.equal(approval.runtimeVersion, "dialogue_v34_jev_strategy_v2");
   assert.equal(approval.approvedAt, approvedAt.toISOString());
   assert.equal(approval.progressMode, "facts_and_judgment");
   assert.deepEqual(approval.modelPin, settings.modelPin);
@@ -91,6 +92,9 @@ test("a stored approval pins the synthetic bytes, own board, comparison, and pro
   const { sha256: _sha256, ...body } = approval;
   const changed = { ...body, comparisonProjectionVersion: "unapproved-version" };
   assert.throws(() => loadLocalJevStrategyTrial({ ...changed, sha256: researchHash(changed) }, input),
+    /invalid_local_jev_strategy_approval/u);
+  const preWordingChange = { ...body, runtimeVersion: "dialogue_v34_jev_strategy_v1" };
+  assert.throws(() => loadLocalJevStrategyTrial({ ...preWordingChange, sha256: researchHash(preWordingChange) }, input),
     /invalid_local_jev_strategy_approval/u);
 });
 

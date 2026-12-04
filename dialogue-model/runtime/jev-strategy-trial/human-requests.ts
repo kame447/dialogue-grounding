@@ -79,12 +79,12 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
   );
   const holds = subjects.map((issue, index) => {
     const choices = choiceSet<RecognizedRequests["holds"][number] | null>(
-      `論点候補 ${issue.id} の判断保留を、他の論点・行き先と区別してください。相手自身が求めた場合は公開の根拠を選んでください。`,
+      `論点候補 ${issue.id} について、相手自身がこの点をいったん置くか後で扱うよう明示的に求めたかを、公開発話から判断してください。ここでは相手の求めの有無を選び、この点を保留するかどうかは計画で選びます。`,
       [
-        ["none", "この論点への明示の保留の求めは認定しない。", null],
+        ["none", "相手からこの点を置く明示の求めはない。未確定・確認中などの状態の報告や、質問・確認・説明だけならこれを選ぶ。", null],
         ...evidence.currentHuman.flatMap((quoteId, quoteIndex) => [
-          [`hold_${quoteIndex}`, `${quoteId} で相手自身がこの点の保留を求めた。`, { kind: "hold" as const, issue, quoteId }],
-          [`uncertain_${quoteIndex}`, `${quoteId} の求めがこの点を含むか判断できない。`, { kind: "uncertain" as const, issue, quoteId }],
+          [`hold_${quoteIndex}`, `${quoteId} で相手自身がこの点をいったん置くか後で扱うよう明示的に求めた。`, { kind: "hold" as const, issue, quoteId }],
+          [`uncertain_${quoteIndex}`, `${quoteId} で相手自身がこの点を置くか後で扱うよう明示的に求めたか、公開発話からは判断できない。`, { kind: "uncertain" as const, issue, quoteId }],
         ] as const),
       ],
     );
