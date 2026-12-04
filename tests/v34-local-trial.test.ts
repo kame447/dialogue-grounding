@@ -5,7 +5,7 @@ import { COMPARISON_MEMORY_VERSION, COMPARISON_VALIDATION_VERSION, comparisonPro
   "../dialogue-model/runtime/jev-strategy-trial/comparison.ts";
 import type { ComparisonBundleContent } from "../dialogue-model/runtime/jev-strategy-trial/comparison.ts";
 import { V34_PARTICIPANT_PROFILE } from "../dialogue-model/runtime/jev-strategy-trial/contract.ts";
-import { approveLocalJevStrategyTrial, loadLocalJevStrategyTrial } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
+import { approveLocalJevStrategyTrial, createLocalJevStrategyTrial, loadLocalJevStrategyTrial } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
 import type { LocalJevStrategyTrialSettings } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
 import { rotationInitialMemo } from "../dialogue-model/runtime/observation/rotation-memo.ts";
 import { projectOwnRotationMemory, rotationMemoryPin } from "../dialogue-model/runtime/stimuli/rotation-memory.ts";
@@ -142,4 +142,26 @@ test("the local approval requires the dated Jev response model ID", () => {
   const aliasRecord = { ...body, modelPin };
   assert.throws(() => loadLocalJevStrategyTrial({ ...aliasRecord, sha256: researchHash(aliasRecord) }, input),
     /invalid_local_jev_strategy_model_pin/u);
+});
+
+test("the approved local entry captures prestage and prepares the same plan the harness decodes", async () => {
+  const input = assets();
+  const approval = approveLocalJevStrategyTrial(input, settings, approvedAt);
+  const called: string[] = [];
+  const runtime = createLocalJevStrategyTrial(approval, input, {
+    jev: async (request, stage) => {
+      called.push(stage);
+      return Object.fromEntries(Object.entries(request.questions).map(([field, question]) => {
+        const labels = Object.keys(question.criteria);
+        return [field, { type: "choice", choice: labels[0],
+          probabilities: Object.fromEntries(labels.map((label, index) => [label, index === 0 ? 1 : 0])) }];
+      }));
+    },
+  });
+  const prepared = await runtime.prepareTurn({ task: "図形の呼び名を決める", publicTurns: [{ turn: 1, speaker: "human", text: "高さは？" }] });
+  assert.deepEqual(called, ["prestage"]);
+  assert.strictEqual(prepared.plan.request, prepared.planRequest);
+  assert.equal(prepared.recognition.status, "ok");
+  assert.match(prepared.prestageRequest.state, /比較|自側/u);
+  assert.doesNotMatch(JSON.stringify(prepared.prestageRequest), /synthetic trial prefix|synthetic-bank|base64/u);
 });

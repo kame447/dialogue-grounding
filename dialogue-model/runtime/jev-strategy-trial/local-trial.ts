@@ -17,6 +17,8 @@ import {
   V34_COMPARISON_PROJECTION, V34_GENERATION_VERSION, V34_MEMORY_VERSION, V34_PARTICIPANT_PROFILE,
   V34_RUNTIME_VERSION, V34_STATE_VERSION, V34_STRATEGY_POLICY,
 } from "./contract.ts";
+import { createTrialTurns } from "./turn.ts";
+import type { TrialTurnPorts } from "./turn.ts";
 
 const versions = {
   schemaVersion: "v34_local_trial_approval_v1",
@@ -155,4 +157,10 @@ export function loadLocalJevStrategyTrial(saved: unknown, assets: LocalJevStrate
   const approval = approvalRecord({ ...versions, approvedAt, ...pins, ...validateSettings(record) });
   if (!isDeepStrictEqual(saved, approval)) throw approvalError();
   return { approval, own, observationMemo, comparisonIndex };
+}
+
+/** Explicit local entry point. The caller supplies the already approved provider or capture ports. */
+export function createLocalJevStrategyTrial(saved: unknown, assets: LocalJevStrategyTrialAssets, ports: TrialTurnPorts) {
+  const prepared = loadLocalJevStrategyTrial(saved, assets);
+  return { approval: prepared.approval, ...createTrialTurns(prepared, ports) };
 }
