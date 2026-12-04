@@ -73,6 +73,7 @@ const MODES = {
   elimination: '他の名前・対象との区別から、この対象の呼び名として採る。',
 } satisfies Record<AgreementMode, string>;
 const MAY_PROPOSE = '相手の発話と自分側の特徴から、この対象を他の候補と区別でき、呼び名を提案できる。完全な一致は要らず、消去法・相手の明示・実用上の呼び名も含む。名前の内容はここでは決めない。';
+const nameKey = (name: string) => name.normalize('NFKC').trim();
 
 /**
  * Retain v30's Jev decisions (33935443: v26/plan.ts, turn.ts, naming-gate.ts). Validate the public
@@ -82,9 +83,8 @@ export function buildNamingMenu(input: Readonly<{
   figures: readonly FigureId[];
   evidence: EvidenceTable;
   ledger: NamingLedger;
-  eliminationIdentified?: FigureId | null;
 }>): NamingMenu {
-  const { evidence, ledger, figures, eliminationIdentified } = input;
+  const { evidence, ledger, figures } = input;
   const proposals = recordNamingGrounds(emptyNamingLedger(), evidence, [...ledger.proposals, ...evidence.namingGrounds]).proposals;
   const publicHuman = Object.values(evidence.quotes).filter((quote): quote is QuoteRef => quote?.speaker === 'human');
   return Object.freeze([...new Set(figures)].map(figureId => {
@@ -105,24 +105,29 @@ export function buildNamingMenu(input: Readonly<{
       }
     } else {
       add('may_propose', MAY_PROPOSE, { kind: 'may_propose', figureId });
-      const withdrawal = ledger.withdrawals.filter(row => row.agreement.proposal.figureId === figureId).at(-1);
-      const withdrawnSource = withdrawal && evidence.quotes[withdrawal.evidenceQuoteId];
+      const withdrawals = ledger.withdrawals.filter(row => row.agreement.proposal.figureId === figureId);
+      const lastWithdrawal = withdrawals.at(-1);
       proposals.forEach((proposal, index) => {
         if (proposal.figureId !== figureId) return;
-        const sameWithdrawnName = withdrawal && proposal.name.normalize('NFKC').trim() === withdrawal.agreement.proposal.name.normalize('NFKC').trim();
+        const name = nameKey(proposal.name);
+        const withdrawal = withdrawals.filter(row => nameKey(row.agreement.proposal.name) === name).at(-1);
+        const withdrawnSource = withdrawal && evidence.quotes[withdrawal.evidenceQuoteId];
+        const isWithdrawnProposal = withdrawals.some(row => proposalKey(row.agreement.proposal) === proposalKey(proposal));
         for (const reply of publicHuman) {
-          const validTiming = proposal.proposedBy === 'human' ? reply.id === proposal.quoteId : reply.turn > proposal.turn;
-          if (!validTiming) continue;
-          if (withdrawal && reply.turn <= withdrawal.agreement.turn) continue;
-          if (sameWithdrawnName) {
+          const sameProposal = proposal.proposedBy === 'human' && reply.id === proposal.quoteId;
+          const laterReply = (proposal.proposedBy === 'ai' || isWithdrawnProposal) && reply.turn > proposal.turn;
+          if (!sameProposal && !laterReply) continue;
+          if (lastWithdrawal && reply.turn <= lastWithdrawal.agreement.turn) continue;
+          if (withdrawal) {
             const isFresh = withdrawnSource
               ? reply.turn > withdrawnSource.turn || (reply.turn === withdrawnSource.turn && reply.start >= withdrawnSource.end)
               : reply.turn > withdrawal.turn;
             if (!isFresh) continue;
           }
-          const basis = proposal.proposedBy === 'human' ? '相手自身の公開の提案' : '相手がAIの公開の提案を受け入れた発話';
+          const basis = sameProposal ? '相手自身の公開の提案'
+            : proposal.proposedBy === 'human' ? '相手が以前の自分の案を再び採ることを求めた発話'
+            : '相手がAIの公開の提案を受け入れた発話';
           for (const mode of Object.keys(MODES) as AgreementMode[]) {
-            if (mode === 'elimination' && figureId !== eliminationIdentified) continue;
             add(`agree_${mode}_${index + 1}_${reply.id}`, `提案 ${proposal.quoteId} の「${proposal.name}」への合意。根拠 ${reply.id} は${basis}であり、${MODES[mode]}`,
               { kind: 'agree', figureId, proposal, evidenceQuoteId: reply.id, mode });
           }

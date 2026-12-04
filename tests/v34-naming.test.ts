@@ -21,9 +21,10 @@ const events = [
 const q = (index: number): QuoteId => `q_${events[index].turn}_0_${events[index].text.length}`;
 const unregistered = emptyNamingLedger();
 
-function findChoice<T extends 'agree' | 'retract'>(menu: NamingMenu, kind: T, evidenceQuoteId: QuoteId) {
+function findChoice<T extends 'agree' | 'retract'>(menu: NamingMenu, kind: T, evidenceQuoteId: QuoteId, proposalQuoteId?: QuoteId) {
   const match = Object.entries(menu[0].byLabel).find(([, choice]) =>
-    choice.kind === kind && 'evidenceQuoteId' in choice && choice.evidenceQuoteId === evidenceQuoteId);
+    choice.kind === kind && 'evidenceQuoteId' in choice && choice.evidenceQuoteId === evidenceQuoteId &&
+    (!proposalQuoteId || (choice.kind === 'agree' && choice.proposal.quoteId === proposalQuoteId)));
   assert.ok(match);
   return decodeNamingChoice(menu, menu[0].figureId, match[0]) as Extract<NamingChoice, { kind: T }>;
 }
@@ -54,7 +55,7 @@ test('select named actions from the same menu and readopt with fresh evidence fr
   assert.ok(Object.isFrozen(nextMenu[0].byLabel));
   assert.equal(decodeNamingChoice(nextMenu, 's1', 'toString'), undefined);
   assert.ok(!Object.values(nextMenu[0].byLabel).some(choice => choice.kind === 'agree' && choice.evidenceQuoteId === q(0)));
-  const readopt = findChoice(nextMenu, 'agree', q(4));
+  const readopt = findChoice(nextMenu, 'agree', q(4), q(4));
   const next = applyNamingChoices(withdrawn, [readopt], 8);
   assert.equal(currentNamingAgreement(next, 's1')?.evidenceQuoteId, q(4));
   assert.deepEqual(next.agreements.map(row => [row.turn, row.proposal.quoteId]), [[2, q(0)], [8, q(4)]]);
@@ -69,13 +70,45 @@ test('proposal speaker and public lexical grounding determine menu provenance be
   assert.deepEqual(ledger.proposals.map(({ proposedBy, quoteId }) => [proposedBy, quoteId]), [
     ['human', q(0)], ['ai', q(1)],
   ]);
-  const menu = buildNamingMenu({ evidence, ledger, figures: ['s1'], eliminationIdentified: 's2' });
+  const menu = buildNamingMenu({ evidence, ledger, figures: ['s1'] });
   const choices = Object.values(menu[0].byLabel).filter(choice => choice.kind === 'agree');
-  assert.ok(!choices.some(choice => choice.mode === 'elimination'));
+  const elimination = choices.find(choice => choice.mode === 'elimination' && choice.evidenceQuoteId === q(0));
+  assert.ok(elimination);
+  assert.equal(currentNamingAgreement(applyNamingChoices(ledger, [elimination], 4), 's1')?.mode, 'elimination');
   assert.ok(choices.some(choice => choice.proposal.proposedBy === 'ai' && choice.evidenceQuoteId === q(2)));
   assert.ok(!choices.some(choice => choice.proposal.proposedBy === 'ai' && choice.evidenceQuoteId === q(0)));
 
   const mayPropose = decodeNamingChoice(menu, 's1', 'may_propose');
   assert.ok(mayPropose);
   assert.deepEqual(applyNamingChoices(ledger, [mayPropose], 4), ledger);
+});
+
+test('fresh re-adoption evidence can refer to either proposer’s original name', () => {
+  const span = (event: PublicTurn): QuoteId => `q_${event.turn}_0_${event.text.length}`;
+  const acceptance = { turn: 2, speaker: 'human', text: 'その名前に賛成です。' } as const;
+  const publication = { turn: 3, speaker: 'ai', text: 'それで決めましょう。' } as const;
+  const withdrawal = { turn: 4, speaker: 'human', text: 'その名前は取り消します。' } as const;
+  const withdrawn = { turn: 5, speaker: 'ai', text: '了解です。' } as const;
+  const renewed = { turn: 6, speaker: 'human', text: 'さっき取り消した名前でお願いします。' } as const;
+  for (const speaker of ['human', 'ai'] as const) {
+    const original = { turn: 1, speaker, text: '舟にしましょう。' };
+    const originalPrefix = speaker === 'ai' ? [original, acceptance] : [original];
+    const originalEvidence = buildEvidenceTable({
+      publicTurns: originalPrefix, namingGrounds: [{ source: span(original), name: '舟', figureId: 's1' }],
+    });
+    const firstMenu = buildNamingMenu({ evidence: originalEvidence, ledger: unregistered, figures: ['s1'] });
+    const choice = findChoice(firstMenu, 'agree', span(originalPrefix.at(-1)!));
+    const firstAgreement = applyNamingChoices(unregistered, [choice], 3);
+    const withdrawalPrefix = [...originalPrefix, publication, withdrawal];
+    const withdrawalEvidence = buildEvidenceTable({ publicTurns: withdrawalPrefix, quotes: namingSourceIds(firstAgreement) });
+    const withdrawalMenu = buildNamingMenu({ evidence: withdrawalEvidence, ledger: firstAgreement, figures: ['s1'] });
+    const retraction = findChoice(withdrawalMenu, 'retract', span(withdrawal));
+    const ledger = applyNamingChoices(firstAgreement, [retraction], 5);
+    const evidence = buildEvidenceTable({ publicTurns: [...withdrawalPrefix, withdrawn, renewed], quotes: namingSourceIds(ledger) });
+    const menu = buildNamingMenu({ evidence, ledger, figures: ['s1'] });
+    assert.ok(!Object.values(menu[0].byLabel).some(row => row.kind === 'agree' && row.evidenceQuoteId === span(withdrawal)));
+    const again = findChoice(menu, 'agree', span(renewed), span(original));
+    assert.equal(again.proposal.proposedBy, speaker);
+    assert.equal(currentNamingAgreement(applyNamingChoices(ledger, [again], 7), 's1')?.evidenceQuoteId, span(renewed));
+  }
 });
