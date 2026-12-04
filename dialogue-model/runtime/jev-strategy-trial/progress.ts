@@ -1,0 +1,155 @@
+import type { FigureId, OwnConstrual } from '../v26/contract.ts';
+import type { Referents } from './attention.ts';
+import type { EvidenceTable, IssueRef, MentionId, QuoteId, UnlocatedQuote, VerifiedQa } from './evidence.ts';
+import { issueTrialFacts } from './memory.ts';
+import type { IssueTrialFacts, TrialMemory } from './memory.ts';
+import { currentNamingAgreement, recordNamingGrounds } from './naming.ts';
+import type { NamingAgreement, NamingProposal, NamingWithdrawal } from './naming.ts';
+
+export type ReferentSnapshot =
+  | Readonly<{ status: 'unavailable' | 'not_applicable' }>
+  | Readonly<{ status: 'recorded'; throughTurn: number; values: Referents; unknown: readonly MentionId[] }>;
+type MentionReading =
+  | Readonly<{ status: 'unavailable' | 'not_applicable' | 'unknown' }>
+  | Readonly<{ status: 'recorded'; throughTurn: number; figures: readonly FigureId[] }>;
+export type ReferentFact = Readonly<{
+  id: MentionId;
+  quoteId: QuoteId;
+  before: MentionReading;
+  after: MentionReading;
+  change: 'changed' | 'unchanged' | 'unavailable' | 'not_applicable' | 'unknown';
+}>;
+export type OwnObservationFact =
+  | Readonly<{ status: 'unavailable' | 'not_applicable' | 'unchanged' }>
+  | Readonly<{ status: 'updated'; updates: readonly Readonly<{
+    id: string;
+    before: OwnConstrual | null;
+    after: OwnConstrual;
+    triggerQuoteIds: readonly QuoteId[];
+  }>[] }>;
+export type ProgressQaFact = VerifiedQa & Readonly<{ change: 'new' | 'updated' | 'unchanged' | 'unavailable' }>;
+export type ProgressNamingFact = Readonly<{
+  figureId: FigureId;
+  proposals: readonly NamingProposal[];
+  agreement: NamingAgreement | null;
+  lastWithdrawal: NamingWithdrawal | null;
+}>;
+export type IssueProgressFact = Readonly<{
+  issue: IssueRef;
+  quoteIds: readonly QuoteId[];
+  unlocatedEvidence?: readonly UnlocatedQuote[];
+  questionIds: readonly string[];
+  namingFigureIds: readonly FigureId[];
+  mentionIds: readonly MentionId[];
+  latestAiQuoteIds: readonly QuoteId[];
+  trial: IssueTrialFacts | null;
+}>;
+export type ProgressFacts = Readonly<{
+  qa: readonly ProgressQaFact[];
+  naming: readonly ProgressNamingFact[];
+  referents: readonly ReferentFact[];
+  ownObservation: OwnObservationFact;
+  latestAi: QuoteId | null;
+  issueFacts: readonly IssueProgressFact[];
+}>;
+export type ProgressInput = Readonly<{
+  evidence: EvidenceTable;
+  memory: TrialMemory;
+  previousQa?: readonly VerifiedQa[] | null;
+  figures?: readonly FigureId[];
+  referents?: Readonly<{ before: ReferentSnapshot; after: ReferentSnapshot }>;
+  ownObservation?: OwnObservationFact;
+}>;
+
+function readMention(snapshot: ReferentSnapshot, id: MentionId, quoteTurn: number): MentionReading {
+  if (snapshot.status !== 'recorded') return { status: snapshot.status };
+  if (snapshot.throughTurn < quoteTurn) return { status: 'not_applicable' };
+  if (snapshot.unknown.includes(id)) return { status: 'unknown' };
+  const figures = Object.hasOwn(snapshot.values, id) ? snapshot.values[id] : undefined;
+  return figures ? { status: 'recorded', throughTurn: snapshot.throughTurn, figures: [...figures] } : { status: 'unavailable' };
+}
+
+function sameFigureSet(first: readonly FigureId[], second: readonly FigureId[]): boolean {
+  const previous = new Set(first);
+  const current = new Set(second);
+  return previous.size === current.size && [...previous].every(figure => current.has(figure));
+}
+
+function mentionChange(before: MentionReading, after: MentionReading): ReferentFact['change'] {
+  if (before.status === 'not_applicable' || after.status === 'not_applicable') return 'not_applicable';
+  if (before.status === 'unavailable' || after.status === 'unavailable') return 'unavailable';
+  if (before.status !== 'recorded' || after.status !== 'recorded') return 'unknown';
+  return sameFigureSet(before.figures, after.figures) ? 'unchanged' : 'changed';
+}
+
+function answerSignature(answer: VerifiedQa['answer']): readonly string[] {
+  if (!answer) return [];
+  return answer.polarity === 'mixed'
+    ? [answer.polarity, answer.yesQuoteId, answer.noQuoteId]
+    : [answer.polarity, answer.quoteId];
+}
+
+/** Material for the separate judgment questions; a change in recorded facts carries no judgment of shared progress. */
+export function buildProgressFacts(input: ProgressInput): ProgressFacts {
+  const { evidence, memory, referents, ownObservation = { status: 'unavailable' } } = input;
+  const previousQa = input.previousQa === undefined ? memory.qa : input.previousQa;
+  const prior = new Map(previousQa?.map(row => [row.id, row]));
+  const qa = evidence.qa.map((row): ProgressQaFact => {
+    const before = prior.get(row.id);
+    if (previousQa === null) return { ...row, change: 'unavailable' };
+    if (!before) return { ...row, change: 'new' };
+    const same = before.status === row.status && before.questionQuoteId === row.questionQuoteId &&
+      before.issueId === row.issueId && before.attemptId === row.attemptId && sameFigureSet(before.figures, row.figures) &&
+      JSON.stringify([answerSignature(before.answer), ...(before.previousAnswers ?? []).map(answerSignature)]) ===
+      JSON.stringify([answerSignature(row.answer), ...(row.previousAnswers ?? []).map(answerSignature)]);
+    return { ...row, change: same ? 'unchanged' : 'updated' };
+  });
+
+  const figureIds = new Set(input.figures ?? [
+    ...evidence.existingIssues.flatMap(issue => issue.figures),
+    ...evidence.namingGrounds.map(ground => ground.figureId),
+    ...memory.naming.proposals.map(proposal => proposal.figureId),
+  ]);
+  // Current public grounds are part of this hand's facts. The stored ledger still determines agreement and withdrawal.
+  const { proposals } = recordNamingGrounds(memory.naming, evidence, evidence.namingGrounds);
+  const naming = [...figureIds].map((figureId): ProgressNamingFact => ({
+    figureId,
+    proposals: proposals.filter(proposal => proposal.figureId === figureId),
+    agreement: currentNamingAgreement(memory.naming, figureId) ?? null,
+    lastWithdrawal: memory.naming.withdrawals.filter(row => row.agreement.proposal.figureId === figureId).at(-1) ?? null,
+  }));
+
+  const mentionFacts = Object.entries(evidence.mentions).flatMap(([key, quoteId]): ReferentFact[] => {
+    const quote = quoteId && evidence.quotes[quoteId];
+    if (!quoteId || !quote) return [];
+    const id = key as MentionId;
+    const before = readMention(referents?.before ?? { status: 'unavailable' }, id, quote.turn);
+    const after = readMention(referents?.after ?? { status: 'unavailable' }, id, quote.turn);
+    return [{ id, quoteId, before, after, change: mentionChange(before, after) }];
+  });
+
+  function issueFacts(issue: IssueRef, sources: readonly QuoteId[], figures: readonly FigureId[], unlocatedEvidence?: readonly UnlocatedQuote[]): IssueProgressFact {
+    const related = evidence.links.filter(link => link.issue.kind === issue.kind && link.issue.id === issue.id && link.relation !== 'unrelated');
+    const quoteIds = [...new Set([...sources, ...related.map(link => link.quoteId)])];
+    const latestAiTurn = evidence.latestAi && evidence.quotes[evidence.latestAi]?.turn;
+    const latestAiQuoteIds = quoteIds.filter(id => {
+      const quote = evidence.quotes[id];
+      return quote?.speaker === 'ai' && quote.turn === latestAiTurn;
+    });
+    return {
+      issue, quoteIds, ...(unlocatedEvidence && { unlocatedEvidence }),
+      questionIds: issue.kind === 'existing' ? qa.filter(row => row.issueId === issue.id).map(row => row.id) : [],
+      namingFigureIds: figures.filter(id => figureIds.has(id)),
+      mentionIds: mentionFacts.filter(fact => quoteIds.includes(fact.quoteId)).map(fact => fact.id),
+      latestAiQuoteIds,
+      trial: issue.kind === 'existing' ? issueTrialFacts(memory, issue.id, qa) : null,
+    };
+  }
+  return {
+    qa, naming, referents: mentionFacts, ownObservation, latestAi: evidence.latestAi,
+    issueFacts: [
+      ...evidence.existingIssues.map(issue => issueFacts({ kind: 'existing', id: issue.id }, issue.evidence, issue.figures, issue.unlocatedEvidence)),
+      ...evidence.localIssues.map(issue => issueFacts({ kind: 'local', id: issue.id }, [issue.quoteId], [])),
+    ],
+  };
+}
