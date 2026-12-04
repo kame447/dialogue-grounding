@@ -1,0 +1,154 @@
+import type { FigureId } from '../v26/contract.ts';
+import type { WorkTarget } from './attention.ts';
+import { V34_MEMORY_VERSION } from './contract.ts';
+import type { EvidenceIssue, QuoteId, VerifiedQa } from './evidence.ts';
+import { currentNamingAgreement, emptyNamingLedger } from './naming.ts';
+import type { NamingLedger } from './naming.ts';
+
+export type TrialOrigin =
+  | Readonly<{ kind: 'ai' }>
+  | Readonly<{ kind: 'human'; requestId: string; evidence: readonly QuoteId[] }>;
+type AttemptRecord = Readonly<{ id: string; turn: number; evidence: readonly QuoteId[] }>;
+export type TrialAttempt = AttemptRecord & (
+  | Readonly<{ kind: 'observation' }>
+  | Readonly<{ kind: 'in_progress' }>
+  | Readonly<{ kind: 'repair_now' | 'consult' | 'practical' | 'revisit' }>
+  | Readonly<{ kind: 'hold'; origin: TrialOrigin }>
+  | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
+);
+export type IssueResolution = Readonly<{ turn: number; evidence: readonly [QuoteId, ...QuoteId[]] }>;
+export type ParentAgreementRef = Readonly<{ figureId: FigureId; name: string; agreementTurn: number }>;
+export type ParentCoverage = Readonly<{
+  turn: number;
+  decision: 'covered' | 'keep_open';
+  parents: readonly ParentAgreementRef[];
+}>;
+export type TrialIssue = EvidenceIssue & Readonly<{
+  attempts: readonly TrialAttempt[];
+  resolution: IssueResolution | null;
+  parentCoverage: readonly ParentCoverage[];
+}>;
+export type TrialMemory = Readonly<{
+  version: typeof V34_MEMORY_VERSION;
+  issues: readonly TrialIssue[];
+  qa: readonly VerifiedQa[];
+  naming: NamingLedger;
+}>;
+export type TrialUpdates = Readonly<{
+  newIssues?: readonly EvidenceIssue[];
+  evidence?: readonly Readonly<{ issueId: string; quoteIds: readonly QuoteId[] }>[];
+  attempts?: readonly Readonly<{ issueId: string; attempt: TrialAttempt }>[];
+  resolutions?: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
+  parentCoverage?: readonly Readonly<{ issueId: string; coverage: ParentCoverage }>[];
+  qa?: readonly VerifiedQa[];
+  naming?: NamingLedger;
+}>;
+
+export function createTrialMemory(updates: TrialUpdates = {}): TrialMemory {
+  return applyTrialUpdates({ version: V34_MEMORY_VERSION, issues: [], qa: [], naming: emptyNamingLedger() }, updates);
+}
+
+function copyAttempt(attempt: TrialAttempt): TrialAttempt {
+  const base = { id: attempt.id, turn: attempt.turn, evidence: Object.freeze([...attempt.evidence]) };
+  if (attempt.kind === 'hold' || attempt.kind === 'carry') {
+    const origin: TrialOrigin = attempt.origin.kind === 'ai'
+      ? Object.freeze({ kind: 'ai' })
+      : Object.freeze({ ...attempt.origin, evidence: Object.freeze([...attempt.origin.evidence]) });
+    if (attempt.kind === 'carry') return Object.freeze({ ...base, kind: attempt.kind, origin, destination: Object.freeze({ ...attempt.destination }) });
+    return Object.freeze({ ...base, kind: attempt.kind, origin });
+  }
+  return Object.freeze({ ...base, kind: attempt.kind });
+}
+
+/** Apply records from explicit actions. Evidence, observations, answering, coverage and resolution are independent. */
+export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): TrialMemory {
+  const issues = new Map(memory.issues.map(issue => [issue.id, issue]));
+  function update(issueId: string, changes: (issue: TrialIssue) => Partial<TrialIssue>): void {
+    const issue = issues.get(issueId);
+    if (!issue) throw new TypeError('unknown_v34_trial_issue');
+    issues.set(issueId, Object.freeze({ ...issue, ...changes(issue) }));
+  }
+  for (const issue of updates.newIssues ?? []) {
+    if (issues.has(issue.id)) continue;
+    issues.set(issue.id, Object.freeze({
+      ...issue, figures: Object.freeze([...issue.figures]), evidence: Object.freeze([...new Set(issue.evidence)]),
+      attempts: Object.freeze([]), resolution: null, parentCoverage: Object.freeze([]),
+    }));
+  }
+  for (const { issueId, quoteIds } of updates.evidence ?? []) {
+    update(issueId, issue => ({ evidence: Object.freeze([...new Set([...issue.evidence, ...quoteIds])]) }));
+  }
+  for (const { issueId, attempt } of updates.attempts ?? []) {
+    update(issueId, issue => issue.attempts.some(item => item.id === attempt.id)
+      ? {} : { attempts: Object.freeze([...issue.attempts, copyAttempt(attempt)]) });
+  }
+  for (const { issueId, resolution } of updates.resolutions ?? []) {
+    update(issueId, () => ({
+      resolution: Object.freeze({ turn: resolution.turn, evidence: Object.freeze([...resolution.evidence] as [QuoteId, ...QuoteId[]]) }),
+    }));
+  }
+  for (const { issueId, coverage } of updates.parentCoverage ?? []) {
+    update(issueId, issue => {
+      if (issue.parentCoverage.some(row => row.turn === coverage.turn)) return {};
+      const parents = Object.freeze(coverage.parents.map(parent => Object.freeze({ ...parent })));
+      return { parentCoverage: Object.freeze([...issue.parentCoverage, Object.freeze({ ...coverage, parents })]) };
+    });
+  }
+  const qa = new Map(memory.qa.map(row => [row.id, row]));
+  for (const row of updates.qa ?? []) {
+    qa.set(row.id, Object.freeze({ ...row, figures: Object.freeze([...row.figures]), answer: row.answer && Object.freeze({ ...row.answer }) }));
+  }
+  return Object.freeze({
+    version: memory.version,
+    issues: Object.freeze([...issues.values()]),
+    qa: Object.freeze([...qa.values()]),
+    naming: updates.naming ?? memory.naming,
+  });
+}
+
+export function buildParentCoverageBasis(ledger: NamingLedger, figures: readonly FigureId[]): readonly ParentAgreementRef[] | null {
+  const parents: ParentAgreementRef[] = [];
+  for (const figureId of new Set(figures)) {
+    const agreement = currentNamingAgreement(ledger, figureId);
+    if (!agreement) return null;
+    parents.push(Object.freeze({ figureId, name: agreement.proposal.name, agreementTurn: agreement.turn }));
+  }
+  return parents.length ? Object.freeze(parents) : null;
+}
+
+/** Preserve the original decision when an upper-level name changes and expose its current applicability. */
+export function currentParentCoverage(issue: TrialIssue, ledger: NamingLedger): ParentCoverage | null {
+  const latest = issue.parentCoverage.at(-1);
+  return latest?.parents.length && latest.parents.every(parent => {
+    const agreement = currentNamingAgreement(ledger, parent.figureId);
+    return agreement?.turn === parent.agreementTurn && agreement.proposal.name === parent.name;
+  }) ? latest : null;
+}
+
+export type TrialAttemptFact = Readonly<{
+  attempt: TrialAttempt;
+  questions: readonly Readonly<{ id: string; status: VerifiedQa['status'] }>[];
+}>;
+export type IssueTrialFacts = Readonly<{
+  issueId: string;
+  attempts: readonly TrialAttemptFact[];
+  lastWork: TrialAttempt | null;
+  otherWorkSinceLast: readonly Readonly<{ issueId: string; attemptId: string; turn: number }>[];
+  parentCoverage: ParentCoverage | null;
+}>;
+
+/** Bind QA to the exact attempt (be66eb79: v26/memory.ts). Later work is visible as a fact of its own (f67f441b: v26/scope-progress-revisit.ts). */
+export function issueTrialFacts(memory: TrialMemory, issueId: string, qa: readonly VerifiedQa[] = memory.qa): IssueTrialFacts | null {
+  const issue = memory.issues.find(row => row.id === issueId);
+  if (!issue) return null;
+  const lastWork = issue.attempts.filter(row => row.kind !== 'observation').at(-1) ?? null;
+  const attempts = issue.attempts.map(attempt => ({
+    attempt,
+    questions: qa.filter(row => row.issueId === issueId && row.attemptId === attempt.id)
+      .map(({ id, status }) => ({ id, status })),
+  }));
+  const otherWorkSinceLast = lastWork ? memory.issues.flatMap(row => row.id === issueId ? [] : row.attempts
+    .filter(attempt => attempt.kind !== 'observation' && attempt.kind !== 'hold' && attempt.kind !== 'carry' && attempt.turn > lastWork.turn)
+    .map(attempt => ({ issueId: row.id, attemptId: attempt.id, turn: attempt.turn }))) : [];
+  return { issueId, attempts, lastWork, otherWorkSinceLast, parentCoverage: currentParentCoverage(issue, memory.naming) };
+}
