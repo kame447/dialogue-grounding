@@ -12,7 +12,14 @@ import { buildProgressFacts } from "../dialogue-model/runtime/jev-strategy-trial
 const figures = ["s1", "s2", "s3", "s4"] as const;
 const comparison: ComparisonProjection = {
   guide: "自側",
-  figures: { s1: { profile: [["m1", "肩が低い"]] }, s2: {}, s3: {}, s4: {} },
+  figures: {
+    s1: {
+      profile: [["m1", "肩が低い"]],
+      edge: [["m2", "鳥に似ている", "hypothesis"], ["m3", "右の端が尖る"]],
+      base: [["m4", "下の辺が水平"]],
+    },
+    s2: {}, s3: {}, s4: {},
+  },
   differenceTexts: ["s2には長い台"],
   pairDifferences: [],
   relations: [],
@@ -118,6 +125,9 @@ test("一つの行き先、二つの起点、訂正と持ち越し、非適用�
   });
   assert.match(prepared.request.questions.turn_plan.instructions, /rootDestinations\.turn_plan/);
   assert.match(prepared.request.questions.advance_destination.instructions, /turn_plan で advance/);
+  assert.match(prepared.request.questions.advance_destination.criteria.advance_0, /図形 s1（自側の観察 肩が低い 右の端が尖る）/);
+  assert.doesNotMatch(prepared.request.questions.advance_destination.criteria.advance_0, /鳥に似ている|下の辺が水平/);
+  assert.match(prepared.request.questions.advance_destination.criteria.advance_1, /図形 s2 へ/);
   assert.match(prepared.request.questions.at_advance_6.instructions, /turn_plan で advance、対応する advance_destination で advance_6/);
   assert.equal(prepared.request.questions.row_advance_6_1.criteria.in_progress, undefined);
   assert.equal(prepared.request.questions.row_advance_6_1.criteria.repair_before_revisit, undefined);

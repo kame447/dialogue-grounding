@@ -133,6 +133,17 @@ function isDestination(subject: PlanSubject, destination: TrialWorkTarget): bool
   }
 }
 
+function advanceTargetLabel(destination: WorkTarget, comparison: ComparisonProjection): string {
+  const label = targetLabel(destination);
+  if (destination.kind !== "figure") return label;
+  const aspects = comparison.figures[destination.figureId] ?? {};
+  const observations = Object.values(aspects).flatMap(notes => {
+    const observed = notes.find(([, text, status]) => status === undefined && text.length <= 100);
+    return observed ? [observed[1]] : [];
+  }).slice(0, 2);
+  return observations.length ? `${label}（自側の観察 ${observations.join(" ")}）` : label;
+}
+
 type HoldAlternative = Readonly<{ field: string; menu: ReturnType<typeof choiceSet<Alternative>> }>;
 type ConfiguredAction = Readonly<{
   subject: PlanSubject;
@@ -346,7 +357,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
           subject.id === destination.issueId && holdOrigin(requests, subject))) return;
         const sources = subjects.filter(subject => !isDestination(subject, destination));
         if (sources.length) {
-          branch(`advance_${index}`, `一つ以上の未決を残し ${targetLabel(destination)} へ実際に進む。進行優先。`, { kind: "advance", destination }, sources);
+          branch(`advance_${index}`, `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`, { kind: "advance", destination }, sources);
         }
         if (destination.kind === "issue" && subjects.some(subject => subject.id === destination.issueId && subject.ref.kind === "existing")) {
           branch(`revisit_${index}`, `以前に扱ってからいったん離れた ${targetLabel(destination)} に戻り、解消に取り組む。`, { kind: "revisit", destination });
