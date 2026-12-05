@@ -113,7 +113,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(detail.questions.turn_plan, undefined);
   assert.deepEqual(Object.keys(detail.questions), [
     "source_advance_1", "row_advance_1_0", "row_advance_1_1", "at_advance_1",
-    "resolve_basis_0", "correction_basis_0", "resolve_basis_1", "correction_basis_1",
+    "resolve_basis_0", "resolve_saved_quote_0", "correction_basis_0", "resolve_basis_1", "correction_basis_1",
   ]);
   assert.deepEqual(JSON.parse(detail.state).selectedPlan.root, bypass.selected.plan.root);
   const front = JSON.parse(wire[0]) as JevChoiceInput;

@@ -95,6 +95,45 @@ test("前段が選んだ過去と現在の引用を、関係ごとに計画へ�
   assert.deepEqual(selected.plan.replies, [{ quoteId: now, kind: "answer" }]);
 });
 
+test("収録済みの旧引用を詳細段で当ターンの解消根拠と組み合わせる", () => {
+  const publicTurns = [
+    { turn: 1, speaker: "human", text: "台の右端は水平です。" },
+    { turn: 2, speaker: "ai", text: "角は丸いです。端を見ましょう。" },
+    { turn: 3, speaker: "human", text: "右端は私の図でも水平です。" },
+  ] as const;
+  const [first, second, current] = publicTurns.map(({ turn, text }) => `q_${turn}_0_${text.length}` as const);
+  const mention = "q_3_0_2";
+  const table = buildEvidenceTable({
+    publicTurns,
+    existingIssues: [
+      { id: "i", point: "台の照合", figures: ["s1"], evidence: [first, second] },
+      { id: "j", point: "別の論点", figures: ["s2"], evidence: [] },
+    ],
+    mentions: [mention],
+  });
+  const recognition = recognitionRequest(table, false);
+  const front = recognition.request.questions;
+  assert.equal(front[`link_0_${first}`], undefined);
+  assert.equal(front.link_0_q_2_0_7, undefined);
+  assert.ok(front[`link_0_${second}`]);
+  assert.ok(front[`link_0_${mention}`]);
+  const recognized = recognition.decode(answers(recognition.request, { [`link_0_${current}`]: "possible_resolution" }));
+  const prepared = plan(recognized);
+  assert.equal(prepared.routeRequest.questions.resolve_saved_quote_0, undefined);
+  const details = prepared.prepareDetails(answers(prepared.routeRequest, { turn_plan: "stay" }));
+  assert.deepEqual(Object.keys(details.request.questions.resolve_saved_quote_0.criteria), ["none", first, second]);
+  assert.equal(details.request.questions.resolve_saved_quote_1, undefined);
+
+  const bases = JSON.parse(details.request.state).resolutionBases as Record<string, string[]>;
+  const basisFor = (ids: string[]) => Object.keys(bases).find(key => JSON.stringify(bases[key]) === JSON.stringify(ids))!;
+  const select = (primary: string[], saved: string) => details.decode(answers(details.request, {
+    row_stay_0: "resolve", resolve_basis_0: basisFor(primary), resolve_saved_quote_0: saved,
+  })).plan.issues[0].action;
+  assert.deepEqual(select([current], first), { kind: "resolve", evidence: [current, first] });
+  assert.deepEqual(select([first, second, current], "none"), { kind: "resolve", evidence: [first, second, current] });
+  assert.deepEqual(select([first, second, current], first), { kind: "resolve", evidence: [first, second, current] });
+});
+
 test("一つの行き先、二つの起点、訂正と持ち越し、非適用の条件欄", () => {
   const prepared = plan(recognize({ reply_0: "answer" }));
   const labels = { turn_plan: "advance", advance_destination: "advance_6", source_advance_6: "s0_carry_else_repair_now",

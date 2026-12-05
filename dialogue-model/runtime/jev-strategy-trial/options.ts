@@ -26,7 +26,10 @@ const relationCriteria: Readonly<Record<IssueRelation, string>> = {
 type RelationQuestion = Readonly<{ issue: IssueRef; quoteId: QuoteId; question: ChoiceQuestion }>;
 
 export function buildIssueRelationQuestions(evidence: EvidenceTable): Readonly<Record<string, RelationQuestion>> {
-  const quoteIds = Object.values(evidence.quotes).flatMap(quote => quote ? [quote.id] : []);
+  const currentHumanTurns = new Set(evidence.currentHuman.map(id => evidence.quotes[id]?.turn));
+  const quoteIds = Object.values(evidence.quotes).flatMap(quote =>
+    quote && (quote.id === evidence.latestAi || (quote.speaker === "human" && currentHumanTurns.has(quote.turn)))
+      ? [quote.id] : []);
   return Object.fromEntries(evidence.existingIssues.flatMap(({ id, point }, index) => quoteIds.map(quoteId => [
     `link_${index}_${quoteId}`,
     {
@@ -106,23 +109,29 @@ export type ResolutionBasis = readonly [QuoteId, ...QuoteId[]];
 
 export function resolutionBases(evidence: EvidenceTable): Readonly<Record<string, ResolutionBasis>> {
   const bases = new Map<string, ResolutionBasis>();
-  const add = (ids: readonly QuoteId[]) => {
+  const add = (ids: readonly QuoteId[], onlyNew = false) => {
     const [first, ...rest] = [...new Set(ids)].filter(id => Object.hasOwn(evidence.quotes, id));
-    if (first) bases.set([first, ...rest].sort().join("_"), [first, ...rest]);
+    if (!first) return;
+    const key = [first, ...rest].sort().join("_");
+    if (!onlyNew || !bases.has(key)) bases.set(key, [first, ...rest]);
   };
   for (const quote of Object.values(evidence.quotes)) {
     if (quote) add([quote.id]);
   }
   for (const issue of evidence.existingIssues) add(issue.evidence);
+  const combined: QuoteId[][] = [];
   for (const issue of evidence.existingIssues) {
-    add(evidence.links.filter(link =>
+    const resolvingQuotes = evidence.links.filter(link =>
       link.issue.kind === "existing" && link.issue.id === issue.id && link.relation === "possible_resolution",
-    ).map(({ quoteId }) => quoteId));
+    ).map(({ quoteId }) => quoteId);
+    add(resolvingQuotes);
+    if (issue.evidence.length && resolvingQuotes.length) combined.push([...issue.evidence, ...resolvingQuotes]);
   }
   for (const pair of evidence.qa) {
     for (const answer of [...(pair.previousAnswers ?? []), ...(pair.answer ? [pair.answer] : [])]) {
       add([pair.questionQuoteId, ...(answer.polarity === "mixed" ? [answer.yesQuoteId, answer.noQuoteId] : [answer.quoteId])]);
     }
   }
+  for (const ids of combined) add(ids, true);
   return Object.fromEntries([...bases.values()].map((value, index) => [`basis_${index}`, value]));
 }
