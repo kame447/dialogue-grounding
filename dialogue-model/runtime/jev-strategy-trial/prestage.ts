@@ -10,7 +10,7 @@ import { buildHumanRequestQuestions } from "./human-requests.ts";
 import type { RecognizedRequests } from "./human-requests.ts";
 import type { TrialProgressMode } from "./local-trial.ts";
 import {
-  buildIssueRelationQuestions, choiceSet, newIssueKindChoices, readIssueRelations, readNewIssues,
+  buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newIssueKindChoices, readIssueRelations, readNewIssues,
 } from "./options.ts";
 import type { IssueRelationAssessment, RecognizedNewIssue } from "./options.ts";
 import { projectProgressInput } from "./progress.ts";
@@ -131,6 +131,8 @@ export function prepareJevRecognition(input: RecognitionInput) {
   const { evidence, figures } = input;
   const attention = enumerateAttentionChoices(figures);
   const relations = buildIssueRelationQuestions(evidence);
+  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? []);
+  const relinks = buildSavedRelinkQuestions(evidence, projected);
   const requests = buildHumanRequestQuestions(evidence, figures);
   const replies = replyQuestions(evidence);
   const progress = progressQuestions(input);
@@ -165,6 +167,7 @@ export function prepareJevRecognition(input: RecognitionInput) {
     attention: attention.question,
     ...Object.fromEntries(mentions.map(({ name, menu }) => [name, menu.question])),
     ...Object.fromEntries(Object.entries(relations).map(([name, row]) => [name, row.question])),
+    ...relinks.questions,
     ...Object.fromEntries(evidence.localIssues.map(({ id, quoteId }) => [`new_kind_${id}`, {
       ...newIssueKindChoices.question,
       instructions: `候補 ${id}（${quoteId}）。 ${newIssueKindChoices.question.instructions}`,
@@ -176,7 +179,6 @@ export function prepareJevRecognition(input: RecognitionInput) {
     ...progress.questions,
     ...((input.reobserveFigures?.length ?? 0) > 0 && { reobserve: reobservation.question }),
   };
-  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? []);
   const request: JevChoiceInput = { state: JSON.stringify({
     task: input.task,
     evidence: { quotes: projected.quotes },
@@ -214,13 +216,19 @@ export function prepareJevRecognition(input: RecognitionInput) {
       if (decoded === undefined) throw new TypeError("invalid_v34_qa_choice");
       if (decoded) answers.push(decoded);
     }
-    const updated = withQaAnswers(withIssueEvidenceLinks(evidence, selectedRelations.quoteLinks), answers);
+    const selectedRelinks = relinks.decode(choices);
+    const quoteLinks = [...selectedRelations.quoteLinks, ...selectedRelinks.map(({ link }) => link)];
+    const addedQuotes = Object.fromEntries(selectedRelinks.flatMap(({ quote }) =>
+      Object.hasOwn(evidence.quotes, quote.id) ? [] : [[quote.id, quote]]));
+    const rebound = Object.keys(addedQuotes).length
+      ? { ...evidence, quotes: Object.freeze({ ...evidence.quotes, ...addedQuotes }) } : evidence;
+    const updated = withQaAnswers(withIssueEvidenceLinks(rebound, quoteLinks), answers);
     const kinds = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_kind_${id}`]]));
     const targets = Object.fromEntries(newTargets.map(({ id, name, menu }) => [id, menu.byLabel[choices[name]]]));
     return {
       status: "ok",
       evidence: updated,
-      relations: selectedRelations,
+      relations: { ...selectedRelations, quoteLinks },
       attention: selectedAttention,
       referents: { status: "recorded", throughTurn: updated.throughTurn, values, unknown },
       newIssues: readNewIssues(updated, kinds as Partial<Record<LocalIssueId, string>>, targets),

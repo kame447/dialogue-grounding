@@ -1,6 +1,7 @@
 import type { ChoiceQuestion } from "../local-grounding/jev-local-test.ts";
 import type { FigureId } from "../v26/contract.ts";
-import type { EvidenceTable, IssueEvidenceLink, IssueRef, IssueRelation, LocalIssueId, QuoteId } from "./evidence.ts";
+import type { EvidenceTable, IssueEvidenceLink, IssueRef, IssueRelation, LocalIssueId, QuoteId, QuoteRef } from "./evidence.ts";
+import type { projectProgressInput } from "./progress.ts";
 
 export type ChoiceSet<T> = Readonly<{
   question: ChoiceQuestion;
@@ -42,6 +43,37 @@ export function buildIssueRelationQuestions(evidence: EvidenceTable): Readonly<R
       },
     } satisfies RelationQuestion,
   ])));
+}
+
+export function buildSavedRelinkQuestions(evidence: EvidenceTable, projected: ReturnType<typeof projectProgressInput>) {
+  const latestAi = evidence.latestAi && evidence.quotes[evidence.latestAi];
+  const projectedIds = projected.progress.issueFacts.flatMap(({ trial }) =>
+    (trial?.attempts ?? []).flatMap(({ attempt }) => [
+      ...attempt.evidence, ...("origin" in attempt && attempt.origin?.kind === "human" ? attempt.origin.evidence : []),
+    ]));
+  const cited = new Set([...evidence.existingIssues.flatMap(issue => issue.evidence), ...projectedIds]);
+  const older = [...cited].flatMap(id => {
+    const quote = projected.quotes[id];
+    return quote && latestAi && id !== latestAi.id && quote.turn <= latestAi.turn ? [quote] : [];
+  });
+  const rows = evidence.existingIssues.flatMap(({ id, point, evidence: saved }, index) => {
+    const alreadyLinked = new Set(saved);
+    const candidates = older.filter(quote => !alreadyLinked.has(quote.id));
+    if (!candidates.length) return [];
+    const field = `relink_saved_${index}`;
+    const menu = choiceSet<QuoteRef | null>(
+      `今の公開発話で指示対象などが訂正され、以前の公開引用を論点 ${id}（${point}）へ新たに結ぶ必要がある場合は1件選ぶ。`,
+      [["none", "旧引用を新たに結ばない。", null], ...candidates.map(quote => [quote.id, quote.id, quote] as const)],
+    );
+    return [{ id, field, menu }];
+  });
+  return {
+    questions: Object.fromEntries(rows.map(({ field, menu }) => [field, menu.question])),
+    decode: (choices: Readonly<Record<string, string>>) => rows.flatMap(({ id, field, menu }) => {
+      const quote = menu.byLabel[choices[field]];
+      return quote ? [{ quote, link: { issue: { kind: "existing", id }, quoteId: quote.id, relation: "continues" } as const }] : [];
+    }),
+  };
 }
 
 export type IssueRelationAssessment = Readonly<{

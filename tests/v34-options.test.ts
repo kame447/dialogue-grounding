@@ -117,11 +117,18 @@ test("収録済みの旧引用を詳細段で当ターンの解消根拠と組�
   assert.equal(front.link_0_q_2_0_7, undefined);
   assert.ok(front[`link_0_${second}`]);
   assert.ok(front[`link_0_${mention}`]);
+  assert.equal(front.relink_saved_0, undefined);
+  assert.deepEqual(Object.keys(front.relink_saved_1.criteria), ["none", first]);
+  const linked = recognition.decode(answers(recognition.request, { relink_saved_1: first }));
+  assert.deepEqual(linked.evidence.links, [{
+    issue: { kind: "existing", id: "j" }, quoteId: first, relation: "continues",
+  }]);
   const recognized = recognition.decode(answers(recognition.request, { [`link_0_${current}`]: "possible_resolution" }));
   const prepared = plan(recognized);
   assert.equal(prepared.routeRequest.questions.resolve_saved_quote_0, undefined);
   const details = prepared.prepareDetails(answers(prepared.routeRequest, { turn_plan: "stay" }));
-  assert.deepEqual(Object.keys(details.request.questions.resolve_saved_quote_0.criteria), ["none", first, second]);
+  assert.deepEqual(Object.keys(details.request.questions.resolve_saved_quote_0.criteria),
+    ["none", first, second, `exclude_${first}`, `exclude_${second}`]);
   assert.equal(details.request.questions.resolve_saved_quote_1, undefined);
 
   const bases = JSON.parse(details.request.state).resolutionBases as Record<string, string[]>;
@@ -132,6 +139,30 @@ test("収録済みの旧引用を詳細段で当ターンの解消根拠と組�
   assert.deepEqual(select([current], first), { kind: "resolve", evidence: [current, first] });
   assert.deepEqual(select([first, second, current], "none"), { kind: "resolve", evidence: [first, second, current] });
   assert.deepEqual(select([first, second, current], first), { kind: "resolve", evidence: [first, second, current] });
+  assert.deepEqual(select([first, second, current], `exclude_${first}`), { kind: "resolve", evidence: [second, current] });
+  assert.deepEqual(select([current], `exclude_${first}`), { kind: "resolve", evidence: [current, second] });
+});
+
+test("投影された旧引用だけでも選んだ論点に結び直せる", () => {
+  const publicTurns = [
+    { turn: 1, speaker: "human", text: "右に曲がっています。" },
+    { turn: 2, speaker: "ai", text: "どちらの図形ですか。" },
+    { turn: 3, speaker: "human", text: "二枚目についてです。" },
+  ] as const;
+  const quote = `q_1_0_${publicTurns[0].text.length}` as const;
+  const prior = createTrialMemory({
+    newIssues: [{ id: "i", point: "端の形", figures: ["s2"], evidence: [] }],
+    attempts: [{ issueId: "i", attempt: { id: "previous", kind: "in_progress", turn: 2, evidence: [quote] } }],
+  });
+  const table = buildEvidenceTable({ publicTurns, existingIssues: prior.issues });
+  assert.equal(table.quotes[quote], undefined);
+  const recognition = prepareJevRecognition({
+    task: "図形の照合", figures, evidence: table, comparison, previousAttention: null, publicTurns,
+    progress: buildProgressFacts({ evidence: table, memory: prior }), progressMode: "facts",
+  });
+  const result = recognition.decode(answers(recognition.request, { relink_saved_0: quote }));
+  assert.equal(result.evidence.quotes[quote]?.text, publicTurns[0].text);
+  assert.deepEqual(result.evidence.links, [{ issue: { kind: "existing", id: "i" }, quoteId: quote, relation: "continues" }]);
 });
 
 test("一つの行き先、二つの起点、訂正と持ち越し、非適用の条件欄", () => {

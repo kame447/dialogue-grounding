@@ -163,6 +163,12 @@ type ConfiguredAction = Readonly<{
   basis?: "resolution" | "correction";
 }>;
 type Row = ReturnType<typeof choiceSet<ConfiguredAction>>;
+type SavedResolutionChoice = Readonly<{ include: readonly QuoteId[]; exclude?: QuoteId }>;
+type BasisFields = {
+  resolution: string;
+  correction: string;
+  savedQuote?: { field: string; menu: ReturnType<typeof choiceSet<SavedResolutionChoice>> };
+};
 type Branch = Readonly<{
   root: PlanRoot;
   destinationSubject?: PlanSubject;
@@ -203,7 +209,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     detailFields.add(field);
   }
   const rows = new Map<string, Row>();
-  const basisFields = new Map<string, { resolution: string; correction: string; savedQuote?: string }>();
+  const basisFields = new Map<string, BasisFields>();
   const bases = resolutionBases(evidence);
   const corrections = Object.values(evidence.quotes).flatMap(quote => quote?.speaker === "ai" ? [quote.id] : []);
   const fallback = normal ? null : buildUnavailableRequestChoices(evidence);
@@ -424,7 +430,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const options = [...rows.values()].flatMap(menu => Object.values(menu.byLabel)).filter(entry => entry.subject === subject);
     const resolution = `resolve_basis_${index}`;
     const correction = `correction_basis_${index}`;
-    const fields: { resolution: string; correction: string; savedQuote?: string } = { resolution, correction };
+    const fields: BasisFields = { resolution, correction };
     basisFields.set(subject.id, fields);
     if (options.some(entry => entry.basis === "resolution")) {
       addDetail(resolution, choiceSet(
@@ -436,12 +442,20 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         return quote && quote.turn <= latestAiTurn;
       }) : [];
       if (savedQuotes.length) {
-        fields.savedQuote = `resolve_saved_quote_${index}`;
-        addDetail(fields.savedQuote, {
-          type: "choice",
-          instructions: `${subject.id} を解消する場合、主な根拠と組み合わせる収録済みの公開引用があれば1件選ぶ。`,
-          criteria: { none: "追加の旧引用を組み合わせない。", ...Object.fromEntries(savedQuotes.map(id => [id, id])) },
-        });
+        const field = `resolve_saved_quote_${index}`;
+        const menu = choiceSet<SavedResolutionChoice>(
+          `${subject.id} を解消する場合、主な根拠と組み合わせる旧引用を選ぶ。訂正や撤回があった場合は、指定した1件を除いて収録済みの旧引用を組み合わせられる。`,
+          [
+            ["none", "追加の旧引用を組み合わせない。", { include: [] }],
+            ...savedQuotes.map(id => [id, `${id} を主な根拠に加える。`, { include: [id] }] as const),
+            ...(savedQuotes.length > 1 ? savedQuotes.map(id => [
+              `exclude_${id}`, `${id} を除き、ほかの収録済みの旧引用と主な根拠を組み合わせる。`,
+              { include: savedQuotes.filter(quote => quote !== id), exclude: id },
+            ] as const) : []),
+          ],
+        );
+        fields.savedQuote = { field, menu };
+        addDetail(field, menu.question);
       }
     }
     if (options.some(entry => entry.basis === "correction")) {
@@ -541,9 +555,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       }
       if (action.kind === "resolve" && basis === "resolution") {
         const primary = bases[take(fields.resolution)];
-        const saved = fields.savedQuote && take(fields.savedQuote);
-        const evidence: ResolutionBasis = saved && saved !== "none" && !primary.includes(saved as QuoteId)
-          ? [...primary, saved as QuoteId] : primary;
+        const saved = fields.savedQuote && fields.savedQuote.menu.byLabel[take(fields.savedQuote.field)];
+        if (!saved) return { subject, action: { kind: "resolve", evidence: primary } };
+        const [first, ...rest] = [...new Set([...primary, ...saved.include])].filter(id => id !== saved.exclude);
+        const evidence: ResolutionBasis = [first, ...rest];
         return { subject, action: { kind: "resolve", evidence } };
       }
       if (action.kind === "carry") {
@@ -591,7 +606,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         if (basis) {
           const basisFieldsForSubject = basisFields.get(subject.id)!;
           fields.add(basisFieldsForSubject[basis]);
-          if (basis === "resolution" && basisFieldsForSubject.savedQuote) fields.add(basisFieldsForSubject.savedQuote);
+          if (basis === "resolution" && basisFieldsForSubject.savedQuote) fields.add(basisFieldsForSubject.savedQuote.field);
         }
       }
     }
