@@ -61,3 +61,33 @@ test('the Jev projection retains distant departures, distinct repair and QA, and
   assert.deepEqual(memory.issues[0].attempts.find(attempt => attempt.id === 'work_13')?.evidence, [outsidePrefix]);
   assert.equal(full.issueFacts[0].trial?.attempts.length, 7);
 });
+
+test('an older human hold keeps its request when a later AI hold becomes the departure milestone', () => {
+  const text = '頭の幅の判断は保留にしてください。';
+  const turns: PublicTurn[] = [
+    { turn: 1, speaker: 'human', text },
+    { turn: 11, speaker: 'human', text: '先ほど保留をお願いした点ですが。' },
+  ];
+  const requested: QuoteId = `q_1_0_${text.length}`;
+  const memory = createTrialMemory({
+    newIssues: [{ id: 'i', point: '頭の幅', figures: ['s1'], evidence: [] }],
+    attempts: [
+      { issueId: 'i', attempt: { id: 'human_hold', turn: 2, kind: 'hold', evidence: [requested],
+        origin: { kind: 'human', requestId: 'hold-width', evidence: [requested] } } },
+      { issueId: 'i', attempt: { id: 'ai_hold', turn: 4, kind: 'hold', evidence: [], origin: { kind: 'ai' } } },
+      ...[6, 8, 10].map(turn => ({ issueId: 'i', attempt: {
+        id: `work_${turn}`, turn, kind: 'in_progress' as const, evidence: [],
+      } })),
+    ],
+  });
+  const evidence = buildEvidenceTable({ publicTurns: turns, throughTurn: 11, existingIssues: memory.issues });
+  const full = buildProgressFacts({ evidence, memory });
+  const { progress, quotes } = projectProgressInput(full, evidence, turns);
+  const projected = progress.issueFacts[0].trial!;
+  assert.equal(projected.lastDepartureId, 'ai_hold');
+  assert.equal(projected.lastHumanHoldId, 'human_hold');
+  const held = projected.attempts.find(({ attempt }) => attempt.id === projected.lastHumanHoldId)?.attempt;
+  assert.equal(held?.kind, 'hold');
+  assert.deepEqual(held.origin, { kind: 'human', requestId: 'hold-width', evidence: [requested] });
+  assert.equal(quotes[requested]?.text, text);
+});

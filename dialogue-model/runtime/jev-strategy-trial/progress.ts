@@ -161,18 +161,25 @@ function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) =
   const recentAttemptIds = attempts.filter(row => row.kind !== 'observation').slice(-3).map(row => row.id);
   const byKind: Partial<Record<TrialAttempt['kind'], number>> = {};
   const lastByKind: Partial<Record<TrialAttempt['kind'], string>> = {};
+  const lastHumanByKind: Partial<Record<'carry' | 'hold', string>> = {};
   let lastDepartureId: string | null = null;
   let lastRepairOrConsultId: string | null = null;
-  for (const { kind, id } of attempts) {
+  for (const attempt of attempts) {
+    const { kind, id } = attempt;
     byKind[kind] = (byKind[kind] ?? 0) + 1;
     lastByKind[kind] = id;
-    if (kind === 'hold' || kind === 'carry') lastDepartureId = id;
+    if (kind === 'hold' || kind === 'carry') {
+      lastDepartureId = id;
+      if (attempt.origin.kind === 'human') lastHumanByKind[kind] = id;
+    }
     if (kind === 'repair_now' || kind === 'consult') lastRepairOrConsultId = id;
   }
   const milestones = {
     lastDepartureId,
     ...(lastByKind.carry && lastByKind.carry !== lastDepartureId && { lastCarryId: lastByKind.carry }),
     ...(lastByKind.hold && lastByKind.hold !== lastDepartureId && { lastHoldId: lastByKind.hold }),
+    ...(lastHumanByKind.carry && lastHumanByKind.carry !== lastByKind.carry && { lastHumanCarryId: lastHumanByKind.carry }),
+    ...(lastHumanByKind.hold && lastHumanByKind.hold !== lastByKind.hold && { lastHumanHoldId: lastHumanByKind.hold }),
     lastRepairOrConsultId,
     lastRevisitId: lastByKind.revisit ?? null,
   };

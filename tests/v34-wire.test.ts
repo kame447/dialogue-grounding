@@ -364,6 +364,66 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
   assert.equal(continued.projection.execution.replies[0].kind, "answer");
 });
 
+test("all Jev stages distinguish older destinations requested by the human after an AI carry", async () => {
+  const seed = createTrialMemory({ newIssues: [{
+    id: "i", point: "二つの頭の幅の比較", figures: figures.slice(1), evidence: [],
+  }] });
+  async function replay(index: number, description: string) {
+    const requestText = `頭の幅は置いて、先に${description}の図形を見ましょう。`;
+    const originalQuote = `q_1_0_${requestText.length}`;
+    const publicTurns: Array<TrialTurnInput["publicTurns"][number]> = [];
+    const replies = [
+      `では、${description}から見ます。`,
+      "ここは置いて、細い帯の図形を先に見ます。",
+      "頭の端で幅を見ます。", "その角が基準ですね。", "角の向きも見ています。", "名前を考えましょう。",
+    ];
+    const humanTurns = [
+      requestText, "台の向きも気になります。", "頭の幅の基準も合わせましょう。",
+      "端の角を基準にします。", "その角の話を続けましょう。", "さっき私が先に見たいと言った図形の名前を決めませんか？",
+    ];
+    let hand = 0;
+    let priorState: TrialTurnInput["priorState"];
+    const bodies = new Map<string, string>();
+    const runtime = createTrialTurns(trial, {
+      jev: async (request, stage) => {
+        if (hand === 0) return choices(request, stage === "prestage"
+          ? { request_direction: `advance_0_${index}`, affected_scope_0: "included" }
+          : { row_human_0_0: "carry_requested" });
+        if (hand === 1) return choices(request, stage === "plan"
+          ? { turn_plan: "advance", advance_destination: "advance_0" }
+          : { source_advance_0: "s0_carry_else_consult" });
+        if (hand === 5) bodies.set(stage, JSON.stringify(request));
+        return choices(request, { turn_plan: "stay", row_stay_0: "in_progress" });
+      },
+      generate: async () => replies[hand],
+    });
+    for (const [index, text] of humanTurns.entries()) {
+      hand = index;
+      publicTurns.push({ turn: 2 * hand + 1, speaker: "human", text });
+      const result = await runtime.runTurn({ task: "図形の呼び名", publicTurns, prior: seed, priorState }, "bypass-enabled");
+      assert.equal(result.status, "published");
+      publicTurns.push(result.published);
+      priorState = result.state;
+    }
+    assert.deepEqual([...bodies.keys()], ["prestage", "plan", "plan_details"]);
+    assert.equal(priorState?.memory.issues[0].attempts[0].kind, "carry");
+    for (const [stage, body] of bodies) {
+      const state = JSON.parse(JSON.parse(body).state);
+      const projected = state.progress.issueFacts[0].trial;
+      const carry = projected.attempts.find(({ attempt }: { attempt: { id: string } }) =>
+        attempt.id === projected.lastHumanCarryId)?.attempt;
+      assert.deepEqual(carry?.destination, { kind: "figure", figureId: figures[index] }, stage);
+      assert.equal(carry.origin.kind, "human", stage);
+      assert.ok(carry.origin.evidence.includes(originalQuote), stage);
+      assert.equal((state.evidence?.quotes ?? state.quotes)[originalQuote].text, requestText, stage);
+    }
+    return bodies;
+  }
+  const corners = await replay(1, "二つの角");
+  const wideBase = await replay(2, "広い台");
+  for (const [stage, body] of corners) assert.notEqual(body, wideBase.get(stage), stage);
+});
+
 test("post-publication extraction adds a new question and preserves a confirmed answer across turns", async () => {
   const originalQuestion = prior.qa[0];
   const publishedText = "台の高さはどうですか？";
