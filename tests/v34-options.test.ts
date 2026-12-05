@@ -127,20 +127,21 @@ test("収録済みの旧引用を詳細段で当ターンの解消根拠と組�
   const prepared = plan(recognized);
   assert.equal(prepared.routeRequest.questions.resolve_saved_quote_0, undefined);
   const details = prepared.prepareDetails(answers(prepared.routeRequest, { turn_plan: "stay" }));
-  assert.deepEqual(Object.keys(details.request.questions.resolve_saved_quote_0.criteria),
-    ["none", first, second, `exclude_${first}`, `exclude_${second}`]);
+  assert.equal(prepared.routeRequest.questions.resolve_saved_exclude_0, undefined);
+  assert.deepEqual(Object.keys(details.request.questions.resolve_saved_quote_0.criteria), ["none", first, second]);
+  assert.deepEqual(Object.keys(details.request.questions.resolve_saved_exclude_0.criteria), ["none", first, second]);
   assert.equal(details.request.questions.resolve_saved_quote_1, undefined);
 
   const bases = JSON.parse(details.request.state).resolutionBases as Record<string, string[]>;
   const basisFor = (ids: string[]) => Object.keys(bases).find(key => JSON.stringify(bases[key]) === JSON.stringify(ids))!;
-  const select = (primary: string[], saved: string) => details.decode(answers(details.request, {
-    row_stay_0: "resolve", resolve_basis_0: basisFor(primary), resolve_saved_quote_0: saved,
+  const select = (primary: string[], saved: string, excluded = "none") => details.decode(answers(details.request, {
+    row_stay_0: "resolve", resolve_basis_0: basisFor(primary), resolve_saved_quote_0: saved, resolve_saved_exclude_0: excluded,
   })).plan.issues[0].action;
   assert.deepEqual(select([current], first), { kind: "resolve", evidence: [current, first] });
   assert.deepEqual(select([first, second, current], "none"), { kind: "resolve", evidence: [first, second, current] });
   assert.deepEqual(select([first, second, current], first), { kind: "resolve", evidence: [first, second, current] });
-  assert.deepEqual(select([first, second, current], `exclude_${first}`), { kind: "resolve", evidence: [second, current] });
-  assert.deepEqual(select([current], `exclude_${first}`), { kind: "resolve", evidence: [current, second] });
+  assert.deepEqual(select([first, second, current], "none", first), { kind: "resolve", evidence: [second, current] });
+  assert.deepEqual(select([current], first, first), { kind: "resolve", evidence: [current, second] });
 });
 
 test("投影された旧引用だけでも選んだ論点に結び直せる", () => {

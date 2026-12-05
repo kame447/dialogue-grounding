@@ -163,11 +163,10 @@ type ConfiguredAction = Readonly<{
   basis?: "resolution" | "correction";
 }>;
 type Row = ReturnType<typeof choiceSet<ConfiguredAction>>;
-type SavedResolutionChoice = Readonly<{ include: readonly QuoteId[]; exclude?: QuoteId }>;
 type BasisFields = {
   resolution: string;
   correction: string;
-  savedQuote?: { field: string; menu: ReturnType<typeof choiceSet<SavedResolutionChoice>> };
+  savedQuote?: { add: string; exclude?: string; ids: readonly QuoteId[] };
 };
 type Branch = Readonly<{
   root: PlanRoot;
@@ -442,20 +441,22 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         return quote && quote.turn <= latestAiTurn;
       }) : [];
       if (savedQuotes.length) {
-        const field = `resolve_saved_quote_${index}`;
-        const menu = choiceSet<SavedResolutionChoice>(
-          `${subject.id} を解消する場合、主な根拠と組み合わせる旧引用を選ぶ。訂正や撤回があった場合は、指定した1件を除いて収録済みの旧引用を組み合わせられる。`,
-          [
-            ["none", "追加の旧引用を組み合わせない。", { include: [] }],
-            ...savedQuotes.map(id => [id, `${id} を主な根拠に加える。`, { include: [id] }] as const),
-            ...(savedQuotes.length > 1 ? savedQuotes.map(id => [
-              `exclude_${id}`, `${id} を除き、ほかの収録済みの旧引用と主な根拠を組み合わせる。`,
-              { include: savedQuotes.filter(quote => quote !== id), exclude: id },
-            ] as const) : []),
-          ],
-        );
-        fields.savedQuote = { field, menu };
-        addDetail(field, menu.question);
+        const add = `resolve_saved_quote_${index}`;
+        const exclude = savedQuotes.length > 1 ? `resolve_saved_exclude_${index}` : undefined;
+        const criteria = Object.fromEntries(savedQuotes.map(id => [id, id]));
+        addDetail(add, {
+          type: "choice",
+          instructions: `${subject.id} を解消する場合、主な根拠に加える収録済みの公開引用があれば1件選ぶ。`,
+          criteria: { none: "旧引用を1件追加する指定はない。", ...criteria },
+        });
+        if (exclude) {
+          addDetail(exclude, {
+            type: "choice",
+            instructions: `${subject.id} を解消する場合、訂正・撤回された旧引用を1件除き、ほかの収録済みの旧引用を主な根拠に加える。除く引用が主な根拠や追加欄に含まれていても取り除く。`,
+            criteria: { none: "除外の指定はない。", ...criteria },
+          });
+        }
+        fields.savedQuote = { add, exclude, ids: savedQuotes };
       }
     }
     if (options.some(entry => entry.basis === "correction")) {
@@ -555,9 +556,12 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       }
       if (action.kind === "resolve" && basis === "resolution") {
         const primary = bases[take(fields.resolution)];
-        const saved = fields.savedQuote && fields.savedQuote.menu.byLabel[take(fields.savedQuote.field)];
+        const saved = fields.savedQuote;
         if (!saved) return { subject, action: { kind: "resolve", evidence: primary } };
-        const [first, ...rest] = [...new Set([...primary, ...saved.include])].filter(id => id !== saved.exclude);
+        const additional = take(saved.add);
+        const excluded = saved.exclude && take(saved.exclude);
+        const included = excluded && excluded !== "none" ? saved.ids : additional === "none" ? [] : [additional as QuoteId];
+        const [first, ...rest] = [...new Set([...primary, ...included])].filter(id => id !== excluded);
         const evidence: ResolutionBasis = [first, ...rest];
         return { subject, action: { kind: "resolve", evidence } };
       }
@@ -606,7 +610,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         if (basis) {
           const basisFieldsForSubject = basisFields.get(subject.id)!;
           fields.add(basisFieldsForSubject[basis]);
-          if (basis === "resolution" && basisFieldsForSubject.savedQuote) fields.add(basisFieldsForSubject.savedQuote.field);
+          if (basis === "resolution" && basisFieldsForSubject.savedQuote) {
+            const saved = basisFieldsForSubject.savedQuote;
+            fields.add(saved.add);
+            if (saved.exclude) fields.add(saved.exclude);
+          }
         }
       }
     }
