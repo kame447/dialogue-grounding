@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { DEFAULT_BUNDLE_DIR, DEFAULT_POSITIONS } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/board.ts";
+import { blindTerraReport } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn-engine.ts";
 import { runOffline } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn.ts";
 
 // The prepared boards live in the researcher's private runs directory, so this runs only where they exist.
@@ -9,7 +10,7 @@ const available = existsSync(DEFAULT_POSITIONS) && existsSync(DEFAULT_BUNDLE_DIR
 
 test("複数ターン通し対話（オフライン）：状態の引き継ぎ、相手応答器、命名の合意・撤回、20論点の分割統合、送信上限", { skip: !available }, async () => {
   const reports = await runOffline();
-  assert.deepEqual(reports.map(({ id }) => id), ["M1", "M1n", "M2", "M2n", "M3a", "M3b", "M4a", "M4b", "M4c", "P20"]);
+  assert.deepEqual(reports.map(({ id }) => id), ["M1", "M1_unshared", "M1n", "M2", "M2_aspect_p4", "M2n", "M3a_human", "M3a_ai", "M3b", "M4a", "M4b", "M4c", "P20"]);
   for (const report of reports) {
     const failed = report.checks.filter(check => !check.ok).map(check => `${report.id}: ${check.name} ${check.detail ?? ""}`);
     assert.deepEqual(failed, []);
@@ -20,10 +21,26 @@ test("複数ターン通し対話（オフライン）：状態の引き継ぎ�
   assert.equal(turns("M1", "bypass-enabled")[0].root, "advance");
   assert.equal(turns("M1", "repair-first")[0].root, "stay");
   assert.ok(turns("M1", "bypass-enabled").at(-1)!.agreed.includes("s-0004"));
+  const permission = turns("M1", "bypass-enabled").find(turn => turn.terraProposedName);
+  assert.deepEqual(permission?.jevPermittedNames, ["s-0004"]);
+  assert.deepEqual(permission.jevCommandedNames, []);
+  assert.deepEqual(permission.practicalNameFigures, []);
+  const practical = turns("M3a_ai", "repair-first")[0];
+  assert.deepEqual(practical.jevPermittedNames, ["s-0002"]);
+  assert.deepEqual(practical.jevCommandedNames, ["s-0002"]);
+  assert.deepEqual(practical.practicalNameFigures, ["s-0002"]);
   assert.equal(turns("M4c", "bypass-enabled")[1].retracted, 1);
   // The crowded probe is sorted in full, every call fits, and the old held issue is waiting and then worked on.
   const [first, second] = turns("P20", "bypass-enabled");
   assert.ok(first.jev.some(call => call.kind === "triage"));
   assert.ok(first.waiting.includes("o0") && !second.waiting.includes("o0"));
   assert.equal(byId.P20.records.length, 1);
+
+  const blind = blindTerraReport(byId.M1.records);
+  assert.doesNotMatch(blind.markdown, /bypass-enabled|repair-first|jev_permit|M1|##提案/);
+  assert.ok(blind.markdown.includes(turns("M1", "bypass-enabled")[0].text!));
+  assert.deepEqual(blind.key.map(({ scene, strategy, namingAuthority }) => [scene, strategy, namingAuthority]).sort(), [
+    ["M1", "bypass-enabled", "jev_permit"], ["M1", "repair-first", "jev_permit"],
+  ]);
+  assert.ok(blind.key.every(({ label }) => blind.markdown.includes(`### 対話 ${label}`)));
 });

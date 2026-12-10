@@ -1,12 +1,14 @@
 import type { AgreementMode, FigureId } from '../v26/contract.ts';
 import type { EvidenceTable, NamingGround, QuoteId, QuoteRef } from './evidence.ts';
 
+export type NamingAuthority = "jev_permit" | "jev_command";
 export type NamingProposal = Readonly<NamingGround & { turn: number; proposedBy: 'ai' | 'human' }>;
 export type NamingAgreement = Readonly<{
   proposal: NamingProposal;
   evidenceQuoteId: QuoteId;
   turn: number;
   mode: AgreementMode;
+  eliminationDependencies?: readonly Readonly<{ figureId: FigureId; name: string; mode: AgreementMode; turn: number }>[];
 }>;
 export type NamingWithdrawal = Readonly<{
   agreement: NamingAgreement;
@@ -19,7 +21,7 @@ export type NamingLedger = Readonly<{
   withdrawals: readonly NamingWithdrawal[];
 }>;
 export type NamingChoice =
-  | Readonly<{ kind: 'none' | 'may_propose'; figureId: FigureId }>
+  | Readonly<{ kind: 'none' | 'may_propose' | 'propose_now'; figureId: FigureId }>
   | Readonly<{ kind: 'agree'; figureId: FigureId; proposal: NamingProposal; evidenceQuoteId: QuoteId; mode: AgreementMode }>
   | Readonly<{ kind: 'retract'; figureId: FigureId; agreement: NamingAgreement; evidenceQuoteId: QuoteId }>;
 export type NamingMenu = readonly Readonly<{
@@ -73,6 +75,7 @@ const MODES = {
   elimination: '他の名前・対象との区別から、この対象の呼び名として採る。',
 } satisfies Record<AgreementMode, string>;
 const MAY_PROPOSE = '対話の文脈から、相手とこの図形の対象共有が十分に成立している（同じ特徴や見立てを相手が受け止めた、消去法で対象を絞って共有できた、相手から呼び名やまとめを求められた等）ため、見立ての説明にとどまらず呼び名の提案へ進んでよい。完全な一致は要らず、消去法・相手の明示・実用上の呼び名も含む。初めて話題に出す図形や、対象共有がまだの段階ではこれを選ばず none を選ぶ。名前の内容はここでは決めない。';
+const COMMAND_PROPOSAL = MAY_PROPOSE.replace('呼び名の提案へ進んでよい', 'この手番でこの図形の呼び名を提案する');
 const nameKey = (name: string) => name.normalize('NFKC').trim();
 
 /**
@@ -83,6 +86,7 @@ export function buildNamingMenu(input: Readonly<{
   figures: readonly FigureId[];
   evidence: EvidenceTable;
   ledger: NamingLedger;
+  namingAuthority?: NamingAuthority;
 }>): NamingMenu {
   const { evidence, ledger, figures } = input;
   const proposals = recordNamingGrounds(emptyNamingLedger(), evidence, [...ledger.proposals, ...evidence.namingGrounds]).proposals;
@@ -104,7 +108,11 @@ export function buildNamingMenu(input: Readonly<{
         }
       }
     } else {
-      add('may_propose', MAY_PROPOSE, { kind: 'may_propose', figureId });
+      if (input.namingAuthority === 'jev_command') {
+        add('propose_now', COMMAND_PROPOSAL, { kind: 'propose_now', figureId });
+      } else {
+        add('may_propose', MAY_PROPOSE, { kind: 'may_propose', figureId });
+      }
       const withdrawals = ledger.withdrawals.filter(row => row.agreement.proposal.figureId === figureId);
       const lastWithdrawal = withdrawals.at(-1);
       proposals.forEach((proposal, index) => {
@@ -149,13 +157,27 @@ export function applyNamingChoices(ledger: NamingLedger, choices: readonly Namin
   const agreements = [...ledger.agreements];
   const withdrawals = [...ledger.withdrawals];
   for (const choice of choices) {
+    if (choice.kind === 'retract') {
+      withdrawals.push(Object.freeze({ agreement: choice.agreement, evidenceQuoteId: choice.evidenceQuoteId, turn: publishedTurn }));
+    }
+  }
+  // Only prior agreements still in force after this turn's withdrawals can have supported elimination.
+  const prior: NamingLedger = { ...ledger, withdrawals, agreements: ledger.agreements.filter(row => row.turn < publishedTurn) };
+  for (const choice of choices) {
     if (choice.kind === 'agree') {
       const { proposal, evidenceQuoteId, mode } = choice;
       proposals.set(proposalKey(proposal), proposal);
-      agreements.push(Object.freeze({ proposal, evidenceQuoteId, mode, turn: publishedTurn }));
-    } else if (choice.kind === 'retract') {
-      const { agreement, evidenceQuoteId } = choice;
-      withdrawals.push(Object.freeze({ agreement, evidenceQuoteId, turn: publishedTurn }));
+      const eliminationDependencies = mode === 'elimination' ? Object.freeze([
+        ...new Set(prior.agreements.map(row => row.proposal.figureId)),
+      ].flatMap(figureId => {
+        if (figureId === choice.figureId) return [];
+        const priorAgreement = currentNamingAgreement(prior, figureId);
+        return priorAgreement ? [Object.freeze({
+          figureId, name: priorAgreement.proposal.name, mode: priorAgreement.mode, turn: priorAgreement.turn,
+        })] : [];
+      })) : undefined;
+      agreements.push(Object.freeze({ proposal, evidenceQuoteId, mode, turn: publishedTurn,
+        ...(eliminationDependencies && { eliminationDependencies }) }));
     }
   }
   return Object.freeze({ proposals: Object.freeze([...proposals.values()]), agreements: Object.freeze(agreements), withdrawals: Object.freeze(withdrawals) });

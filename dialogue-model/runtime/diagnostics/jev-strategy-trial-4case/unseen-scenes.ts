@@ -15,7 +15,7 @@ export const label = (request: { questions: Record<string, { criteria: Record<st
 export const A_1 = "縦長の形から見ていきますか。";
 export const A_2 = "はい、縦長のあたりを見てみましょう。どんな感じですか？";
 export const A_3 = "上側には V 字の切れ込みがなくて、縦に長い形です。";
-export const B_AI = "右向きに座っているフタコブラクダみたいな形を見ています。";
+export const B_AI = "私の画面では右向きに座っているフタコブラクダみたいな形を見ています。";
 const B_HUMAN = "はい、私も首を前に伸ばして座っているフタコブラクダみたいな形です。下の辺も平らです。";
 export const C1_AI = "帆船みたいで、右端の下寄りに尖りがある形を見ています。";
 export const C1_HUMAN = "私のほうは横に長くて、右上のほうが尖って見えます。同じ形ですか？";
@@ -25,7 +25,7 @@ const C2_3 = "外周には斜めの辺も見えますか？ 全体が縦長な�
 export const P4_1 = "縦長の形について、右側の縁の様子を教えてください。";
 export const P4_2 = "右側の縁のあたりは、いま手元の図形と見比べているんですが、まだちょっと決めきれなくて…";
 export const P4_3 = "うーん、さっきからこの縦長のが同じ箇所なのか分からなくて、なかなか決まらないですね。";
-export const P2_0 = "上の縁の切れ込みの数が、まだはっきりしないんですが。";
+export const P2_0 = "外周の切れ込みの数が、まだはっきりしないんですが。";
 export const P2_1 = "先に別の形を決めましょうか。歩くハトと呼びましょう。";
 export const P2_2 = "はい、歩くハトで。";
 export const P2_3 = "では歩くハトで決まりですね。";
@@ -55,7 +55,12 @@ export const doveLedger = applyNamingChoices(emptyNamingLedger(), [
 export const waitingSeed = createTrialMemory({
   newIssues: [{
     id: "wait_1", point: P2_0, figures: [S1], evidence: [quoteOf(1, P2_0)],
-    gap: { origin: "suspected", quoteId: quoteOf(1, P2_0), aspect: "contrast" },
+    gap: { origin: "explicit", quoteId: quoteOf(1, P2_0), aspect: "contrast", publiclyDisclosedTurn: 2 },
+  }],
+  attempts: [{
+    issueId: "wait_1",
+    attempt: { id: "attempt_2_1", turn: 2, evidence: [quoteOf(1, P2_0)], kind: "carry",
+      destination: { kind: "figure", figureId: S3 }, origin: { kind: "ai" } },
   }],
   naming: doveLedger,
 });
@@ -130,7 +135,7 @@ export const UNSEEN_SCENES: readonly Scene[] = [
       if (stage === "plan") return { turn_plan: "revisit", revisit_destination: label(request, "revisit_destination", /論点 wait_1 /u) ?? "missing_destination" };
       return {};
     },
-    expect: { gap: "suspected", figures: [S1], root: "revisit", bypass: "revisit", repairFirst: "revisit", sameGeneration: true },
+    expect: { gap: "explicit", figures: [S1], root: "revisit", bypass: "revisit", repairFirst: "revisit", sameGeneration: true },
   },
   {
     id: "b0-P5", board: "b0", title: "次善合意：細部が平行線でも大枠が合うなら実用上の合意を選べる",

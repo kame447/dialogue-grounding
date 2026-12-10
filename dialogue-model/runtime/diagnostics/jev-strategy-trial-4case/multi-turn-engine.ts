@@ -1,11 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { JevChoiceInput } from "../../local-grounding/jev-local-test.ts";
 import { approveLocalJevStrategyTrial, createLocalJevStrategyTrial } from "../../jev-strategy-trial/local-trial.ts";
 import type { LocalJevStrategyTrialSettings } from "../../jev-strategy-trial/local-trial.ts";
 import { currentNamingAgreement } from "../../jev-strategy-trial/naming.ts";
-import { aiHoldUsed } from "../../jev-strategy-trial/memory.ts";
-import type { TrialMemory } from "../../jev-strategy-trial/memory.ts";
+import type { NamingAuthority } from "../../jev-strategy-trial/naming.ts";
+import type { TrialGenerationOutput } from "../../jev-strategy-trial/generation.ts";
+import { aiHoldUsed, issueStatus } from "../../jev-strategy-trial/memory.ts";
+import type { TrialMemory, TrialOrigin } from "../../jev-strategy-trial/memory.ts";
 import type { TrialTurnState } from "../../jev-strategy-trial/turn.ts";
 import type { PublicTurn, Strategy } from "../../v26/contract.ts";
 import type { LoadedBoard } from "./board.ts";
@@ -28,6 +30,19 @@ export type TurnRecord = Readonly<{
   actions: readonly string[];
   /** Existing issues the plan left waiting this turn (not touched by the partner's utterance). */
   waiting: readonly string[];
+  waitingIssueCount: number;
+  revisitOpportunity: boolean;
+  advanceOffered: boolean;
+  practicalOffered: boolean;
+  namingAuthority: NamingAuthority;
+  jevPermittedNames: readonly string[];
+  /** Figures Terra was instructed to propose, including any required by P5. */
+  jevCommandedNames: readonly string[];
+  practicalNameFigures: readonly string[];
+  terraProposalStatus: TrialGenerationOutput["proposal"] | null;
+  terraProposedName: TrialGenerationOutput["recordedProposal"];
+  practicalOrigins: readonly Readonly<{ issueId: string; origin: TrialOrigin }>[];
+  issueStatuses: Readonly<Record<string, ReturnType<typeof issueStatus>>>;
   planIssues: readonly Readonly<{ id: string; action: string }>[];
   text: string | null;
   proposal: Readonly<{ figure: string; name: string }> | null;
@@ -42,7 +57,7 @@ export type TurnRecord = Readonly<{
   generationBytes: string;
 }>;
 export type DialogueRecord = Readonly<{
-  scene: string; strategy: Strategy; turns: readonly TurnRecord[]; failure: string | null; publicTurns: readonly PublicTurn[];
+  scene: string; strategy: Strategy; namingAuthority: NamingAuthority; turns: readonly TurnRecord[]; failure: string | null; publicTurns: readonly PublicTurn[];
 }>;
 export type ReplyContext = Readonly<{
   ai: string;
@@ -65,7 +80,7 @@ export type DialogueScene = Readonly<{
   strategies?: readonly Strategy[];
   respond(context: ReplyContext): string | null;
   /** What the scripted offline run does: the Terra text and the Jev choices at each AI turn. */
-  offline: Readonly<{ ai: readonly string[]; choose(turn: number, stage: Stage, request: JevChoiceInput): Choices }>;
+  offline: Readonly<{ ai: readonly string[]; repairFirstAi?: readonly string[]; choose(turn: number, stage: Stage, request: JevChoiceInput): Choices }>;
   observe(record: DialogueRecord): readonly Observation[];
 }>;
 export type Clients = Readonly<{
@@ -73,10 +88,10 @@ export type Clients = Readonly<{
   terra(messages: unknown, context: Readonly<{ scene: string; strategy: Strategy; turn: number; offlineText?: string }>): Promise<string>;
   leaks?(text: string): boolean;
 }>;
-const baseSettings = (jevModelId: string, terraModelId: string, timeouts: LocalJevStrategyTrialSettings["timeouts"]): LocalJevStrategyTrialSettings => ({
+const baseSettings = (jevModelId: string, terraModelId: string, timeouts: LocalJevStrategyTrialSettings["timeouts"], namingAuthority: NamingAuthority): LocalJevStrategyTrialSettings => ({
   modelPin: { schemaVersion: "participant_model_pin_v3", terraModelId, jevModelId },
   terraServiceTierPolicy: null,
-  progressMode: "facts_and_judgment",
+  progressMode: "facts_and_judgment", namingAuthority,
   timeouts,
 });
 
@@ -91,10 +106,11 @@ const agreedFigures = (memory: TrialMemory) => [...new Set(memory.naming.agreeme
 
 export async function playDialogue(
   board: LoadedBoard, scene: DialogueScene, strategy: Strategy, clients: Clients,
-  options: Readonly<{ jevModelId: string; terraModelId: string; timeouts: LocalJevStrategyTrialSettings["timeouts"]; offline?: boolean }>,
+  options: Readonly<{ jevModelId: string; terraModelId: string; timeouts: LocalJevStrategyTrialSettings["timeouts"]; offline?: boolean; namingAuthority?: NamingAuthority }>,
 ): Promise<DialogueRecord> {
+  const namingAuthority = options.namingAuthority ?? "jev_permit";
   const assets = { ...board, syntheticMaterial: Buffer.from(JSON.stringify({ scene: scene.id, turns: scene.seed })) };
-  const approval = approveLocalJevStrategyTrial(assets, baseSettings(options.jevModelId, options.terraModelId, options.timeouts), new Date("2000-01-02T00:00:00.000Z"));
+  const approval = approveLocalJevStrategyTrial(assets, baseSettings(options.jevModelId, options.terraModelId, options.timeouts, namingAuthority), new Date("2000-01-02T00:00:00.000Z"));
   let turnNumber = 0;
   let calls: JevCallRecord[] = [];
   let generation = "";
@@ -111,7 +127,8 @@ export async function playDialogue(
     },
     generate: async request => {
       generation = JSON.stringify(request.messages);
-      return clients.terra(request.messages, { scene: scene.id, strategy, turn: turnNumber, offlineText: options.offline ? scene.offline.ai[turnNumber - 1] : undefined });
+      const scripted = strategy === "repair-first" ? scene.offline.repairFirstAi ?? scene.offline.ai : scene.offline.ai;
+      return clients.terra(request.messages, { scene: scene.id, strategy, turn: turnNumber, offlineText: options.offline ? scripted[turnNumber - 1] : undefined });
     },
     leaks: clients.leaks,
   });
@@ -122,18 +139,33 @@ export async function playDialogue(
   for (let index = 1; index <= scene.maxTurns; index++) {
     turnNumber = index;
     calls = [];
+    generation = "";
     const result = await trial.runTurn(state ? { task: TASK, publicTurns, priorState: state } : { task: TASK, publicTurns, prior: scene.prior }, strategy);
-    const planIssues = (result.projection?.execution.issues ?? []).map(({ subject, action }) => ({ id: subject.id, action: action.kind }));
+    const executed = result.projection?.execution.issues ?? [];
+    const planIssues = executed.map(({ subject, action }) => ({ id: subject.id, action: action.kind }));
+    const offered = result.prepared.plan;
+    const namingRequest = result.generationRequest;
     const base = {
       aiTurn: index, status: result.status, branch: result.selected?.branch ?? null, root: result.projection?.execution.root.kind ?? null,
       destination: destinationOf(result.projection?.execution.root),
       actions: planIssues.filter(({ action }) => action !== "unrelated_this_turn").map(({ action }) => action),
       waiting: planIssues.filter(({ action }) => action === "unrelated_this_turn").map(({ id }) => id),
+      waitingIssueCount: offered.waitingIssueCount, revisitOpportunity: offered.revisitOpportunity,
+      advanceOffered: !offered.ordinary && Object.entries(offered.routeRequest.questions).some(([name, question]) =>
+        name.endsWith("turn_plan") && Object.hasOwn(question.criteria, "advance")),
+      practicalOffered: !offered.ordinary && Object.values(offered.request.questions).some(question =>
+        Object.hasOwn(question.criteria, "practical")),
+      namingAuthority,
+      jevPermittedNames: namingRequest?.permittedNameFigures ?? [],
+      jevCommandedNames: namingRequest?.requiredNameFigures ?? [],
+      practicalNameFigures: namingRequest?.practicalNameFigures ?? [],
+      practicalOrigins: executed.flatMap(({ subject, action }) =>
+        action.kind === "practical" ? [{ issueId: subject.id, origin: action.origin }] : []),
       planIssues, jev: calls, generationBytes: generation,
     };
     if (result.status !== "published") {
       failure = `${result.stage}:${result.kind}`;
-      turns.push({ ...base, text: null, proposal: null, agreed: [], agreementModes: {}, holdUsed: false, retracted: 0, humanReply: null });
+      turns.push({ ...base, text: null, proposal: null, terraProposalStatus: null, terraProposedName: null, issueStatuses: {}, agreed: [], agreementModes: {}, holdUsed: false, retracted: 0, humanReply: null });
       break;
     }
     state = result.state;
@@ -145,10 +177,12 @@ export async function playDialogue(
     const reply = scene.respond({ ai: result.published.text, proposal, memory, aiTurns: index, agreed, retracted, history: publicTurns });
     if (reply !== null) publicTurns.push({ turn: result.published.turn + 1, speaker: "human", text: reply });
     const agreementModes = Object.fromEntries(agreed.map(figure => [figure, currentNamingAgreement(memory.naming, figure)!.mode]));
-    turns.push({ ...base, text: result.published.text, proposal, agreed, agreementModes, holdUsed: memory.issues.some(aiHoldUsed), retracted, humanReply: reply });
+    const issueStatuses = Object.fromEntries(memory.issues.map(issue => [issue.id, issueStatus(issue, memory.naming)]));
+    turns.push({ ...base, text: result.published.text, proposal, terraProposalStatus: result.generation.proposal,
+      terraProposedName: proposal, issueStatuses, agreed, agreementModes, holdUsed: memory.issues.some(aiHoldUsed), retracted, humanReply: reply });
     if (reply === null) break;
   }
-  return { scene: scene.id, strategy, turns, failure, publicTurns };
+  return { scene: scene.id, strategy, namingAuthority, turns, failure, publicTurns };
 }
 
 const WIRE = { questions: 128, choices: 256, stateChars: 40_000, bodyBytes: 1_048_576 } as const;
@@ -179,4 +213,36 @@ export function structureChecks(records: readonly DialogueRecord[], leaks: (text
 export function firstTurnSameJev(first: DialogueRecord, second: DialogueRecord): boolean {
   const front = (record: DialogueRecord) => (record.turns[0]?.jev ?? []).filter(call => call.stage === "prestage").map(call => call.sha256);
   return front(first).length > 0 && isDeepStrictEqual(front(first), front(second));
+}
+
+/** Randomize the case and dialogue order. The review file contains only published Terra utterances. */
+export function blindTerraReport(records: readonly DialogueRecord[]) {
+  function shuffled<T>(values: readonly T[]): T[] {
+    const output = [...values];
+    for (let index = output.length - 1; index > 0; index--) {
+      const other = randomInt(index + 1);
+      [output[index], output[other]] = [output[other], output[index]];
+    }
+    return output;
+  }
+  const groups = new Map<string, DialogueRecord[]>();
+  for (const record of records) {
+    const group = groups.get(record.scene) ?? [];
+    group.push(record);
+    groups.set(record.scene, group);
+  }
+  const key = [];
+  const markdown = ["# Terra 発話の比較", ""];
+  for (const [caseIndex, group] of shuffled([...groups.values()]).entries()) {
+    markdown.push(`## 場面 ${caseIndex + 1}`, "");
+    for (const [dialogueIndex, record] of shuffled(group).entries()) {
+      const label = `${caseIndex + 1}-${dialogueIndex + 1}`;
+      key.push({ label, scene: record.scene, strategy: record.strategy, namingAuthority: record.namingAuthority });
+      markdown.push(`### 対話 ${label}`, "");
+      for (const { aiTurn, text } of record.turns) {
+        if (text !== null) markdown.push(`**手番 ${aiTurn}**`, "", ...text.split("\n").map(line => `> ${line}`), "");
+      }
+    }
+  }
+  return { markdown: markdown.join("\n"), key };
 }

@@ -19,8 +19,9 @@ import { projectExecution } from "./intervention.ts";
 import type { ExecutedIssue, ExecutionPlan, ProjectedExecution } from "./intervention.ts";
 import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { applyTrialUpdates, createTrialMemory } from "./memory.ts";
-import type { IssueGap, TrialAttempt, TrialMemory, TrialUpdates } from "./memory.ts";
+import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } from "./memory.ts";
 import { applyNamingChoices, namingSourceIds, recordNamingGrounds } from "./naming.ts";
+import type { NamingAuthority } from "./naming.ts";
 import { preparePlan } from "./plan.ts";
 import type { DecodedPlan, PreparedPlan } from "./plan.ts";
 import { callAll, mergeAnswers, sendJev } from "./jev-batch.ts";
@@ -76,6 +77,7 @@ export type PreparedTurn = Readonly<{
   recognition: PrestageResult;
   planRequest: JevChoiceInput;
   plan: PreparedPlan;
+  namingAuthority: NamingAuthority;
   progress: ProgressFacts;
   progressSha256: string;
   generationContext: GenerationContext;
@@ -139,7 +141,7 @@ function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, publish
   const { evidence } = recognition;
   const turn = published.turn;
   const newIssues = new Map<string, EvidenceIssue & Readonly<{ gap?: IssueGap }>>();
-  // Gaps the AI noticed but had not said become public when a hold or repair on them is published.
+  // Publishing a hold, repair or compromise brings a previously private gap into the dialogue.
   const raised = new Set<string>();
   const attempts: NonNullable<TrialUpdates["attempts"]>[number][] = [];
   const resolutions: NonNullable<TrialUpdates["resolutions"]>[number][] = [];
@@ -159,7 +161,8 @@ function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, publish
 
   function addAttempt(issueId: string, action: Omit<Extract<TrialAttempt, { kind: "hold" }>, "id" | "turn" | "evidence"> |
     Omit<Extract<TrialAttempt, { kind: "carry" }>, "id" | "turn" | "evidence"> |
-    Readonly<{ kind: "in_progress" | "repair_now" | "consult" | "practical" | "revisit" | "observation" }>,
+    Readonly<{ kind: "practical"; origin: TrialOrigin }> |
+    Readonly<{ kind: "in_progress" | "repair_now" | "consult" | "revisit" | "observation" }>,
   quoteIds: readonly QuoteId[]): void {
     attempts.push({ issueId, attempt: { id: `attempt_${turn}_${attempts.length + 1}`, turn, evidence: quoteIds, ...action } });
   }
@@ -173,7 +176,7 @@ function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, publish
     if (action.kind === "no_issue" || action.kind === "unrelated_this_turn") return;
     const { id, figures, point, evidence: sources } = subject;
     if (subject.ref.kind === "local") newIssues.set(id, { id, figures, point, evidence: sources, ...(subject.gap && { gap: subject.gap }) });
-    if ((action.kind === "hold" && action.origin.kind === "ai") || action.kind === "repair_now" || action.kind === "repair_before_revisit") raised.add(id);
+    if ((action.kind === "hold" && action.origin.kind === "ai") || action.kind === "repair_now" || action.kind === "repair_before_revisit" || action.kind === "practical") raised.add(id);
     if (action.kind === "resolve") {
       resolutions.push({ issueId: id, resolution: { turn, evidence: action.evidence } });
       addEvidence(id, action.evidence);
@@ -191,7 +194,9 @@ function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, publish
     } else if (action.kind === "repair_now" || action.kind === "repair_before_revisit" || action.kind === "confirm_request") {
       const extra = action.kind === "confirm_request" ? action.quoteId : "correctBefore" in action ? action.correctBefore : undefined;
       addAttempt(id, { kind: "repair_now" }, extra ? [...sources, extra] : sources);
-    } else if (action.kind === "consult" || action.kind === "in_progress" || action.kind === "practical") {
+    } else if (action.kind === "practical") {
+      addAttempt(id, action, action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
+    } else if (action.kind === "consult" || action.kind === "in_progress") {
       addAttempt(id, { kind: action.kind }, sources);
     }
   }
@@ -238,7 +243,10 @@ function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, publish
   };
 }
 
-export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: TrialTurnPorts) {
+export function createTrialTurns(
+  trial: PreparedLocalJevStrategyTrial, ports: TrialTurnPorts,
+  { namingAuthority = trial.approval.namingAuthority ?? "jev_permit" }: Readonly<{ namingAuthority?: NamingAuthority }> = {},
+) {
   const { own, comparisonIndex, approval } = trial;
   const recognitionComparison = projectComparisonForRecognition(comparisonIndex);
   const figures = own.ownAnchors.map(({ id }) => id);
@@ -294,7 +302,7 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
     });
 
     const recognitionInput = {
-      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns,
+      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority,
       memory: prior,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],
@@ -356,15 +364,15 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
       referents: afterReferents.status === "recorded" ? Object.values(afterReferents.values).flatMap(values => values ?? []) : [],
       destinationFigures: figures,
     });
-    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns });
+    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority });
     return {
       prestageRequest: front.request, prestageAnswers, ...(triage && { triage }), recognition, planRequest: plan.request, plan, prior, observation, progress,
-      progressSha256: researchHash(progress),
+      progressSha256: researchHash(progress), namingAuthority,
       previousAttention, previousReferents,
       approvalSha256: approval.sha256,
       priorPublicTopics,
       attentionChange: recognition.status === "ok" ? describeAttentionChange(previousAttention, recognition.attention) : null,
-      generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming },
+      generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority },
     };
   }
 
@@ -403,7 +411,7 @@ export function createTrialTurns(trial: PreparedLocalJevStrategyTrial, ports: Tr
     let generation: TrialGenerationOutput;
     try {
       const raw = await ports.generate(generationRequest, { timeoutMs: approval.timeouts.generationMs, signal });
-      generation = readTrialGeneration(raw, generationRequest.permittedNameFigures);
+      generation = readTrialGeneration(raw, generationRequest.permittedNameFigures, generationRequest.requiredNameFigures);
     } catch {
       return { status: "failed", stage: "generation", kind: "request_failed", ...trialPlan };
     }

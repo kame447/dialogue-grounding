@@ -53,7 +53,11 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy): Projected
   }
 
   const issues = plan.issues.map(({ subject, action }) => project(subject, action, "issue"));
-  const root: PlanRoot = plan.root.kind === "advance" && !issues.some(({ action }) => action.kind === "carry")
+  const carrySurvived = issues.some(({ action }) => action.kind === "carry");
+  // A return with AI carries must not move after those carries have all been projected away.
+  // A standalone return and a partner's requested move do not depend on an AI carry.
+  const removedRevisitCarry = plan.root.kind === "revisit" && changes.some(change => change.from === "carry");
+  const root: PlanRoot = (plan.root.kind === "advance" || removedRevisitCarry) && !carrySurvived
     ? { kind: "stay" } : plan.root;
   const reached = root.kind !== "stay" && root.destination !== null;
   const arrivalChoice = plan.arrival;
@@ -71,6 +75,7 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy): Projected
     strategy, changes, execution: {
       root, ...(reached && plan.destinationSubject && { destinationSubject: plan.destinationSubject }),
       issues, arrival, requestDirection: plan.requests.direction, confirmDirection: plan.confirmDirection,
+      waitingIssueCount: plan.waitingIssueCount, revisitOpportunity: plan.revisitOpportunity,
       replies: plan.replies, naming: plan.naming, parentCoverage: plan.parentCoverage, close: plan.close,
     },
   };

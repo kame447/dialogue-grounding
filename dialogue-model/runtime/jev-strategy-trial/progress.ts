@@ -191,7 +191,7 @@ function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) =
       attempt: {
         ...attempt,
         evidence: attempt.evidence.filter(includeQuote),
-        ...('origin' in attempt && attempt.origin.kind === 'human' && {
+        ...('origin' in attempt && attempt.origin?.kind === 'human' && {
           origin: { ...attempt.origin, evidence: attempt.origin.evidence.filter(includeQuote) },
         }),
       },

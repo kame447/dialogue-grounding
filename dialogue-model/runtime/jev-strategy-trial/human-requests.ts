@@ -22,6 +22,7 @@ export type RecognizedRequests = Readonly<{
   direction: DirectionChoice;
   affectedScope: readonly IssueRef[];
   holds: readonly Readonly<{ issue: IssueRef; quoteId: QuoteId; kind: "hold" | "uncertain" }>[];
+  practical?: readonly Readonly<{ issue: IssueRef; quoteId: QuoteId }>[];
 }>;
 
 const MAX_CHOICES = 256;
@@ -59,13 +60,15 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
   const workChoices: readonly Readonly<{ work: RequestedWork; description: string }>[] = [
     ...destinations.map(destination => ({
       work: { kind: "specified", destination } as const,
-      description: `${targetLabel(destination)}へ移るよう求めた`,
+      description: destination.kind === "issue"
+        ? `${targetLabel(destination)}へ移るか、以前のその論点へ戻るよう求めた`
+        : `${targetLabel(destination)}へ移るよう求めた`,
     })),
     { work: { kind: "delegate_to_ai" }, description: "次へ移るよう求め、行き先をAIに明示的に委任した" },
     { work: { kind: "human_selects_next" }, description: "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
     { work: { kind: "unspecified" }, description: "次へ移るよう求め、行き先やその選択者は指定しなかった" },
   ];
-  const directionHelp = "相手自身が明示的に求めた今の進行を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。";
+  const directionHelp = "相手自身が明示的に求めた今の進行（以前の論点へ戻る求めを含む）を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。";
   const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
     [`uncertain_${index}`, `${quoteId} に進行の求めがあるか不明。`, { kind: "uncertain", quoteId }],
     [`assent_${index}`, `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
@@ -118,10 +121,26 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     };
     return { issue, field: `hold_binding_${index}`, scopeField: `affected_scope_${index}`, choices, scope };
   });
+  const practical = subjects.flatMap((issue, index) => {
+    // A local candidate's target is decided in the same call. Existing multi-target issues cannot take P5.
+    if (!evidence.currentHuman.length || (issue.kind === "existing" &&
+        evidence.existingIssues.find(({ id }) => id === issue.id)?.figures.length !== 1)) return [];
+    const menu = choiceSet<NonNullable<RecognizedRequests["practical"]>[number] | null>(
+      `論点候補 ${issue.id} について、相手が細部のズレを認めたうえで、作業に足りる理解や呼び名で先に折り合うよう求めたかを選んでください。`,
+      [
+        ["none", "相手は先に妥協を求めていない。単なる一致の説明や、AIが先に示した妥協への受容もここに含む。", null],
+        ...evidence.currentHuman.map((quoteId, quoteIndex) => [
+          `practical_${quoteIndex}`, `${quoteId} で相手が残るズレを認め、作業に足りる理解や呼び名で進むことを自分から求めた。`, { issue, quoteId },
+        ] as const),
+      ],
+    );
+    return [{ field: `practical_binding_${index}`, menu }];
+  });
   const questions: Record<string, ChoiceQuestion> = {
     request_direction: directions.question,
     ...Object.fromEntries(destinationMenus.map(({ field, menu }) => [field, menu.question])),
     ...Object.fromEntries(holds.flatMap(row => [[row.field, row.choices.question], [row.scopeField, row.scope]])),
+    ...Object.fromEntries(practical.map(({ field, menu }) => [field, menu.question])),
   };
   function decode(answers: Readonly<Record<string, string>>): RecognizedRequests {
     let direction = directions.byLabel[answers.request_direction];
@@ -130,8 +149,13 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       const destination = destinationMenus[Number(specified[1])].menu.byLabel[answers[destinationMenus[Number(specified[1])].field]];
       direction = { ...direction, requestedWork: { kind: "specified", destination } };
     }
+    const compromises = practical.flatMap(({ field, menu }) => {
+      const value = menu.byLabel[answers[field]];
+      return value ? [value] : [];
+    });
     return {
       direction,
+      ...(compromises.length && { practical: compromises }),
       holds: holds.flatMap(row => {
         const value = row.choices.byLabel[answers[row.field]];
         return value ? [value] : [];

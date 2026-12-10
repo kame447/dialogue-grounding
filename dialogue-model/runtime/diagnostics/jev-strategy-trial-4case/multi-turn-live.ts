@@ -1,9 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { NamingAuthority } from "../../jev-strategy-trial/naming.ts";
 import type { Strategy } from "../../v26/contract.ts";
 import { loadBoard } from "./board.ts";
 import type { LoadedBoard } from "./board.ts";
-import { firstTurnSameJev, playDialogue, structureChecks } from "./multi-turn-engine.ts";
+import { blindTerraReport, firstTurnSameJev, playDialogue, structureChecks } from "./multi-turn-engine.ts";
 import type { Clients, DialogueRecord, DialogueScene } from "./multi-turn-engine.ts";
 import { LiveStop, openLive } from "./live-core.ts";
 
@@ -17,7 +18,9 @@ export const LIVE_LIMITS = { MAX_JEV_POSTS: 180, MAX_JEV_USD: 0.50, MAX_TERRA_PO
 const JEV_MODEL = "typesafe/jev-1.14-20261014";
 const TERRA_PIN = "gpt-6.1-terra-2026-11-01";
 
-export async function runMultiTurnLive(outDir: string, scenes: readonly DialogueScene[]): Promise<number> {
+export async function runMultiTurnLive(
+  outDir: string, scenes: readonly DialogueScene[], namingAuthority: NamingAuthority = "jev_permit",
+): Promise<number> {
   const live = await openLive(outDir, { REPS: 1, ...LIVE_LIMITS });
   const { state, results, writeOut } = live;
   let halted: string | null = null;
@@ -68,13 +71,13 @@ export async function runMultiTurnLive(outDir: string, scenes: readonly Dialogue
       for (const strategy of (scene.strategies ?? ["bypass-enabled", "repair-first"]) as readonly Strategy[]) {
         if (halted) break;
         const record = await playDialogue(boards.get(scene.board)!, scene, strategy, clients, {
-          jevModelId: JEV_MODEL, terraModelId: TERRA_PIN, timeouts: { localMs: 5_000, observationMs: 30_000, decisionMs: 60_000, generationMs: 90_000 },
+          jevModelId: JEV_MODEL, terraModelId: TERRA_PIN, namingAuthority, timeouts: { localMs: 5_000, observationMs: 30_000, decisionMs: 60_000, generationMs: 90_000 },
         });
         records.push(record);
         allRecords.push(record);
       }
       reports.push({
-        scene: scene.id, title: scene.title,
+        scene: scene.id, title: scene.title, namingAuthority,
         dialogues: records.map(({ strategy, turns, failure, publicTurns }) => ({
           strategy, failure, publicTurns,
           turns: turns.map(({ generationBytes, ...turn }) => ({ ...turn, generationSha256: live.sha256(generationBytes) })),
@@ -90,8 +93,11 @@ export async function runMultiTurnLive(outDir: string, scenes: readonly Dialogue
     halted ??= error instanceof LiveStop ? error.message : "live_run_unknown_error";
   }
   const structure = structureChecks(allRecords, text => live.leaks(text));
-  writeOut({ partial: false, failure: halted, spent: summary(), structure, model: { terra: TERRA_PIN, jev: JEV_MODEL }, limits: LIVE_LIMITS });
+  writeOut({ partial: false, failure: halted, namingAuthority, spent: summary(), structure, model: { terra: TERRA_PIN, jev: JEV_MODEL }, limits: LIVE_LIMITS });
   writeFileSync(join(outDir, "terra-outputs.md"), "# Terra 出力（場面・条件・手番ごと）\n\n" + terraTexts.join("\n"), { mode: 0o600 });
+  const blind = blindTerraReport(allRecords);
+  writeFileSync(join(outDir, "terra-blind.md"), blind.markdown, { mode: 0o600 });
+  writeFileSync(join(outDir, "terra-blind-key.json"), JSON.stringify(blind.key, null, 2) + "\n", { mode: 0o600 });
   process.stdout.write(`${halted ?? "完了"}: Jev POST ${state.jevPosts} (${state.jevUsd.toFixed(4)} USD) / Terra POST ${state.terraPosts} (${state.terraUsd.toFixed(4)} USD)\n`);
   for (const report of reports) process.stdout.write(`${JSON.stringify({ scene: report.scene, observations: report.observations })}\n`);
   return halted ? 1 : 0;

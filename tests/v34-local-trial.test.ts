@@ -237,7 +237,7 @@ test("the shared transport accepts the long-history detail request for human-dir
       history.push({ turn: 2 * index + 1, speaker: "human", text });
       if (captureLastTurn) {
         assert.equal(sha256(JSON.stringify({ task, history, memory: priorState!.memory })),
-          "ad1c7d82f798e4fc3cc47de59f48e908d4dd61a4b6d50945599df8ecac31d6cc");
+          "d4a1660dabef5bdb647f7d72ac45cd2d20aa14dd347f07a40de4f9c8f5c0d023");
       }
       const result = await runtime.runTurn({ task, publicTurns: history, prior: memory, priorState }, strategy);
       assert.equal(result.status, "published", `${strategy}, turn ${index + 1}, state sizes ${bodies.map(body => JSON.parse(body).state.length)}`);

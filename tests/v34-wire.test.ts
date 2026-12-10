@@ -114,7 +114,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(repair.status, "published");
   assert.deepEqual(wire.slice(0, 3), wire.slice(3, 6));
   assert.equal(wire.length, 6);
-  assert.equal(sha256(wire[0]), "c9ba19c906a93ca301d05d55b2c03f11fd0f728dc8d6f999313ab9d3e0b0e3ff");
+  assert.equal(sha256(wire[0]), "23836738f2f2dddc5758680091dcc2bf4e92afd2c6e1081c66bfd90948578c72");
   const route = JSON.parse(wire[1]) as JevChoiceInput;
   const detail = JSON.parse(wire[2]) as JevChoiceInput;
   assert.equal(route.state, bypass.prepared.planRequest.state);
@@ -133,7 +133,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
     question.criteria = Object.fromEntries(Object.keys(question.criteria).map(label => [label, ""]));
   }
   // Compare the projected recognition body with the C3 fixture.
-  assert.equal(sha256(JSON.stringify(front)), "c3ddb53754e6abb1119f56a1ecad284489db05b5486b25ecbe9779b7d5852be5");
+  assert.equal(sha256(JSON.stringify(front)), "ae04edf3d1bdb3020889b9d27a5c1ffd8a5db0d08bae20dc3f5d68de94838755");
   assert.equal(bypass.prepared.progress.qa[0].change, "updated");
   assert.equal(bypass.prepared.progress.qa[0].answer?.polarity, "yes");
   assert.match(wire[1], /後ろに長い台/);
@@ -279,7 +279,7 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
     { turn: 3, speaker: "ai", text: "では頭は置いて、肩の幅を先に見ます。" },
     { turn: 4, speaker: "human", text: "肩の幅は？" },
     { turn: 5, speaker: "ai", text: "肩は台と同じ幅です。" },
-    { turn: 6, speaker: "human", text: "そういえば、頭は丸いですか？" },
+    { turn: 6, speaker: "human", text: "頭の論点に戻りましょう。" },
   ] as const;
   const holdQuote = `q_2_0_${publicTurns[1].text.length}` as const;
   const human = { kind: "human", requestId: `${holdQuote}:hold:i`, evidence: [holdQuote] } as const;
@@ -301,7 +301,10 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
         return choices(request, {
           [`link_0_${quoteId}`]: "continues",
           [`referent_m_${quoteId.slice(2)}`]: "figures_1",
-          reply_0: "answer",
+          ...(state.evidence.quotes[quoteId].turn === 6 ? {
+            request_direction: Object.entries(request.questions.request_direction.criteria)
+              .find(([, text]) => text.includes("論点 iへ移るか"))![0],
+          } : { reply_0: "answer" }),
         });
       }
       assert.ok(state.evidence.links.some(({ issue, quoteId, relation }: { issue: { id: string }; quoteId: string; relation: string }) =>
@@ -329,14 +332,11 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
           attempt.id === attempts.lastDepartureId).attempt.destination, { kind: "issue", issueId: "j" });
         assert.deepEqual(attempts.otherWorkSinceLast, { count: 1, issueIds: ["j"], latestTurn: 5 });
         assert.equal(state.evidence.quotes[holdQuote].text, publicTurns[1].text);
-        const destination = Object.entries(request.questions.revisit_destination.criteria).find(([, text]) =>
-          text.includes("論点 i "))?.[0];
-        assert.ok(destination);
-        assert.match(request.questions.revisit_destination.instructions, /revisitContext\.guide/);
-        return choices(request, { turn_plan: "revisit", revisit_destination: destination });
+        assert.equal(request.questions.revisit_destination, undefined);
+        assert.ok(request.questions.turn_plan.criteria.human);
+        return choices(request, { turn_plan: "human" });
       }
-      assert.equal(attempts.attempts.find(({ attempt }: { attempt: { id: string } }) =>
-        attempt.id === attempts.lastRevisitId).attempt.kind, "revisit");
+      assert.equal(attempts.attempts.at(-1).attempt.kind, "in_progress");
       assert.deepEqual(attempts.otherWorkSinceLast, { count: 0, issueIds: [], latestTurn: null });
       assert.equal(state.revisitContext.turns.at(-1).text, "丸みは上の方ですか？");
       return choices(request, { turn_plan: "stay", row_stay_0: "repair_now" });
@@ -345,9 +345,9 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
   });
   const returned = await runtime.runTurn({ ...input, prior: memory, publicTurns }, "repair-first");
   assert.equal(returned.status, "published");
-  assert.deepEqual(returned.projection.execution.root, { kind: "revisit", destination: { kind: "issue", issueId: "i" } });
-  assert.deepEqual(returned.state.memory.issues[0].attempts.map(({ kind }) => kind), ["repair_now", "hold", "carry", "revisit"]);
-  assert.equal(returned.projection.execution.replies[0].kind, "answer");
+  assert.equal(returned.projection.execution.root.kind, "human");
+  assert.deepEqual(returned.projection.execution.root.destination, { kind: "issue", issueId: "i" });
+  assert.deepEqual(returned.state.memory.issues[0].attempts.map(({ kind }) => kind), ["repair_now", "hold", "carry", "in_progress"]);
   const continued = await runtime.runTurn({ ...input, priorState: returned.state,
     publicTurns: [...publicTurns, returned.published, { turn: 8, speaker: "human", text: "丸みは上の方ですか？" }],
   }, "repair-first");

@@ -255,7 +255,7 @@ test("the overflow layout of the direction question decodes a specified destinat
     const table = buildEvidenceTable({ publicTurns: twoTurns, existingIssues: memory.issues, quotes: [] });
     const asked = buildHumanRequestQuestions(table, figures);
     const quote = table.currentHuman[0];
-    const target = `論点 o${count - 1}へ移るよう求めた`;
+    const target = `論点 o${count - 1}へ移るか`;
     const single = Object.entries(asked.questions.request_direction.criteria).find(([label, text]) => label.startsWith("advance_0_") && text.includes(target));
     const answers: Record<string, string> = Object.fromEntries(Object.keys(asked.questions).map(name => [name, Object.keys(asked.questions[name].criteria)[0]]));
     if (single) {
@@ -305,7 +305,8 @@ for (const count of [20, 35]) {
     const ids = Array.from({ length: count }, (_, index) => `o${index}`);
     assert.deepEqual(state.subjects.map(({ id }) => id), ids);
     assert.deepEqual(state.onIssues.map(({ id }) => id), ids);
-    assert.match(JSON.stringify(route.request.questions), /revisit_/);
+    assert.equal(route.request.questions.revisit_destination, undefined);
+    assert.equal(result.selected.plan.waitingIssueCount, count - 1);
     const actions = new Map(result.selected.plan.issues.map(({ subject, action }) => [subject.id, action.kind]));
     assert.ok(ids.slice(1).every(id => actions.get(id) === "unrelated_this_turn"), "every waiting issue is kept as waiting");
   });

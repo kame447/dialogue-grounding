@@ -10,7 +10,7 @@ import type { RecognizedRequests, TrialWorkTarget } from "./human-requests.ts";
 import { aiHoldUsed, buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueAspect, ParentCoverage, TrialAttempt, TrialIssue, TrialMemory, TrialOrigin } from "./memory.ts";
 import { buildNamingMenu, currentNamingAgreement } from "./naming.ts";
-import type { NamingChoice } from "./naming.ts";
+import type { NamingAuthority, NamingChoice } from "./naming.ts";
 import { canLeaveBackgroundIssue, choiceSet } from "./options.ts";
 import { replyQuestions } from "./prestage.ts";
 import type { PrestageResult, ReplyDuty } from "./prestage.ts";
@@ -21,6 +21,7 @@ export type PlanInput = Readonly<{
   task: string;
   figures: readonly FigureId[];
   recognition: PrestageResult;
+  namingAuthority?: NamingAuthority;
   memory: TrialMemory;
   comparison: ComparisonProjection;
   progress: ProgressFacts;
@@ -47,7 +48,8 @@ type Carry = Readonly<{ kind: "carry"; correctBefore?: QuoteId }> & (
   | Readonly<{ origin: HumanOrigin }>
 );
 export type IssueAction =
-  | Readonly<{ kind: "in_progress" | "no_issue" | "unrelated_this_turn" | "repair_now" | "repair_before_revisit" | "consult" | "practical" }>
+  | Readonly<{ kind: "in_progress" | "no_issue" | "unrelated_this_turn" | "repair_now" | "repair_before_revisit" | "consult" }>
+  | Readonly<{ kind: "practical"; origin: TrialOrigin }>
   | Readonly<{ kind: "confirm_request"; quoteId: QuoteId }>
   | Readonly<{ kind: "resolve"; evidence: readonly [QuoteId, ...QuoteId[]] }>
   | Hold | Carry;
@@ -61,7 +63,12 @@ export type Arrival =
   | Readonly<{ kind: "hold"; dependency: "arrival" | "independent"; subject: PlanSubject; action: Hold }>;
 export type CloseChoice = "continue" | "consult" | "acknowledge_human";
 
-export type TrialPlan = Readonly<{
+type RevisitFacts = Readonly<{
+  waitingIssueCount: number;
+  /** True when the route sent to Jev actually offered an independent return. */
+  revisitOpportunity: boolean;
+}>;
+export type TrialPlan = RevisitFacts & Readonly<{
   root: PlanRoot;
   destinationSubject?: PlanSubject;
   requests: RecognizedRequests;
@@ -75,7 +82,7 @@ export type TrialPlan = Readonly<{
 }>;
 export type DecodedPlan = Readonly<{ plan: TrialPlan; frame: string; branch: string; inactive: readonly string[] }>;
 type PlanDetails = Readonly<{ request: JevChoiceInput; decode(raw: unknown): DecodedPlan }>;
-export type PreparedPlan = PlanDetails & Readonly<{
+export type PreparedPlan = PlanDetails & RevisitFacts & Readonly<{
   routeRequest: JevChoiceInput;
   prepareDetails(raw: unknown): PlanDetails;
   /**
@@ -312,8 +319,17 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   ];
   // An existing open issue the current utterance does not touch is waiting in the background.
   const involved = (subject: PlanSubject) => !normal || subject.ref.kind === "local" ||
+    normal.requests.practical?.some(item => sameIssue(item.issue, subject.ref)) ||
     !canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman);
+  const involvedSubjects = subjects.filter(involved);
   const waiting = subjects.filter(subject => subject.ref.kind === "existing" && !involved(subject));
+  const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
+  const settledNow = !!normal && (normal.resolutions.length > 0 || normal.parentCoverage.length > 0 ||
+    normal.naming.some(choice => choice.kind === "agree"));
+  const settledJustBefore = latestAiTurn > 0 && (
+    memory.naming.agreements.some(agreement => agreement.turn === latestAiTurn) ||
+    memory.issues.some(issue => issue.resolution?.turn === latestAiTurn));
+  const atBoundary = !involvedSubjects.length && (settledNow || settledJustBefore);
   const named = new Set(figures.filter(id => currentNamingAgreement(ledger, id)));
   // Moving within a figure needs a figure the issue is already about. An issue spread over candidates has none.
   const aspectTargets = [...new Map(subjects.filter(subject => subject.figures.length === 1 && subject.gap).flatMap(subject =>
@@ -355,8 +371,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   }
 
   const P1 = "この点のズレや迷いを解消するため、今ここで確認質問・訂正・言い換え・再説明を行う。そろえようとしている問いが同じならここにとどまる。会話上で食い違いが明示された場合や、一致するかの確認を求められている場合もここを選ぶ。";
-  const P3 = "会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
-  const P5 = "完全な一致には至らないことを認めつつ、課題を進めるのに十分な近似的な名称・見立て・説明を実用上の合意として提案（採用）する。";
+  const P3 = "対象を一図形に絞れていないか、上位の呼び名に進む確信がまだ持てないとき。会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
+  const P5 = "双方が対象を1図形に絞って共有できており、残る細部の違いが呼び名を決める妨げにならないとき、その違いを認めて作業に足りる呼び名を提案する。すでに呼び名がある場合は、その名で作業を進めてよいか確かめる。先に判断保留を試す必要はない。";
 
   function issueRow(subject: PlanSubject, root: PlanRoot, requests: RecognizedRequests, field: string, instruction: string) {
     const hold = holdOrigin(requests, subject);
@@ -365,23 +381,27 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       alternatives.push([label, text, { subject, action, basis }]);
     if (hold) {
       add("keep_requested_hold", "この点は相手が求めた範囲で未決のまま保つ。", { kind: "hold", origin: hold });
+    } else if (!involved(subject)) {
+      add("unrelated_this_turn", "この手番と無関係の背景の論点。以前の状態を保つ。", { kind: "unrelated_this_turn" });
     } else {
-      if (normal && canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman)) {
-        add("unrelated_this_turn", "この手番と無関係の背景の論点。以前の状態を保つ。", { kind: "unrelated_this_turn" });
-      }
       if (root.kind === "revisit") {
         add("repair_before_revisit", "再訪の前に、この点のズレや迷いを短く解消する。", { kind: "repair_before_revisit" });
       } else {
         add("repair_now", P1, { kind: "repair_now" });
       }
       add("hold", P3, { kind: "hold", origin: AI, ifRefused: "repair_now" });
-      add("practical", P5, { kind: "practical" });
+      if (subject.figures.length === 1 && !subject.targetUncertain) {
+        const request = requests.practical?.find(item => sameIssue(item.issue, subject.ref));
+        const origin = request ? humanOrigin(request.quoteId, `practical:${subject.id}`) : AI;
+        add("practical", P5, { kind: "practical", origin });
+      }
       const uncertain = requests.holds.find(item => item.kind === "uncertain" && sameIssue(item.issue, subject.ref));
       if (uncertain) {
         add("confirm_request", "この論点を置くよう求めているか、相手に範囲を短く確認する。", { kind: "confirm_request", quoteId: uncertain.quoteId });
       }
     }
-    if (root.kind !== "stay" && root.destination && !isDestination(subject, root.destination)) {
+    if (root.kind !== "stay" && root.destination && !isDestination(subject, root.destination) &&
+        (involved(subject) || (root.kind === "human" && requests.affectedScope.some(issue => sameIssue(issue, subject.ref))))) {
       alternatives.push(...carryOptions(subject, root, requests));
     }
     const menu = choiceSet(instruction, alternatives);
@@ -481,7 +501,6 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     } else {
       branch("stay", ROOT_CRITERIA.stay, STAY);
       // What this turn is already about is stay, not a place to move to: its own issues and the figures they concern.
-      const involvedSubjects = subjects.filter(involved);
       const involvedFigures = new Set(involvedSubjects.flatMap(subject => subject.figures));
       if (direction.kind !== "close") work.forEach((destination, index) => {
         if (destination.kind === "figure" && involvedFigures.has(destination.figureId)) return;
@@ -489,13 +508,13 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         if (destination.kind === "issue" && subjects.some(subject =>
           subject.id === destination.issueId && holdOrigin(requests, subject))) return;
         // Leaving a question about the same figure carries over that figure's own issue, not unrelated ones.
-        const sources = subjects.filter(subject => destination.kind === "aspect"
+        const sources = involvedSubjects.filter(subject => destination.kind === "aspect"
           ? subject.figures.length === 1 && subject.figures[0] === destination.figureId && !!subject.gap && subject.gap.aspect !== destination.aspect
           : !isDestination(subject, destination));
         if (sources.length && !involvedIssue) {
           branch(`advance_${index}`, `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`, { kind: "advance", destination }, sources);
         }
-        if (destination.kind === "issue" && subjects.some(subject => subject.id === destination.issueId && subject.ref.kind === "existing")) {
+        if (atBoundary && destination.kind === "issue" && waiting.some(subject => subject.id === destination.issueId)) {
           branch(`revisit_${index}`, `以前に扱ってからいったん離れた ${targetLabel(destination)} に戻り、解消に取り組む。`, { kind: "revisit", destination });
         }
       });
@@ -552,7 +571,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
 
   // When the first stage failed, nobody has judged naming or coverage by an upper-level name yet. Keep both here so that
   // the chance to record an agreement ("はい、山でいいです") is not lost with the first stage.
-  const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming });
+  const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
   namingRows.forEach(({ figureId, criteria }, index) => {
     questions[`naming_${index}`] = { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria };
   });
@@ -580,6 +599,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     };
   }
 
+  const revisitFacts: RevisitFacts = {
+    waitingIssueCount: waiting.length,
+    revisitOpportunity: [...byScope.values()].some(({ destinationFields }) => destinationFields.has("revisit")),
+  };
   const referents = normal?.referents ?? { status: "unavailable" } as const;
   const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? [], referents);
   const fullState = {
@@ -587,6 +610,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     figures,
     evidence: { ...evidence, quotes: projected.quotes },
     subjects,
+    ...revisitFacts,
     onIssues: subjects.map(subject => onIssueFact(subject, memoryIssue(subject.id), involved(subject))),
     destinations,
     rootDestinations: Object.fromEntries([...byScope.values()].map(({ rootField, destinationCriteria }) => [rootField, destinationCriteria])),
@@ -658,6 +682,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       ? { ...selectedArrival, action: bindHold(selectedArrival.action, selectedArrival.subject) } : selectedArrival;
     const plan: TrialPlan = {
       root: chosen.root,
+      ...revisitFacts,
       ...(chosen.destinationSubject && { destinationSubject: chosen.destinationSubject }),
       issues,
       arrival,
@@ -678,14 +703,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     if (!normal || subjects.some(involved)) return null;
     const { direction, holds } = normal.requests;
     if ((direction.kind !== "none" && direction.kind !== "assent") || holds.length) return null;
-    const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
-    const settledNow = normal.resolutions.length > 0 || normal.parentCoverage.length > 0 || normal.naming.some(choice => choice.kind === "agree");
-    const settledJustBefore = latestAiTurn > 0 && (
-      memory.naming.agreements.some(agreement => agreement.turn === latestAiTurn) ||
-      memory.issues.some(issue => issue.resolution?.turn === latestAiTurn));
-    if ((settledNow || settledJustBefore) && waiting.length) return null;
+    if (revisitFacts.revisitOpportunity) return null;
     const plan: TrialPlan = {
       root: STAY,
+      ...revisitFacts,
       issues: [
         ...resolvedSubjects.map((subject): IssueSelection => ({ subject, action: { kind: "resolve", evidence: resolvedNow.get(subject.id)!.evidence } })),
         ...waiting.map((subject): IssueSelection => ({ subject, action: { kind: "unrelated_this_turn" } })),
@@ -701,7 +722,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return { plan, frame: "recognized", branch: "ordinary", inactive: [] };
   }
 
-  return { request, routeRequest, ordinary: ordinaryPlan(), decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
+  return { request, routeRequest, ...revisitFacts, ordinary: ordinaryPlan(), decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
     const routeLabels = choiceLabels(raw, routeRequest.questions);
     const selections: Record<string, string> = {};
     const { branch, requests, chosen } = selectBranch(field => {

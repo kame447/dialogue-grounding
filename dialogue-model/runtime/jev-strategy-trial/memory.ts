@@ -12,7 +12,9 @@ type AttemptRecord = Readonly<{ id: string; turn: number; evidence: readonly Quo
 export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
   | Readonly<{ kind: 'in_progress' }>
-  | Readonly<{ kind: 'repair_now' | 'consult' | 'practical' | 'revisit' }>
+  | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
+  // Older trial records predate origin attribution. New turns always record it.
+  | Readonly<{ kind: 'practical'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'hold'; origin: TrialOrigin }>
   | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
 );
@@ -60,15 +62,19 @@ export function createTrialMemory(updates: TrialUpdates = {}): TrialMemory {
   return applyTrialUpdates({ version: V34_MEMORY_VERSION, issues: [], qa: [], naming: emptyNamingLedger() }, updates);
 }
 
+function copyOrigin(origin: TrialOrigin): TrialOrigin {
+  return origin.kind === 'human'
+    ? Object.freeze({ ...origin, evidence: Object.freeze([...origin.evidence]) })
+    : Object.freeze({ kind: 'ai' });
+}
+
 function copyAttempt(attempt: TrialAttempt): TrialAttempt {
   const base = { id: attempt.id, turn: attempt.turn, evidence: Object.freeze([...attempt.evidence]) };
-  if (attempt.kind === 'hold' || attempt.kind === 'carry') {
-    const origin: TrialOrigin = attempt.origin.kind === 'ai'
-      ? Object.freeze({ kind: 'ai' })
-      : Object.freeze({ ...attempt.origin, evidence: Object.freeze([...attempt.origin.evidence]) });
-    if (attempt.kind === 'carry') return Object.freeze({ ...base, kind: attempt.kind, origin, destination: Object.freeze({ ...attempt.destination }) });
-    return Object.freeze({ ...base, kind: attempt.kind, origin });
+  if (attempt.kind === 'carry') {
+    return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin), destination: Object.freeze({ ...attempt.destination }) });
   }
+  if (attempt.kind === 'hold') return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
+  if (attempt.kind === 'practical' && attempt.origin) return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
   return Object.freeze({ ...base, kind: attempt.kind });
 }
 

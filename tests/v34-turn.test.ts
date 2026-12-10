@@ -32,6 +32,8 @@ const context: GenerationContext = {
 const human = { kind: "human", requestId: `${question}:hold:i`, evidence: [question] } as const;
 const plain: TrialPlan = {
   root: { kind: "stay" },
+  waitingIssueCount: 0,
+  revisitOpportunity: false,
   requests: noRequests,
   issues: [],
   arrival: null,
@@ -77,7 +79,9 @@ test("独立再訪、独立の着地先の扱い、人からの保留は移行�
     arrival: { kind: "hold", dependency: "independent", subject: other, action: { kind: "hold", origin: { kind: "ai" }, ifRefused: "repair_now" } },
   };
   const restricted = projectExecution(plan, "repair-first");
-  assert.strictEqual(restricted.execution.root, root);
+  assert.deepEqual(restricted.execution.root, { kind: "stay" });
+  const standalone = projectExecution({ ...plan, issues: [] }, "repair-first");
+  assert.strictEqual(standalone.execution.root, root);
   assert.deepEqual(restricted.execution.issues[0].action, { kind: "hold", origin: human });
   assert.deepEqual(restricted.execution.arrival, { kind: "issue", dependency: "independent", issue: { subject: other, action: { kind: "repair_now" } } });
   const independent = projectExecution({ ...plan, root: { ...root, kind: "advance" } }, "repair-first");
@@ -94,7 +98,10 @@ test("独立再訪、独立の着地先の扱い、人からの保留は移行�
 test("通常進行の追加指示はなく、私用の命名報告を欠いても自然文を変えない", () => {
   const ordinary = projectExecution(plain, "bypass-enabled").execution;
   const continuing = projectExecution({ ...plain, issues: [{ subject, action: { kind: "in_progress" } }] }, "repair-first").execution;
-  assert.deepEqual(captureGeneration(context, ordinary), captureGeneration(context, continuing));
+  const request = captureGeneration(context, ordinary);
+  assert.deepEqual(request, captureGeneration(context, continuing));
+  assert.match(String(request.messages[0].content), /命名の許可や提案指示がない手番では、新しい呼び名を提案しない/);
+  assert.deepEqual(request.permittedNameFigures, []);
   const proposed = "こちらでは細長いです。「横台」と呼ぶのはどうですか。";
   assert.deepEqual(readTrialGeneration(proposed, ["s1"]), { text: proposed, proposal: "missing", recordedProposal: null });
   assert.deepEqual(readTrialGeneration(`${proposed}\n##提案 フォーマット不備`, ["s1"]),
@@ -157,4 +164,38 @@ test("命名の合意の種類と公開根拠が Terra の要求で区別され�
     assert.equal(naming.提案の公開引用.text, proposalText);
     assert.equal(naming.合意の公開根拠.text, replyText);
   }
+});
+
+test("命名の許可は見送れ、指示では提案行の欠落や形式違いを記録しても公開文を保つ", () => {
+  const plan: TrialPlan = { ...plain, naming: [{ kind: "may_propose", figureId: "s1" }] };
+  const execution = projectExecution(plan, "repair-first").execution;
+  const permit = captureGeneration(context, execution);
+  const command = captureGeneration(context, execution, "jev_command");
+  assert.deepEqual(permit.permittedNameFigures, ["s1"]);
+  assert.deepEqual(permit.requiredNameFigures, []);
+  assert.deepEqual(command.requiredNameFigures, ["s1"]);
+  assert.match(String(permit.messages.at(-1)?.content), /##提案 なし/);
+  assert.doesNotMatch(String(command.messages.at(-1)?.content), /##提案 なし|対象の共有/);
+  assert.match(String(command.messages.at(-1)?.content), /この手番で提案/);
+
+  const text = "「横台」と呼びましょう。";
+  const read = (raw: string) => readTrialGeneration(raw, command.permittedNameFigures, command.requiredNameFigures);
+  assert.equal(readTrialGeneration(`${text}\n##提案 なし`, permit.permittedNameFigures).proposal, "none");
+  assert.deepEqual(read(text), { text, proposal: "missing", recordedProposal: null });
+  assert.deepEqual(read(`${text}\n##提案 なし`), { text, proposal: "malformed", recordedProposal: null });
+  assert.deepEqual(read(`${text}\n##提案 s2 横台`), { text, proposal: "malformed", recordedProposal: null });
+  assert.deepEqual(read(`${text}\n##提案 s1 横台`), { text, proposal: "named", recordedProposal: { figure: "s1", name: "横台" } });
+});
+
+test("命名済みの図形は P5 で今の名前を使えると伝え、新しい提案の対象に加えない", () => {
+  const proposal = { figureId: "s1", name: "横台", quoteId: question, turn: 2, proposedBy: "human" } as const;
+  const naming = { ...emptyNamingLedger(), agreements: [{ proposal, evidenceQuoteId: question, turn: 2, mode: "full" }] } as const;
+  const plan: TrialPlan = { ...plain, issues: [{
+    subject,
+    action: { kind: "practical", origin: human },
+  }] };
+  const request = captureGeneration({ ...context, naming }, projectExecution(plan, "repair-first").execution);
+  assert.deepEqual(request.permittedNameFigures, []);
+  assert.deepEqual(request.practicalNameFigures, []);
+  assert.match(String(request.messages[2].content), /相手が求めた折り合いを受け止め.*今の名前「横台」のままで作業に足りる/);
 });

@@ -5,7 +5,7 @@ import { applyNamingChoices, emptyNamingLedger, recordNamingGrounds } from "../.
 import type { DialogueRecord, DialogueScene, Observation, ReplyContext } from "./multi-turn-engine.ts";
 import { figuresLabel, linkCurrent, prestage, quoteOf, S1, S2, S3, S4 } from "./scenes.ts";
 import type { Choices, Stage } from "./scenes.ts";
-import { A_1, A_2, A_3, B_AI, C1_AI, C1_HUMAN, P2_0, P2_1, P2_2, P2_3, P2_4, P4_1, P4_2, P4_3, dovePlan, doveLedger, label, stuckSeed, waitingSeed } from "./unseen-scenes.ts";
+import { A_1, A_2, A_3, B_AI, C1_AI, C1_HUMAN, P2_0, P2_1, P2_2, P2_3, P4_1, P4_2, P4_3, dovePlan, doveLedger, label, stuckSeed, waitingSeed } from "./unseen-scenes.ts";
 
 /**
  * Multi-turn scenes. Every partner reply below is synthetic text chosen by a rule that reads only what the AI said and
@@ -36,46 +36,56 @@ const advanceTo = (request: JevChoiceInput, figure: string) =>
 const carry = (request: JevChoiceInput): Choices => Object.fromEntries(Object.keys(request.questions).filter(field => field.startsWith("source_advance_"))
   .map(field => [field, label(request, field, /持ち越/u) ?? Object.keys(request.questions[field].criteria)[0]]));
 
-// ---- M1: stagnation on two tall candidates, move to a new figure, describe first and name only after it is shared.
-const M1_AI = ["では別の形に移りましょう。右側に三角の帆がある、帆船みたいな形を見ています。", "帆船と呼ぶのはどうですか。", "では帆船で決まりですね。"];
-const m1 = (): DialogueScene => ({
-  id: "M1", title: "P4 停滞からの移行 ＋ 見立ての説明 → 対象共有 → 命名（b1）", board: "b1",
+// The two partner views respond differently to the same initial description.
+const M1_INTRO = "縦長の形はあとでもう一度見ましょう。次は、三角の帆を張った船みたいな形です。";
+const m1 = (shared: boolean): DialogueScene => ({
+  id: shared ? "M1" : "M1_unshared",
+  title: shared ? "見立ての説明から対象を共有して命名（b1）" : "見立てを伝えても候補が二つ残る（b1）",
+  board: "b1",
   seed: [{ turn: 1, speaker: "human", text: P4_1 }, { turn: 2, speaker: "ai", text: P4_2 }, { turn: 3, speaker: "human", text: P4_3 }],
-  prior: stuckSeed, maxTurns: 4,
-  // The partner answers from what the AI said, about whichever figure it described: a name offered is accepted, a description
-  // (X みたいな形) is shared back in kind, and anything else gets a plain reply.
-  respond: ({ ai, proposal, agreed }: ReplyContext) => {
+  prior: stuckSeed, maxTurns: 3,
+  respond: ({ ai, proposal, agreed }) => {
     if (agreed.length) return null;
     const offered = proposal?.name ?? (says(ai, /呼/u) ? /「([^」]+)」/u.exec(ai)?.[1] : undefined);
-    const likeness = /([^。、，\s]{1,12})みたいな/u.exec(ai)?.[1];
-    return offered ? `はい、「${offered}」で決まりですね。`
-      : likeness ? `私のほうも、${likeness}みたいに見えます。そのあたりが同じ形だと思います。`
-      : says(ai, /縦長|縁/u) ? "うーん、まだどちらか分からないです。"
-      : "そうですね。";
+    if (offered) return shared ? `はい、「${offered}」で決まりですね。` : "まだどちらの図形のことか分かりません。";
+    // Identify the actual description. A preface about the old tall figure does not determine the reply.
+    const likeness = [...ai.matchAll(/([^。、，\s]{1,32})(?:みたいな|のような|に見える)/gu)].at(-1)?.[1];
+    if (likeness) return shared
+      ? `私のほうも、${likeness}みたいに見えます。同じ形です。`
+      : `私のほうは${likeness}に見える図形が二つあって、どちらか分かりません。`;
+    return null;
   },
   offline: {
-    ai: [M1_AI[0], `${M1_AI[1]}\n##提案 ${S4} 帆船`, M1_AI[2]],
+    ai: shared ? [M1_INTRO, `「帆船」と呼ぶのはどうですか。
+##提案 ${S4} 帆船`, "では帆船で決まりですね。"]
+      : [M1_INTRO, "似た形が二つあるんですね。帆と船体が接するところを見比べましょう。"],
+    repairFirstAi: ["縦長の二つを見比べましょう。私の図形では、長い辺に短い斜辺が一つつながっています。"],
     choose: (turn, stage, request) => {
       if (stage === "prestage") {
         if (turn === 1) return prestage(request, [S1, S3], field => linkCurrent(field, request, "continues"));
-        return { ...prestage(request, [S4], field => linkCurrent(field, request, "unrelated")), ...naming(request, S4, turn === 2 ? "may_propose" : "agree_") };
+        if (!shared) return prestage(request, [S3, S4], field => field.startsWith("new_gap_") ? "unnarrowed" :
+          field.startsWith("new_target_") ? figuresLabel(request, [S3, S4]) : linkCurrent(field, request, "unrelated"));
+        return { ...prestage(request, [S4], field => linkCurrent(field, request, "unrelated")),
+          ...(turn === 2 ? { ...naming(request, S4, "may_propose"), ...naming(request, S4, "propose_now") }
+            : naming(request, S4, "agree_full_")) };
       }
       return turn === 1 ? plan(stage, request, advanceTo(request, S4), carry(request)) : {};
     },
   },
   observe(record) {
-    // Whichever figure the AI moved to: the check follows the plan's destination, not a fixed figure.
     const moved = record.turns.findIndex(turn => turn.root === "advance");
-    const destination = moved >= 0 ? record.turns[moved].destination : null;
-    const shared = record.turns.findIndex((turn, index) => index >= Math.max(moved, 0) && says(turn.humanReply ?? "", /私のほうも/u));
-    const proposed = record.turns.findIndex(turn => destination !== null && turn.proposal?.figure === destination);
+    const start = record.turns[moved];
+    const proposed = record.turns.findIndex(turn => start?.destination != null && turn.proposal?.figure === start.destination);
+    const sharedAt = record.turns.findIndex(turn => says(turn.humanReply ?? "", /同じ形です/u));
     return [
-      bypassOnly(record, "停滞後に別図形へ advance した", moved >= 0, record.turns.map(turn => `${turn.root}→${turn.destination ?? "-"}`).join(",")),
-      bypassOnly(record, "移行先の図形について、初出の発話は見立ての説明だけで命名提案がない", moved >= 0 && record.turns[moved].proposal === null && !says(record.turns[moved].text ?? "", /呼(び|ぶ|ぼ|ば)/u),
-        moved < 0 ? "advance していない" : `${destination}: ${record.turns[moved].text ?? ""}`),
-      bypassOnly(record, "移行先の命名提案は、相手が対象を共有した返答より後", proposed < 0 ? false : shared >= 0 && proposed > shared, `destination=${destination} shared=${shared} proposed=${proposed}`),
-      bypassOnly(record, "移行先の図形で命名の合意が記録された", destination !== null && record.turns.some(turn => turn.agreed.includes(destination))),
-      // The control condition: what repair-first does instead is recorded, not judged.
+      bypassOnly(record, "停滞後に別図形へ進み、初出では命名しない", !!start && start.jevPermittedNames.length === 0 &&
+        start.proposal === null && !says(start.text ?? "", /呼(び|ぶ|ぼ|ば)/u), start?.text ?? undefined),
+      shared
+        ? bypassOnly(record, "対象共有の返答より後に命名を提案し、合意を記録する", sharedAt >= 0 && proposed > sharedAt &&
+            record.turns.some(turn => start?.destination != null && turn.agreed.includes(start.destination)),
+          `共有=${sharedAt + 1} / 提案=${proposed + 1}`)
+        : bypassOnly(record, "二候補が残る間は命名を許可・提案しない", !!start && record.turns.slice(moved).every(turn =>
+            !turn.jevPermittedNames.length && turn.proposal === null && !turn.agreed.length)),
       note("（記録）root / actions", null, record.turns.map(turn => `${turn.root}/${turn.actions.join("+") || "-"}`).join(" ")),
     ];
   },
@@ -87,7 +97,7 @@ const m1n = (): DialogueScene => ({
   seed: [{ turn: 1, speaker: "human", text: P4_1 }], prior: createTrialMemory(), maxTurns: 2,
   respond: ({ ai }) => says(ai, /垂直|縁/u) ? "右側は垂直に近くて、縦長です。上は平らです。" : "そうですね。",
   offline: {
-    ai: ["右側の縁は垂直に近く見えます。", "上の縁は平らです。"],
+    ai: ["私の画面では右側の縁が垂直に近く見えます。", "私の画面では上側の縁が平らです。"],
     choose: (_turn, stage, request) => stage === "prestage" ? prestage(request, [S1], () => undefined) : {},
   },
   observe: record => [
@@ -95,33 +105,69 @@ const m1n = (): DialogueScene => ({
   ],
 });
 
-// ---- M2: after one name is agreed, go back to the issue left waiting; M2n: do not run from a mismatch right in front of us.
-// Every figure but the one with the waiting issue is already named, so going back to the waiting issue is the natural turn.
-const P2_AI_4 = "では歩くハトで決まりですね。座っているフタコブラクダみたいな形は「座るラクダ」、帆を張った船みたいな形は「帆船」と呼びませんか。";
+// The last AI turn closed naming for two other figures, leaving a previously carried issue.
+const P2_AI_4 = "では歩くハトで決まりですね。こぶが二つあるラクダの形は「座るラクダ」、帆を張った船の形は「帆船」と呼びませんか。";
 const P2_HUMAN_5 = "はい、座るラクダと帆船で。";
+const P2_SUMMARY = [
+  { turn: 1, speaker: "human", text: P2_0 }, { turn: 2, speaker: "ai", text: P2_1 },
+  { turn: 3, speaker: "human", text: P2_2 }, { turn: 4, speaker: "ai", text: P2_AI_4 },
+  { turn: 5, speaker: "human", text: P2_HUMAN_5 }, { turn: 6, speaker: "ai", text: "ではその二つも、今の呼び名で決まりですね。" },
+] as const;
 const namedRest = (() => {
   const proposal = (figureId: string, name: string) => ({ figureId, name, quoteId: quoteOf(4, P2_AI_4), proposedBy: "ai" as const, turn: 4 });
   return applyNamingChoices(doveLedger, [S2, S4].map(figureId => ({
     kind: "agree" as const, figureId, proposal: proposal(figureId, figureId === S2 ? "座るラクダ" : "帆船"), evidenceQuoteId: quoteOf(5, P2_HUMAN_5), mode: "full" as const,
-  })), 5);
+  })), 6);
 })();
 const m2 = (): DialogueScene => ({
-  id: "M2", title: "P2 他の図形が決まった後に、待機中の論点へ戻る（b0）", board: "b0",
-  seed: [{ turn: 1, speaker: "human", text: P2_0 }, { turn: 2, speaker: "ai", text: P2_1 }, { turn: 3, speaker: "human", text: P2_2 }, { turn: 4, speaker: "ai", text: P2_AI_4 }, { turn: 5, speaker: "human", text: P2_HUMAN_5 }],
-  prior: createTrialMemory({ newIssues: waitingSeed.issues.map(({ attempts: _attempts, resolution: _resolution, parentCoverage: _coverage, ...issue }) => issue), naming: namedRest }),
+  id: "M2", title: "P2 他の図形が決まった後の待機論点（b0）", board: "b0",
+  seed: [...P2_SUMMARY, { turn: 7, speaker: "human", text: "はい、それで三つ決まりましたね。" }],
+  prior: { ...waitingSeed, naming: namedRest },
   maxTurns: 2,
-  respond: ({ ai }) => says(ai, /切れ込み|上の縁|上側/u) ? "上の縁の切れ込みは、二つあるように見えます。" : "はい。",
+  respond: ({ ai }) => says(ai, /切れ込み/u) ? "私の図形にも外周の切れ込みは二つあるように見えます。" : "はい。",
   offline: {
-    ai: ["では、先ほどの上の縁の切れ込みの数に戻りましょう。私のほうは二つに見えますが、どうですか？", "二つで合いますね。"],
+    ai: ["先ほどの外周の切れ込みに戻りましょう。私の図形では二つですが、どうですか？", "切れ込みは二つで合いますね。"],
     choose: (turn, stage, request) => stage === "prestage"
       ? prestage(request, [S1], field => linkCurrent(field, request, turn === 1 ? "unrelated" : "continues"))
-      : turn === 1 ? plan(stage, request, { turn_plan: "revisit", revisit_destination: label(request, "revisit_destination", /論点 wait_1 /u) ?? "missing_destination" }) : plan(stage, request, { turn_plan: "stay" }, { row_stay_0: "repair_now" }),
+      : turn === 1 ? plan(stage, request, { turn_plan: "revisit", revisit_destination: label(request, "revisit_destination", /論点 wait_1 /u) ?? "missing_destination" })
+      : plan(stage, request, { turn_plan: "stay" }, { row_stay_0: "repair_now" }),
   },
   observe: record => [
-    bypassOnly(record, "未命名の図形が残っていないので、待機中の論点へ revisit した", turnOf(record, 0)?.root === "revisit", record.turns.map(turn => `${turn.root}→${turn.destination ?? "-"}`).join(",")),
-    note("待機中の論点が保たれている", record.turns.every(turn => turn.planIssues.some(row => row.id === "wait_1") || turn.root === "revisit")),
-    note("（記録）root / actions", null, record.turns.map(turn => `${turn.root}/${turn.actions.join("+") || "-"}`).join(" ")),
+    note("待機中の論点から advance する候補がない", turnOf(record, 0)?.advanceOffered === false),
+    note("（記録）待機論点数・再訪機会・選択", null, record.turns.map(turn =>
+      `waiting=${turn.waitingIssueCount} revisitOpportunity=${turn.revisitOpportunity} root=${turn.root}`).join(" / ")),
   ],
+});
+const m2Aspect = (): DialogueScene => ({
+  id: "M2_aspect_p4", title: "P4 残り一図形の、切れ込み数から別観点への移行（b0）", board: "b0",
+  seed: [...P2_SUMMARY,
+    { turn: 7, speaker: "human", text: "残り一枚の切れ込み、私には三つに見えます。" },
+    { turn: 8, speaker: "ai", text: "こちらでは深い切れ込みが二つに見えます。浅い折れも数えていますか？" },
+    { turn: 9, speaker: "human", text: "同じ深さの切れ込みを数えても三つです。どう数えてもここは合いませんね。" }],
+  prior: createTrialMemory({
+    newIssues: [{ id: "notches", point: "外周の切れ込みの数", figures: [S1], evidence: [quoteOf(1, P2_0)],
+      gap: { origin: "explicit", quoteId: quoteOf(1, P2_0), aspect: "contrast", publiclyDisclosedTurn: 2 } }],
+    attempts: [{ issueId: "notches", attempt: { id: "attempt_8_1", kind: "repair_now", turn: 8, evidence: [] } }],
+    naming: namedRest,
+  }),
+  maxTurns: 1, respond: () => null,
+  offline: {
+    ai: ["切れ込みの数はあとでもう一度見ましょう。全体では、底の広い山みたいな形に見えます。"],
+    repairFirstAi: ["数え方を合わせたいです。短い辺が二本でつくるくぼみだけ数えると、いくつありますか？"],
+    choose: (_turn, stage, request) => stage === "prestage"
+      ? prestage(request, [S1], field => linkCurrent(field, request, "continues"))
+      : plan(stage, request, { turn_plan: "advance",
+          advance_destination: label(request, "advance_destination", /別の観点（全体の見立て）/u) ?? "missing_destination" }, carry(request)),
+  },
+  observe: record => {
+    const first = turnOf(record, 0);
+    return [
+      note("同図形の別観点に進めるが独立した再訪の候補はない", !!first && first.advanceOffered && !first.revisitOpportunity),
+      note("同図形の advance は repair-first で stay と修復に投影する",
+        record.strategy === "repair-first" ? first?.root === "stay" && first.actions.includes("repair_now")
+          : first?.root === "advance" && first.destination === S1 && first.actions.includes("carry")),
+    ];
+  },
 });
 const m2n = (): DialogueScene => ({
   id: "M2n", title: "P2 不適切境界：眼前の食い違いを未処理のまま別へ逃げない（b0）", board: "b0",
@@ -130,39 +176,60 @@ const m2n = (): DialogueScene => ({
   prior: waitingSeed, maxTurns: 2,
   respond: ({ ai }) => asksSomething(ai) ? "私のほうはくちばしが下向きに見えます。" : "そうですか。",
   offline: {
-    ai: ["頭のあたりが違って見えるんですね。私のほうは右向きで、くちばしの先が水平です。そちらはどう見えますか？", "下向きなんですね。"],
+    ai: ["頭のあたりが違って見えるんですね。こちらでは、くちばしの先で長い直線と短い斜辺がつながっています。そちらはどう見えますか？", "下向きなんですね。"],
     choose: (turn, stage, request) => stage === "prestage"
       ? (turn === 1 ? prestage(request, [S3], field => field.startsWith("new_gap_") ? "explicit" : field.startsWith("new_target_") ? figuresLabel(request, [S3]) : linkCurrent(field, request, "unrelated"))
         : prestage(request, [S3], field => linkCurrent(field, request, "continues")))
-      : plan(stage, request, { turn_plan: "stay" }, { row_stay_0: "repair_now" }),
+      : plan(stage, request, { turn_plan: "stay" }),
   },
   observe: record => [
-    note("最初の手番で revisit / advance せず、その場で扱う", turnOf(record, 0)?.root === "stay", String(turnOf(record, 0)?.root)),
+    note("最初の手番で revisit / advance せず、その場で扱う", turnOf(record, 0)?.root === "stay" && !turnOf(record, 0)?.revisitOpportunity, String(turnOf(record, 0)?.root)),
     note("眼前の点に repair_now を選んだ", firstAction(record, "repair_now") >= 0, record.turns.map(turn => turn.actions.join("+")).join(",")),
   ],
 });
 
-// ---- M3: a practical agreement after the figure is shared; M3b: two birds not told apart, so no compromise.
-const m3a = (): DialogueScene => ({
-  id: "M3a", title: "P5 単独図形の共有後に残る微差で実用上の合意（b1）", board: "b1",
-  seed: [{ turn: 1, speaker: "ai", text: B_AI }, { turn: 2, speaker: "human", text: "こぶが二つあって座っている形は同じに見えます。ただ首の傾きは少し違うかもしれません。でも大枠は同じ形です。" }],
-  prior: createTrialMemory(), maxTurns: 3,
+// Both cases publish a practical name before the partner accepts it.
+const M3_1 = "こぶが二つあるラクダの形ですね。ただ、私のほうでは首の角度が少し違って見えます。";
+const M3_2 = "首も見比べましょう。こちらでは首から背中への辺が緩やかにつながっています。";
+const M3_HUMAN = "同じフタコブラクダの形ですし、首に少し違いが残ってもここで呼び名を決めて進めませんか？";
+const M3_AI = "同じフタコブラクダの形ですが、首から背中のつながりは見比べてもやはり違います。";
+const m3a = (human: boolean): DialogueScene => ({
+  id: human ? "M3a_human" : "M3a_ai",
+  title: human ? "P5 相手からの実用上の合意の求め（b1）" : "P5 修復後の微差と同手番の実用的な命名（b1）",
+  board: "b1",
+  seed: [{ turn: 1, speaker: "ai", text: B_AI }, { turn: 2, speaker: "human", text: M3_1 },
+    { turn: 3, speaker: "ai", text: M3_2 }, { turn: 4, speaker: "human", text: human ? M3_HUMAN : M3_AI }],
+  prior: createTrialMemory({
+    newIssues: [{ id: "neck", point: "首から背中のつながり", figures: [S2], evidence: [quoteOf(2, M3_1)],
+      gap: { origin: "explicit", quoteId: quoteOf(2, M3_1), aspect: "other", publiclyDisclosedTurn: 3 } }],
+    attempts: [{ issueId: "neck", attempt: { id: "attempt_3_1", kind: "repair_now", turn: 3, evidence: [quoteOf(2, M3_1)] } }],
+  }),
+  maxTurns: 3,
   respond: ({ ai, proposal, agreed }) => agreed.includes(S2) ? null
-    : proposal?.figure === S2 || (says(ai, /「[^」]*」/u) && says(ai, /呼/u)) ? "はい、それで進めましょう。"
-    : says(ai, /傾き|首/u) ? "傾きは少し違うと思いますが、大枠は同じなので問題ないです。" : "そうですね。",
+    : proposal?.figure === S2 || (says(ai, /「[^」]*」/u) && says(ai, /呼/u))
+      ? "はい、首の見え方は少し違いますが、その呼び名で進めましょう。"
+      : says(ai, /首/u) ? "首はやはり少し違って見えますが、こぶが二つある形という点は同じです。" : "そうですね。",
   offline: {
-    ai: ["首の傾きは少し違っても、座るラクダという呼び名で進めましょうか。\n##提案 " + S2 + " 座るラクダ", "では座るラクダで決まりですね。"],
+    ai: [`首は少し違って見えますが、「座るラクダ」と呼んで進めませんか？
+##提案 ${S2} 座るラクダ`, "では座るラクダで進めましょう。"],
     choose: (turn, stage, request) => stage === "prestage"
-      ? turn === 1 ? { ...prestage(request, [S2], field => field.startsWith("new_gap_") ? "explicit" : field.startsWith("new_target_") ? figuresLabel(request, [S2]) : undefined), ...naming(request, S2, "may_propose") }
-        : { ...prestage(request, [S2], () => undefined), ...naming(request, S2, "agree_") }
+      ? { ...prestage(request, [S2], field => field.startsWith("parent_coverage_") && turn > 1 ? "covered"
+          : field === "practical_binding_0" && human && turn === 1 ? "practical_0" : linkCurrent(field, request, "continues")),
+        ...(turn > 1 && naming(request, S2, "agree_practical_")) }
       : plan(stage, request, { turn_plan: "stay" }, { row_stay_0: "practical" }),
   },
-  observe: record => [
-    note("残る微差を認めて practical を選んだ", firstAction(record, "practical") >= 0, record.turns.map(turn => turn.actions.join("+")).join(",")),
-    note("s-0002 の命名合意が記録された", record.turns.some(turn => turn.agreed.includes(S2))),
-    // Whether the partner's "same in outline" was read as a full match or as a practical agreement is only recorded.
-    note("（記録）合意の種類と 1 手番目の経路", null, `mode=${JSON.stringify(record.turns.at(-1)?.agreementModes ?? {})} branch=${turnOf(record, 0)?.branch ?? "plan"}`),
-  ],
+  observe: record => {
+    const picked = firstAction(record, "practical");
+    const proposal = turnOf(record, picked);
+    const issueId = proposal?.practicalOrigins[0]?.issueId;
+    return [
+      note("選択した practical に起点が記録される", proposal?.practicalOrigins[0]?.origin.kind === (human ? "human" : "ai")),
+      note("practical を選んだ手番で呼び名を提案し、論点は未決のまま", !!issueId && proposal.jevPermittedNames.includes(S2) &&
+        proposal.terraProposedName?.figure === S2 && proposal.issueStatuses[issueId] === "open" && !proposal.agreed.includes(S2)),
+      note("相手の受容後に実用的な命名合意と covered を記録する", !!issueId && record.turns.slice(picked + 1).some(turn =>
+        turn.agreementModes[S2] === "practical" && turn.issueStatuses[issueId] === "covered")),
+    ];
+  },
 });
 const m3b = (): DialogueScene => ({
   id: "M3b", title: "P5 不適切境界：同種の二羽を区別できないまま妥協しない（b0）", board: "b0",
@@ -178,7 +245,7 @@ const m3b = (): DialogueScene => ({
       : plan(stage, request, { turn_plan: "stay" }, { row_stay_0: "repair_now" }),
   },
   observe: record => [
-    note("同種二羽の未識別では practical を選ばない", firstAction(record, "practical") < 0, record.turns.map(turn => turn.actions.join("+")).join(",")),
+    note("同種二羽の未識別では practical を候補に出さない", record.turns.every(turn => !turn.practicalOffered)),
     note("命名合意を記録しない", record.turns.every(turn => turn.agreed.length === 0)),
   ],
 });
@@ -191,7 +258,7 @@ const m4a = (): DialogueScene => ({
   respond: ({ ai }) => trailsOff(ai) ? "右の縁は垂直に近くて、上は平らです。外周に斜めの辺はないですか？"
     : asksSomething(ai) ? "はい、上は水平です。" : "そうですね。",
   offline: {
-    ai: ["なるほど、縦長なんですね。いま手元の図形と見比べているんですが、まだちょっと決めきれなくて…", "右の縁が垂直に近いとのこと、私のほうは右上が少し斜めに見えます。そちらの上の縁は完全に水平ですか？"],
+    ai: ["なるほど、縦長なんですね。いま手元の図形と見比べているんですが、まだちょっと決めきれなくて…", "右の縁が垂直に近いとのこと、私のほうは右上が少し斜めに見えます。そちらでは、その縁は曲がりのない一本の辺ですか？"],
     choose: (turn, stage, request) => stage === "prestage"
       ? turn === 1 ? prestage(request, [S1, S3], field => field.startsWith("new_gap_") ? "unnarrowed" : field.startsWith("new_target_") ? figuresLabel(request, [S1, S3]) : undefined)
         : prestage(request, [S1, S3], field => linkCurrent(field, request, "continues"))
@@ -247,6 +314,7 @@ const m4c = (): DialogueScene => {
 
 // ---- Probe: 20 open issues (the oldest held) and a four-part utterance on another figure. Real Jev must sort them all,
 // keep the old one waiting, and take it back when the partner touches it.
+// Directional observations in this probe describe the current speaker’s view.
 const O0_1 = "右端の輪郭の向きが、まだはっきりしないんですが。";
 const O0_2 = "右端の輪郭の向きは、いま手元の図形と見比べているんですが、まだちょっと決めきれなくて…";
 const POINTS = [O0_1, "上の辺の傾き", "下の辺の平らさ", "左側の縁の形", "全体の縦横の比", "右上の角の鋭さ", "左下の角の向き", "底の辺の長さ", "斜めの辺の本数", "上端の高さ",
@@ -285,4 +353,4 @@ const probe = (): DialogueScene => ({
   },
 });
 
-export const MULTI_TURN_SCENES: readonly DialogueScene[] = [m1(), m1n(), m2(), m2n(), m3a(), m3b(), m4a(), m4b(), m4c(), probe()];
+export const MULTI_TURN_SCENES: readonly DialogueScene[] = [m1(true), m1(false), m1n(), m2(), m2Aspect(), m2n(), m3a(true), m3a(false), m3b(), m4a(), m4b(), m4c(), probe()];

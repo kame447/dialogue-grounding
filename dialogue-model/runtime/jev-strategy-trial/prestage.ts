@@ -14,7 +14,7 @@ import type { TrialProgressMode } from "./local-trial.ts";
 import { buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueResolution, ParentCoverage, TrialMemory } from "./memory.ts";
 import { applyNamingChoices, buildNamingMenu, currentNamingAgreement, decodeNamingChoice } from "./naming.ts";
-import type { NamingChoice, NamingLedger } from "./naming.ts";
+import type { NamingAuthority, NamingChoice, NamingLedger } from "./naming.ts";
 import {
   buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
   readNewIssues, resolutionBases,
@@ -30,6 +30,7 @@ export type RecognitionInput = Readonly<{
   comparison: ComparisonRecognition;
   previousAttention: Attention | null;
   progressMode: TrialProgressMode;
+  namingAuthority?: NamingAuthority;
   progress: ProgressFacts;
   /** Prior memory. Naming, resolution and coverage are decided here, before any plan question. */
   memory: TrialMemory;
@@ -210,7 +211,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       } as Record<string, ChoiceQuestion>,
     };
   }) : [];
-  const namingMenu = buildNamingMenu({ evidence, figures, ledger: memory.naming });
+  const namingMenu = buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
     question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,

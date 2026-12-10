@@ -112,3 +112,19 @@ test('fresh re-adoption evidence can refer to either proposer’s original name'
     assert.equal(currentNamingAgreement(applyNamingChoices(ledger, [again], 7), 's1')?.evidenceQuoteId, span(renewed));
   }
 });
+
+test('elimination keeps the modes of earlier active agreements when another name is withdrawn or agreed in the same turn', () => {
+  const agree = (figureId: string, name: string, mode: 'full' | 'practical' | 'elimination') => ({
+    kind: 'agree' as const, figureId, mode, proposal: { figureId, name, turn: 1, proposedBy: 'human' as const, quoteId: q(0) },
+    evidenceQuoteId: q(0),
+  });
+  const earlier = applyNamingChoices(unregistered, [agree('s1', '舟', 'practical'), agree('s2', '山', 'full')], 2);
+  const picked = applyNamingChoices(earlier, [
+    agree('s3', '台', 'full'),
+    agree('s4', '鳥', 'elimination'),
+    { kind: 'retract', figureId: 's2', agreement: earlier.agreements[1], evidenceQuoteId: q(2) },
+  ], 4);
+  assert.deepEqual(currentNamingAgreement(picked, 's4')?.eliminationDependencies, [
+    { figureId: 's1', name: '舟', mode: 'practical', turn: 2 },
+  ]);
+});
