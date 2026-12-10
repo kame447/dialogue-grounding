@@ -72,7 +72,7 @@ const MODES = {
   practical: '食い違いが残っても作業に足りる呼び名として採る。',
   elimination: '他の名前・対象との区別から、この対象の呼び名として採る。',
 } satisfies Record<AgreementMode, string>;
-const MAY_PROPOSE = '相手の発話と自分側の特徴から、この対象を他の候補と区別でき、呼び名を提案できる。完全な一致は要らず、消去法・相手の明示・実用上の呼び名も含む。名前の内容はここでは決めない。';
+const MAY_PROPOSE = '対話の文脈から、相手とこの図形の対象共有が十分に成立している（同じ特徴や見立てを相手が受け止めた、消去法で対象を絞って共有できた、相手から呼び名やまとめを求められた等）ため、見立ての説明にとどまらず呼び名の提案へ進んでよい。完全な一致は要らず、消去法・相手の明示・実用上の呼び名も含む。初めて話題に出す図形や、対象共有がまだの段階ではこれを選ばず none を選ぶ。名前の内容はここでは決めない。';
 const nameKey = (name: string) => name.normalize('NFKC').trim();
 
 /**
@@ -89,7 +89,7 @@ export function buildNamingMenu(input: Readonly<{
   const publicHuman = Object.values(evidence.quotes).filter((quote): quote is QuoteRef => quote?.speaker === 'human');
   return Object.freeze([...new Set(figures)].map(figureId => {
     const byLabel: Record<string, NamingChoice> = { none: Object.freeze({ kind: 'none', figureId }) };
-    const criteria: Record<string, string> = { none: 'この図形の命名について、今回追加ですることはない。' };
+    const criteria: Record<string, string> = { none: 'この図形の命名について、今回追加で決めることはない。まだ全体の見立てや特徴で対象を共有している段階や、共有前の初めて話題に出す図形を含む。' };
     function add(label: string, criterion: string, choice: NamingChoice): void {
       byLabel[label] = Object.freeze(choice);
       criteria[label] = criterion;

@@ -8,6 +8,8 @@ export type Referents = Readonly<Partial<Record<string, readonly FigureId[]>>>;
 export type WorkTarget =
   | Readonly<{ kind: 'figure'; figureId: FigureId }>
   | Readonly<{ kind: 'issue'; issueId: string }>
+  /** A different question about the same figure. It needs no pre-registered issue. */
+  | Readonly<{ kind: 'aspect'; figureId: FigureId; aspect: 'whole' | 'contrast' | 'orientation' | 'naming' }>
   | Readonly<{ kind: 'partner_choice' }>;
 
 export type Attention =

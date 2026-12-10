@@ -18,7 +18,7 @@ const trial: PreparedLocalJevStrategyTrial = {
   approval: {
     schemaVersion: "v34_local_trial_approval_v1", participantDialogueProfile: "participant_dialogue_v34_jev_strategy_trial",
     runtimeVersion: V34_RUNTIME_VERSION, stateVersion: "dialogue_v34_state_v1", memoryVersion: "v34_memory_v1",
-    generationVersion: "terra_generation_v34_jev_strategy_v1", strategyPolicy: "v34_scoped_hold_carry_intervention_v1",
+    generationVersion: "terra_generation_v34_jev_strategy_v2", strategyPolicy: "v34_scoped_hold_carry_intervention_v2",
     comparisonProjectionVersion: "v34_comparison_projection_v1", approvedAt: observationMemo.observedAt,
     rotationMemory: rotationMemoryPin(),
     comparisonPin: { version: "tangram_comparison_memory_v1", digest: "test bundle", fileSha256: "test file" },
@@ -50,6 +50,15 @@ const prior = createTrialMemory({
 const input: TrialTurnInput = { task: "図形の呼び名", publicTurns: dialogue, prior };
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
+/** Mark every existing issue as touched by the current human quotes, so that planning is not skipped. */
+function touching(request: JevChoiceInput, relation = "continues"): Record<string, string> {
+  const current = new Set<string>((JSON.parse(request.state) as { currentHuman: string[] }).currentHuman);
+  return Object.fromEntries(Object.keys(request.questions).filter(field => {
+    const quote = /^link_\d+_(q_.+)$/.exec(field)?.[1];
+    return quote !== undefined && current.has(quote);
+  }).map(field => [field, relation]));
+}
+
 function choices(request: JevChoiceInput, overrides: Readonly<Record<string, string>> = {}) {
   return Object.fromEntries(Object.entries(request.questions).map(([field, question]) => {
     const labels = Object.keys(question.criteria);
@@ -72,8 +81,9 @@ test("the same Jev payloads enter both conditions and the planned destination su
       const program: Record<string, string> = payload.questions.turn_plan ? {
         turn_plan: "advance", advance_destination: "advance_1",
       } : payload.questions.source_advance_1 ? {
-        source_advance_1: "s0_carry_else_consult", row_advance_1_1: "hold_else_repair_now",
+        source_advance_1: "s0_carry_else_repair_now", row_advance_1_1: "hold",
       } : {
+        ...touching(payload),
         qa_0: Object.keys(payload.questions.qa_0?.criteria ?? {}).find(label => label.startsWith("yes_")) ?? "none", reply_0: "answer",
       };
       response.writeHead(200, { "Content-Type": "application/json" });
@@ -104,7 +114,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(repair.status, "published");
   assert.deepEqual(wire.slice(0, 3), wire.slice(3, 6));
   assert.equal(wire.length, 6);
-  assert.equal(sha256(wire[0]), "5fc86a1f320156d50020f33aa0c05ae3c072d6e6cf31193e789fe6e530d3a780");
+  assert.equal(sha256(wire[0]), "c9ba19c906a93ca301d05d55b2c03f11fd0f728dc8d6f999313ab9d3e0b0e3ff");
   const route = JSON.parse(wire[1]) as JevChoiceInput;
   const detail = JSON.parse(wire[2]) as JevChoiceInput;
   assert.equal(route.state, bypass.prepared.planRequest.state);
@@ -113,7 +123,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(detail.questions.turn_plan, undefined);
   assert.deepEqual(Object.keys(detail.questions), [
     "source_advance_1", "row_advance_1_0", "row_advance_1_1", "at_advance_1",
-    "resolve_basis_0", "resolve_saved_quote_0", "correction_basis_0", "resolve_basis_1", "correction_basis_1",
+    "correction_basis_0", "correction_basis_1",
   ]);
   assert.deepEqual(JSON.parse(detail.state).selectedPlan.root, bypass.selected.plan.root);
   const front = JSON.parse(wire[0]) as JevChoiceInput;
@@ -123,7 +133,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
     question.criteria = Object.fromEntries(Object.keys(question.criteria).map(label => [label, ""]));
   }
   // Compare the projected recognition body with the C3 fixture.
-  assert.equal(sha256(JSON.stringify(front)), "39a684192f3828809a2fb266bfa29aca26074d614fd19b76219a31e85134eb8b");
+  assert.equal(sha256(JSON.stringify(front)), "c3ddb53754e6abb1119f56a1ecad284489db05b5486b25ecbe9779b7d5852be5");
   assert.equal(bypass.prepared.progress.qa[0].change, "updated");
   assert.equal(bypass.prepared.progress.qa[0].answer?.polarity, "yes");
   assert.match(wire[1], /後ろに長い台/);
@@ -132,7 +142,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   const carried = bypass.state.memory.issues.find(issue => issue.id === "i")?.attempts.at(-1);
   assert.ok(carried?.kind === "carry");
   assert.deepEqual(carried.destination, { kind: "figure", figureId: figures[1] });
-  assert.equal(repair.state.memory.issues.find(issue => issue.id === "i")?.attempts.at(-1)?.kind, "consult");
+  assert.equal(repair.state.memory.issues.find(issue => issue.id === "i")?.attempts.at(-1)?.kind, "repair_now");
   assert.equal(repair.state.memory.issues.find(issue => issue.id === "j")?.attempts.at(-1)?.kind, "repair_now");
   const generation = JSON.stringify(bypass.generationRequest);
   assert.ok(generation.includes(ownImage.base64));
@@ -215,51 +225,30 @@ test("a selected public topic reaches Terra and remains addressable without open
   assert.equal(state.evidence.quotes[citation].text, publicText);
 });
 
-test("Terra receives the new destination issue's figure selected by Jev", async () => {
-  function withDestinationFigure(index: number) {
-    return createTrialTurns(trial, {
-      jev: async (request, stage) => {
-        if (stage === "prestage") {
-          return choices(request, { new_kind_local_1: "shape", new_target_local_1: `figures_${2 ** index}` });
-        }
-        if (stage === "plan_details") {
-          const { branch } = JSON.parse(request.state).selectedPlan;
-          return choices(request, { [`source_${branch}`]: "s0_carry_else_consult", [`at_${branch}`]: "on_arrival_work" });
-        }
-        const branch = Object.entries(request.questions.advance_destination.criteria)
-          .find(([, criterion]) => criterion.includes("論点 issue_2_local_1"))![0];
-        return choices(request, { turn_plan: "advance", advance_destination: branch });
-      },
-      generate: async () => "では、そちらの形を先に見てみましょう。",
-    });
-  }
-
-  const runs = await Promise.all([0, 1].map(index => withDestinationFigure(index).runTurn(input, "bypass-enabled")));
-  for (const [index, result] of runs.entries()) {
-    assert.equal(result.status, "published");
-    assert.deepEqual(result.projection.execution.root, { kind: "advance", destination: { kind: "issue", issueId: "issue_2_local_1" } });
-    assert.deepEqual(result.projection.execution.arrival, { kind: "work" });
-    assert.deepEqual(result.projection.execution.destinationSubject?.figures, [figures[index]]);
-    const message = result.generationRequest.messages.find(message => message.role === "user" && typeof message.content === "string");
-    assert.ok(typeof message?.content === "string");
-    const body = JSON.parse(message.content);
-    assert.deepEqual(body.次の作業.行き先.figures, [figures[index]]);
-  }
-  assert.equal(runs[0].status, "published");
-  assert.equal(runs[1].status, "published");
-  assert.notDeepEqual(runs[0].generationRequest.messages, runs[1].generationRequest.messages);
-
-  const declined = await withDestinationFigure(0).runTurn(input, "repair-first");
-  assert.equal(declined.status, "published");
-  assert.equal(declined.projection.execution.destinationSubject, undefined);
-  assert.equal(declined.projection.execution.arrival, null);
+test("an issue opened by this turn and the figures it concerns are not offered as an advance destination", async () => {
+  let offered: Record<string, string> = {};
+  const runtime = createTrialTurns(trial, {
+    jev: async (request, stage) => {
+      if (stage === "prestage") return choices(request, { new_gap_local_1: "unnarrowed", new_target_local_1: "figures_1" });
+      if (request.questions.advance_destination) offered = request.questions.advance_destination.criteria;
+      return choices(request, { turn_plan: "stay" });
+    },
+    generate: async () => "では、そちらの形をもう少し見比べます。",
+  });
+  const result = await runtime.runTurn(input, "bypass-enabled");
+  assert.equal(result.status, "published");
+  assert.ok(Object.keys(offered).length > 0, "他の図形への移行は残る");
+  const texts = Object.values(offered).join("\n");
+  assert.doesNotMatch(texts, /issue_2_local_1/);
+  assert.ok(!texts.includes(`図形 ${figures[0]}（`), "今扱っている論点の図形は他の図形への移行先に出ない（同じ図形の別の観点は残る）");
+  assert.ok(figures.slice(1).some(id => texts.includes(id)));
 });
 
 test("the continuation keeps the published hold, attention and references when the original seed is present", async () => {
   const runtime = createTrialTurns(trial, {
     jev: async (request, stage) => choices(request, stage === "prestage"
-      ? { attention: "single_2" }
-      : { row_stay_0: "hold", row_stay_0_hold_alternative: "consult" }),
+      ? { attention: "single_2", ...touching(request) }
+      : { row_stay_0: "hold" }),
     generate: async () => "その点の判断は少し置きましょう。",
   });
   const seeded: TrialTurnInput = {
@@ -319,8 +308,12 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
         issue.id === "i" && state.evidence.currentHuman.includes(quoteId) && relation === "continues"));
       const mention = `m_${state.evidence.currentHuman[0].slice(2)}`;
       assert.deepEqual(state.referents.values[mention], [figures[0]]);
-      assert.match(state.revisitContext.guide, /いったん離れ/);
-      assert.match(state.revisitContext.guide, /比較の物差し/);
+      if (stage === "plan") {
+        assert.match(state.revisitContext.guide, /いったん離れ/);
+        assert.match(state.revisitContext.guide, /比較の物差し/);
+      } else {
+        assert.equal(state.revisitContext.guide, undefined, "詳細段には再訪の案内を渡さない");
+      }
       const attempts = state.progress.issueFacts[0].trial;
       assert.deepEqual(state.revisitContext.turns.slice(0, publicTurns.length), publicTurns);
       assert.equal(state.revisitContext.earlierTurnsOmitted, 0);
@@ -328,7 +321,7 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
       assert.ok(Object.values(request.questions).every(({ criteria }) => Object.keys(criteria).length <= 256));
       assert.ok(request.state.length <= 40_000);
       assert.ok(Buffer.byteLength(JSON.stringify({ model: "typesafe/jev-1.14", ...request })) <= 1_048_576);
-      if (stage === "plan_details") return choices(request, { row_stay_0: "in_progress" });
+      if (stage === "plan_details") return choices(request);
       if (state.evidence.throughTurn === 6) {
         assert.deepEqual(attempts.attempts.map(({ attempt }: { attempt: { kind: string } }) => attempt.kind), ["repair_now", "hold", "carry"]);
         assert.equal(attempts.lastDepartureId, "moved");
@@ -346,7 +339,7 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
         attempt.id === attempts.lastRevisitId).attempt.kind, "revisit");
       assert.deepEqual(attempts.otherWorkSinceLast, { count: 0, issueIds: [], latestTurn: null });
       assert.equal(state.revisitContext.turns.at(-1).text, "丸みは上の方ですか？");
-      return choices(request, { turn_plan: "stay", row_stay_0: "in_progress" });
+      return choices(request, { turn_plan: "stay", row_stay_0: "repair_now" });
     },
     generate: async () => "はい、上の方が丸く見えます。",
   });
@@ -360,7 +353,7 @@ test("a human reintroduction and the ensuing continuation carry distinct public 
   }, "repair-first");
   assert.equal(continued.status, "published");
   assert.deepEqual(continued.projection.execution.root, { kind: "stay" });
-  assert.equal(continued.projection.execution.issues[0].action.kind, "in_progress");
+  assert.equal(continued.projection.execution.issues[0].action.kind, "repair_now");
   assert.equal(continued.projection.execution.replies[0].kind, "answer");
 });
 
@@ -389,11 +382,11 @@ test("all Jev stages distinguish older destinations requested by the human after
         if (hand === 0) return choices(request, stage === "prestage"
           ? { request_direction: `advance_0_${index}`, affected_scope_0: "included" }
           : { row_human_0_0: "carry_requested" });
-        if (hand === 1) return choices(request, stage === "plan"
+        if (hand === 1) return choices(request, stage === "prestage" ? touching(request) : stage === "plan"
           ? { turn_plan: "advance", advance_destination: "advance_0" }
-          : { source_advance_0: "s0_carry_else_consult" });
+          : { source_advance_0: "s0_carry_else_repair_now" });
         if (hand === 5) bodies.set(stage, JSON.stringify(request));
-        return choices(request, { turn_plan: "stay", row_stay_0: "in_progress" });
+        return choices(request, stage === "prestage" ? touching(request) : { turn_plan: "stay", row_stay_0: "repair_now" });
       },
       generate: async () => replies[hand],
     });
@@ -473,7 +466,7 @@ test("a plan failure in either step uses the existing failure result without cal
     const runtime = createTrialTurns(trial, {
       jev: async (request, stage) => {
         calls.push(stage);
-        if (stage !== failure.stage) return choices(request);
+        if (stage !== failure.stage) return choices(request, stage === "prestage" ? touching(request) : {});
         if (failure.kind === "request_failed") throw new Error("mock plan transport failure");
         return {};
       },
@@ -489,7 +482,7 @@ test("a plan failure in either step uses the existing failure result without cal
   }
 });
 
-test("a plan with no branch details needs only its route request", async () => {
+test("no open gap touches the utterance: Jev is not asked to plan and the turn stays ordinary", async () => {
   const calls: string[] = [];
   const runtime = createTrialTurns(trial, {
     jev: async (request, stage) => {
@@ -500,7 +493,43 @@ test("a plan with no branch details needs only its route request", async () => {
   });
   const result = await runtime.runTurn({ ...input, prior: createTrialMemory() }, "bypass-enabled");
   assert.equal(result.status, "published");
-  assert.deepEqual(calls, ["prestage", "plan", "generation"]);
+  assert.deepEqual(calls, ["prestage", "generation"]);
   assert.deepEqual(result.selected.plan.root, { kind: "stay" });
   assert.deepEqual(result.selected.plan.issues, []);
+  assert.equal(result.selected.branch, "ordinary");
+  assert.deepEqual(result.planAnswers, {});
+  assert.equal(result.state.memory.issues.length, 0);
+});
+
+test("an advance to an issue waiting in the background carries that issue's figures to Terra, and the repair-first projection drops the departure", async () => {
+  const quote = question;
+  const waitingPrior = createTrialMemory({
+    newIssues: [firstIssue, { id: "w", point: "足の長さ", figures: [figures[2]], evidence: [],
+      gap: { origin: "suspected", quoteId: quote, aspect: "whole" } }],
+    attempts: [{ issueId: "i", attempt: { id: "first_check", turn: 1, evidence: [question], kind: "repair_now" } }],
+  });
+  const waitingInput: TrialTurnInput = { task: "図形の呼び名", publicTurns: dialogue, prior: waitingPrior };
+  const runtime = createTrialTurns(trial, {
+    jev: async (request, stage) => {
+      if (stage === "prestage") {
+        const touched = touching(request);
+        // The current utterance concerns issue i only; w waits in the background.
+        const waitingLinks = Object.fromEntries(Object.keys(touched).filter(field => field.startsWith("link_1_")).map(field => [field, "unrelated"]));
+        return choices(request, { ...touched, ...waitingLinks });
+      }
+      const destinations = request.questions.advance_destination?.criteria ?? {};
+      const target = Object.entries(destinations).find(([, text]) => text.includes("論点 w "))?.[0];
+      if (request.questions.turn_plan) return choices(request, { turn_plan: "advance", ...(target && { advance_destination: target }) });
+      return choices(request);
+    },
+    generate: async () => "では、足の長さの話に移りましょう。",
+  });
+  const bypass = await runtime.runTurn(waitingInput, "bypass-enabled");
+  const repair = await runtime.runTurn(waitingInput, "repair-first");
+  assert.equal(bypass.status, "published");
+  assert.equal(repair.status, "published");
+  assert.equal(bypass.projection.execution.root.kind, "advance");
+  const next = (result: typeof bypass) => (JSON.parse(result.generationRequest.messages.at(2)!.content as string) as { 次の作業?: { 行き先?: { kind: string; figures: string[] } } }).次の作業;
+  assert.deepEqual(next(bypass)?.行き先, { kind: "issue", figures: [figures[2]], point: "足の長さ" });
+  assert.equal(next(repair), undefined, "辞退した条件では行き先も次の作業も Terra へ渡らない");
 });

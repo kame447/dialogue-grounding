@@ -512,3 +512,99 @@ export function projectComparisonForGeneration(index: ComparisonIndex, selection
     group.figures.every(slot => requested.has(slot)) ||
     (group.figures.length === 2 && group.figures.some(slot => concerns.has(slot)))));
 }
+
+export type NarrowedComparison =
+  | ComparisonProjection
+  | Readonly<{ scope: 'target_unspecified'; reason: string; publicClues: readonly string[] }>
+  | Readonly<{ scope: 'all_candidates'; guide: string; observations: Readonly<Record<FigureId, readonly string[]>> }>;
+
+const MAX_OBSERVATION = 100;
+
+/**
+ * Short own-side outline observations for a figure. Aspects whose feature ids are the basis of a `difference` claim
+ * come first, so the lines that actually separate the candidates are not dropped. Fit to the current feature is
+ * judged by the model, never here.
+ */
+function observationLines(comparison: ComparisonRecognition, figureId: FigureId, differenceBasis: ReadonlySet<string>): readonly string[] {
+  const byAspect = comparison.figures[figureId] ?? {};
+  const rows = Object.values(byAspect).flatMap(notes => {
+    const observed = notes.find(([, text, status]) => status === undefined && text.length <= MAX_OBSERVATION);
+    return observed ? [{ id: observed[0], text: observed[1], basis: notes.some(([id]) => differenceBasis.has(id)) }] : [];
+  });
+  return [...rows.filter(row => row.basis), ...rows.filter(row => !row.basis)].slice(0, 2).map(row => row.text);
+}
+
+/**
+ * Detail-stage comparison, limited to the candidates the issue is actually about. Unrelated pairs are not offered,
+ * and when no target is known no relation is offered at all.
+ */
+function differenceBasis(comparison: ComparisonProjection): ReadonlySet<string> {
+  return new Set(comparison.relations.flatMap(group => Object.values(group.claims).flatMap(claim =>
+    claim[0] === 'difference' ? [...claim[3]] : [])));
+}
+
+export function narrowComparisonForIssue(comparison: ComparisonProjection, selection: Readonly<{
+  candidates: readonly FigureId[];
+  allFigures: readonly FigureId[];
+  publicClues: readonly string[];
+}>): NarrowedComparison {
+  const candidates = [...new Set(selection.candidates)];
+  if (!candidates.length) {
+    return {
+      scope: 'target_unspecified',
+      reason: '公開の手掛かりだけでは、自側のどの図形のことか特定できる根拠がまだ足りない。',
+      publicClues: selection.publicClues,
+    };
+  }
+  if (candidates.length >= 4 || (candidates.length > 1 && candidates.length === new Set(selection.allFigures).size)) {
+    return {
+      scope: 'all_candidates',
+      guide: '全図形がなお候補。図形どうしの比較は渡さない。各候補の自側の観察について、今回の特徴との適合・矛盾・不明を判断する。',
+      observations: Object.fromEntries(candidates.map(figureId => [figureId, observationLines(comparison, figureId, differenceBasis(comparison))])),
+    };
+  }
+  const kept = new Set<string>(candidates);
+  // One candidate has no pair inside itself: keep the pairs it appears in so its distinction from the others reads.
+  // Only the pair relations that tell figures apart (difference, identifies) and the features they rest on stay.
+  const single = candidates.length === 1;
+  const touches = (figures: readonly string[]) => single ? figures.some(figure => kept.has(figure)) : figures.every(figure => kept.has(figure));
+  const pairs = comparison.pairDifferences.filter(([first, second]) => touches([first, second]));
+  const relations = single
+    ? comparison.relations.flatMap(group => {
+      if (group.figures.length !== 2 || !touches(group.figures)) return [];
+      const claims = Object.fromEntries(Object.entries(group.claims).filter(([, claim]) => claim[0] === 'difference' || claim[0] === 'identifies'));
+      return Object.keys(claims).length ? [{ ...group, claims }] : [];
+    })
+    : comparison.relations.filter(group => touches(group.figures));
+  const shown = new Set<string>([...kept, ...pairs.flatMap(([first, second]) => [first, second])]);
+  for (const group of relations) for (const figure of group.figures) shown.add(figure);
+  const basis = new Set(relations.flatMap(group => Object.values(group.claims).flatMap(claim => [...claim[3]])));
+  const figures = Object.fromEntries(Object.entries(comparison.figures).filter(([figureId]) => shown.has(figureId)).flatMap(([figureId, byAspect]): [string, typeof byAspect][] => {
+    if (!single) return [[figureId, byAspect]];
+    const aspects = Object.entries(byAspect).flatMap(([aspect, notes]) => {
+      const used = (notes as readonly (readonly [string, ...unknown[]])[]).filter(note => basis.has(note[0]));
+      return used.length ? [[aspect, used]] : [];
+    });
+    return aspects.length ? [[figureId, Object.fromEntries(aspects) as typeof byAspect]] : [];
+  }));
+  const featureIds = new Set(Object.values(figures).flatMap(byAspect => Object.values(byAspect).flatMap(notes => notes.map(([id]) => id))));
+  // Keep only the difference sentences the remaining pairs refer to, and renumber the references.
+  const used = [...new Set(pairs.flatMap(([, , claims]) => claims.map(([, textIndex]) => textIndex)))].sort((a, b) => a - b);
+  const renumber = new Map(used.map((old, index) => [old, index]));
+  const { measurements, rotationMismatch, differenceTexts, ...rest } = comparison;
+  const narrowedMeasurements = measurements && {
+    ...measurements,
+    features: Object.fromEntries(Object.entries(measurements.features).filter(([id]) => featureIds.has(id))),
+    relations: measurements.relations.filter(([, , relationFigures]) => touches(relationFigures)),
+  };
+  const mismatch = rotationMismatch?.filter(figureId => kept.has(figureId));
+  return {
+    ...rest,
+    figures,
+    differenceTexts: used.map(index => differenceTexts[index]),
+    pairDifferences: pairs.map(([first, second, claims]) => [first, second, claims.map(([id, textIndex, ...source]) => [id, renumber.get(textIndex)!, ...source])]),
+    relations,
+    ...(narrowedMeasurements && { measurements: narrowedMeasurements }),
+    ...(mismatch?.length && { rotationMismatch: mismatch }),
+  };
+}

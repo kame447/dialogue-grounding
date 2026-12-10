@@ -1,6 +1,7 @@
 import type { ChoiceQuestion } from "../local-grounding/jev-local-test.ts";
 import type { FigureId } from "../v26/contract.ts";
 import type { EvidenceTable, IssueEvidenceLink, IssueRef, IssueRelation, LocalIssueId, QuoteId, QuoteRef } from "./evidence.ts";
+import type { IssueAspect } from "./memory.ts";
 import type { projectProgressInput } from "./progress.ts";
 
 export type ChoiceSet<T> = Readonly<{
@@ -106,34 +107,115 @@ export function canLeaveBackgroundIssue(
   return currentHuman.every(id => assessed.has(id) && !related.has(id));
 }
 
-export type NewIssueKind = "shape" | "identity" | "naming" | "other";
-export const newIssueKindChoices = choiceSet<NewIssueKind | null>(
-  "既存論点とは別の問題があるかを選んでください。",
+/** What the issue is about. It tells an in-figure advance which different question to move to. */
+export const ISSUE_ASPECTS = ["whole", "contrast", "orientation", "naming", "other"] as const satisfies readonly IssueAspect[];
+export const newIssueAspectChoices = choiceSet<IssueAspect>(
+  "この候補の論点が扱う観点を選んでください。",
   [
-    ["none", "この候補を別の論点として起票しない。", null],
-    ["shape", "図形の形・部位・位置関係。", "shape"],
-    ["identity", "図形の対応や指示対象。", "identity"],
-    ["naming", "呼び名をめぐる局所問題。", "naming"],
-    ["other", "それ以外の局所問題。", "other"],
+    ["whole", "図形全体の見立て。", "whole"],
+    ["contrast", "他の図形との違い。", "contrast"],
+    ["orientation", "位置や向き。", "orientation"],
+    ["naming", "呼び名。", "naming"],
+    ["other", "それ以外。", "other"],
+  ],
+);
+
+export type GapSource = "explicit" | "suspected";
+/**
+ * Unspoken gaps are the AI's own noticing against its own observations. A plain word search, small talk or a
+ * partner's single, matching description is not a gap.
+ */
+export const newGapChoices = choiceSet<GapSource | null>(
+  "相手の発話と自分側の観察・比較を照らし、まだそろっていないズレがあるかを選んでください。段取り・雑談・相づち、素直に一つへ噛み合うやりとり、単なる語探しや命名探索、個人的な確信不足だけならズレなしです。",
+  [
+    ["none", "ズレなし。この候補を論点にしない。", null],
+    ["explicit", "会話の中で、食い違いや疑問が明示されている。", "explicit"],
+    ["unnarrowed", "相手の説明が一区切りついたが、手元の候補が二つ以上あり一つに絞れない。", "suspected"],
+    ["mismatch", "相手の説明と自側の見え方・向きが食い違っていそうだが、まだ言われていない。", "suspected"],
+    ["doubtful", "別の図形を指していそう、または前提の共有が怪しいが、まだ言われていない。", "suspected"],
   ],
 );
 
 export type RecognizedNewIssue = Readonly<{
   id: LocalIssueId;
-  kind: NewIssueKind;
+  gap: GapSource;
+  aspect: IssueAspect;
   quoteId: QuoteId;
+  /** Candidate quotes merged into this issue. The first is the one Jev picked as the trigger. */
+  evidence: readonly QuoteId[];
   figures: readonly FigureId[] | null;
 }>;
 
+/**
+ * Keep only candidates Jev judged to be gaps. Fragments of one utterance that concern the same figures are one
+ * issue; the widest span leads and the others stay as evidence.
+ */
 export function readNewIssues(
-  evidence: EvidenceTable, kindLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
+  evidence: EvidenceTable, gapLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
+  aspectLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
   ownTargets: Readonly<Partial<Record<LocalIssueId, readonly FigureId[] | null>>>,
 ): readonly RecognizedNewIssue[] {
-  return evidence.localIssues.flatMap(({ id, quoteId }) => {
-    const label = kindLabels[id];
-    if (!label || !Object.hasOwn(newIssueKindChoices.byLabel, label)) throw new TypeError("invalid_v34_issue_kind_choice");
-    const kind = newIssueKindChoices.byLabel[label];
-    return kind ? [{ id, kind, quoteId, figures: ownTargets[id] ?? null }] : [];
+  const picked = evidence.localIssues.flatMap(({ id, quoteId }) => {
+    const gapLabel = gapLabels[id];
+    const aspectLabel = aspectLabels[id];
+    if (!gapLabel || !Object.hasOwn(newGapChoices.byLabel, gapLabel) ||
+        !aspectLabel || !Object.hasOwn(newIssueAspectChoices.byLabel, aspectLabel)) throw new TypeError("invalid_v34_issue_kind_choice");
+    const gap = newGapChoices.byLabel[gapLabel];
+    return gap ? [{ id, gap, aspect: newIssueAspectChoices.byLabel[aspectLabel], quoteId, figures: ownTargets[id] ?? null }] : [];
+  });
+  const groups = new Map<string, typeof picked>();
+  for (const row of picked) {
+    const quote = evidence.quotes[row.quoteId]!;
+    // Fragments of one utterance about the same candidates are one issue, however Jev labelled the aspect of each.
+    const key = JSON.stringify(row.figures === null
+      ? [quote.turn, row.gap, row.aspect, null]
+      : [quote.turn, row.gap, [...new Set(row.figures)].sort()]);
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const leads = [...groups.values()].map(rows => {
+    const widest = rows.reduce((best, row) => {
+      const a = evidence.quotes[best.quoteId]!;
+      const b = evidence.quotes[row.quoteId]!;
+      return b.end - b.start > a.end - a.start ? row : best;
+    });
+    // The widest span leads, but a concrete aspect beats "other" from a narrower fragment.
+    const aspect = widest.aspect === "other" ? rows.find(row => row.aspect !== "other")?.aspect ?? "other" : widest.aspect;
+    return { ...widest, aspect, evidence: [widest.quoteId, ...rows.filter(row => row !== widest).map(row => row.quoteId)] };
+  });
+  // A part of an utterance that a wider flagged span already covers is not a separate issue when it names no figures of
+  // its own, when the whole is an explicit mismatch, or when it is the same kind of gap about overlapping figures.
+  const spanOf = (row: RecognizedNewIssue) => evidence.quotes[row.quoteId]!;
+  const absorbedBy = (child: RecognizedNewIssue) => leads.find(parent => {
+    if (parent === child) return false;
+    const outer = spanOf(parent), inner = spanOf(child);
+    const contained = outer.turn === inner.turn && outer.start <= inner.start && inner.end <= outer.end &&
+      (outer.start < inner.start || inner.end < outer.end);
+    if (!contained) return false;
+    const overlap = !!parent.figures && !!child.figures && child.figures.some(id => parent.figures!.includes(id));
+    return child.figures === null || parent.gap === "explicit" || (parent.gap === child.gap && (parent.figures === null || overlap));
+  });
+  const parents = new Map<RecognizedNewIssue, RecognizedNewIssue>();
+  for (const child of leads) {
+    let top = absorbedBy(child);
+    while (top && absorbedBy(top)) top = absorbedBy(top);
+    if (top) parents.set(child, top);
+  }
+  // The one issue keeps the narrower candidate set of what it absorbed: a wide parent (or one without figures) does not
+  // blur parts that already singled out fewer candidates. Several parts name the union of their candidates.
+  return leads.filter(row => !parents.has(row)).map(row => {
+    const absorbed = leads.filter(child => parents.get(child) === row);
+    const inside = absorbed.flatMap(child => child.figures?.length && (row.figures === null || child.figures.every(id => row.figures!.includes(id))) ? [child.figures] : []);
+    const order = (id: FigureId) => row.figures?.indexOf(id) ?? 0;
+    const union = [...new Set(inside.flat())].sort((a, b) => order(a) - order(b));
+    const figures = union.length && (row.figures === null || union.length < row.figures.length) ? union : row.figures;
+    const evidenceIds = [...new Set([...row.evidence, ...absorbed.flatMap(child => child.evidence)])];
+    // A suspected gap that absorbs an explicit mismatch is no longer only the AI's own noticing: the partner said it.
+    const explicit = row.gap === "suspected" ? absorbed.find(child => child.gap === "explicit") : undefined;
+    if (explicit) {
+      return { ...row, gap: "explicit" as const, quoteId: explicit.quoteId, aspect: explicit.aspect === "other" ? row.aspect : explicit.aspect, figures,
+        evidence: [explicit.quoteId, ...evidenceIds.filter(id => id !== explicit.quoteId)] };
+    }
+    return { ...row, figures, evidence: evidenceIds };
   });
 }
 

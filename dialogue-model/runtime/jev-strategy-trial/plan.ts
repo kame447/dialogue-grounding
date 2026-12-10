@@ -2,16 +2,16 @@ import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
 import type { JevChoiceInput } from "../local-grounding/jev-local-test.ts";
 import type { FigureId, PublicTurn } from "../v26/contract.ts";
 import type { WorkTarget } from "./attention.ts";
+import { narrowComparisonForIssue } from "./comparison.ts";
 import type { ComparisonProjection } from "./comparison.ts";
 import type { EvidenceIssue, IssueRef, QuoteId } from "./evidence.ts";
 import { buildUnavailableRequestChoices, issuePlanId, sameIssue, targetLabel } from "./human-requests.ts";
 import type { RecognizedRequests, TrialWorkTarget } from "./human-requests.ts";
-import { buildParentCoverageBasis } from "./memory.ts";
-import type { ParentCoverage, TrialMemory, TrialOrigin } from "./memory.ts";
+import { aiHoldUsed, buildParentCoverageBasis, issueStatus } from "./memory.ts";
+import type { IssueAspect, ParentCoverage, TrialAttempt, TrialIssue, TrialMemory, TrialOrigin } from "./memory.ts";
 import { buildNamingMenu, currentNamingAgreement } from "./naming.ts";
 import type { NamingChoice } from "./naming.ts";
-import { canLeaveBackgroundIssue, choiceSet, resolutionBases } from "./options.ts";
-import type { ResolutionBasis } from "./options.ts";
+import { canLeaveBackgroundIssue, choiceSet } from "./options.ts";
 import { replyQuestions } from "./prestage.ts";
 import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
@@ -28,8 +28,14 @@ export type PlanInput = Readonly<{
   priorPublicTopics?: readonly Extract<TrialWorkTarget, { kind: "public_topic" }>[];
 }>;
 
-export type PlanSubject = EvidenceIssue & Readonly<{ ref: IssueRef; localKind?: string; targetUncertain?: true }>;
-export type Alternative = "repair_now" | "consult";
+export type PlanSubject = EvidenceIssue & Readonly<{
+  ref: IssueRef;
+  targetUncertain?: true;
+  /** Why this issue is open: a gap stated in the conversation, or one the AI noticed and has not said. */
+  gap?: Readonly<{ origin: "explicit" | "suspected"; quoteId: QuoteId; aspect: IssueAspect }>;
+}>;
+/** The trial removes consulting as a fallback. A refused hold or carry is repaired on the spot. */
+export type Alternative = "repair_now";
 type AiOrigin = Extract<TrialOrigin, { kind: "ai" }>;
 type HumanOrigin = Extract<TrialOrigin, { kind: "human" }>;
 type Hold =
@@ -72,6 +78,11 @@ type PlanDetails = Readonly<{ request: JevChoiceInput; decode(raw: unknown): Dec
 export type PreparedPlan = PlanDetails & Readonly<{
   routeRequest: JevChoiceInput;
   prepareDetails(raw: unknown): PlanDetails;
+  /**
+   * Set when no open gap concerns the current utterance, the partner made no explicit request and no waiting issue is
+   * due for a return. Jev is not asked; the turn stays with the replies and the naming decided in the first stage.
+   */
+  ordinary: DecodedPlan | null;
 }>;
 
 function choiceLabels(raw: unknown, questions: JevChoiceInput["questions"]): Record<string, string> {
@@ -83,12 +94,13 @@ function choiceLabels(raw: unknown, questions: JevChoiceInput["questions"]): Rec
 const AI = { kind: "ai" } as const;
 const STAY = { kind: "stay" } as const;
 const ROOT_CRITERIA: Readonly<Record<PlanRoot["kind"], string>> = {
-  stay: "今の作業先のまま、通常の質問・回答・説明、その場での修復、または応答が必要な具体の点の判断保留を選ぶ。別の図形を比較の物差しに使う場合も含む。",
-  advance: "一つ以上の未決を持ち越して、別の作業へ実際に進む。",
+  stay: "今の作業先（または相手が今触れている候補・話題）にとどまり、通常の質問・回答・説明、そろえようとしている問いが同じならその場での修復、または応答が必要な具体の点の判断保留を選ぶ。別の図形を比較の物差しに使う場合や、まだ一度も応答していない相手の説明を受け止めて見比べる場合も含む。",
+  advance: "すでに取り組んだ未決が行き詰まったときなどに（試した回数ではなく、state の progressJudgments の actual・continueHere・benefitElsewhere を照らし、実際の共有理解が進んでおらず（no_gain 等）、ここを続ける見込みも薄く、別の対象に進む利益がある、という総合判断で選ぶ。一つの no_gain だけでは選ばない）、一つ以上の未決を持ち越して別の作業へ実際に進む。他の未命名図形へ移る場合と、同じ図形の中で問いや観点が変わる場合がある。まだ一度も応答していない相手の今の手番の話題からいきなり別図形へ移る場合は通常選ばない。",
   revisit: "以前に扱い、いったん離れた論点に戻って作業する。",
   human: "相手の現在の進行の求めに応じる。",
 };
-const ALTERNATIVES: readonly [Alternative, string][] = [["repair_now", "修復する"], ["consult", "進め方を相談する"]];
+const ALTERNATIVES: readonly [Alternative, string][] = [["repair_now", "修復する"]];
+const ASPECTS = ["whole", "contrast", "orientation", "naming"] as const;
 const REVISIT_GUIDE = "再訪は、以前に扱った同じ論点からいったん離れ、今その論点に戻って作業すること。" +
   "今の作業先を維持するなら stay。今の点で通常どおり進めるか、その場で修復するか、応答したうえで具体の判断の確定を保留するかは別に選ぶ。判断保留は停滞していなくても選べる。相づち、明示的な修復の求め、作業に使う理解への合意、人が求めた保留は、それぞれに沿って扱う。" +
   "別の図形を比較の物差しに使うだけでは作業先は変わらない。同じ図形でも別の論点に取り組むなら別の作業として判断する。未決の点を置き、別の作業を優先して実際に進むのは advance。相手への直接の返答は、どの進め方でも別に維持する。" +
@@ -141,6 +153,7 @@ function isDestination(subject: PlanSubject, destination: TrialWorkTarget): bool
     case "public_topic": return subject.id === destination.topicId;
     case "figure": return subject.figures[0] === destination.figureId &&
       subject.figures.every(figure => figure === destination.figureId);
+    case "aspect":
     case "partner_choice": return false;
   }
 }
@@ -156,18 +169,13 @@ function advanceTargetLabel(destination: WorkTarget, comparison: ComparisonProje
   return observations.length ? `${label}（自側の観察 ${observations.join(" ")}）` : label;
 }
 
-type HoldAlternative = Readonly<{ field: string; menu: ReturnType<typeof choiceSet<Alternative>> }>;
 type ConfiguredAction = Readonly<{
   subject: PlanSubject;
-  action: IssueAction | Readonly<{ kind: "hold"; alternative: HoldAlternative }>;
-  basis?: "resolution" | "correction";
+  action: IssueAction;
+  basis?: "correction";
 }>;
 type Row = ReturnType<typeof choiceSet<ConfiguredAction>>;
-type BasisFields = {
-  resolution: string;
-  correction: string;
-  savedQuote?: { add: string; exclude?: string; ids: readonly QuoteId[] };
-};
+type BasisFields = { correction: string };
 type Branch = Readonly<{
   root: PlanRoot;
   destinationSubject?: PlanSubject;
@@ -176,28 +184,146 @@ type Branch = Readonly<{
   arrival?: Readonly<{ field: string; menu: ReturnType<typeof choiceSet<Arrival | null>> }>;
 }>;
 
+const ATTEMPT_LABELS = {
+  in_progress: "継続", repair_now: "修復", consult: "相談", practical: "実用上の合意提案", revisit: "再訪",
+} as const;
+
+function attemptLabel(attempt: TrialAttempt): string {
+  if (attempt.kind === "observation") return "";
+  if (attempt.kind === "hold") return attempt.origin.kind === "ai" ? "AI主導の保留" : "相手が求めた保留";
+  if (attempt.kind === "carry") return attempt.origin.kind === "ai" ? "AIの持ち越し" : "相手が求めた持ち越し";
+  return ATTEMPT_LABELS[attempt.kind];
+}
+
+/** What was tried on an open issue and how far it went, in one line, with the facts a hold choice depends on. */
+function onIssueFact(subject: PlanSubject, issue: TrialIssue | undefined, involvedNow: boolean) {
+  const byLabel = new Map<string, number[]>();
+  for (const attempt of issue?.attempts ?? []) {
+    const label = attemptLabel(attempt);
+    if (label) byLabel.set(label, [...(byLabel.get(label) ?? []), attempt.turn]);
+  }
+  const tried = [...byLabel].map(([label, turns]) => `${label}${turns.length}回（手番${turns.join("・")}）`);
+  return {
+    id: subject.id,
+    figures: subject.figures,
+    ...(subject.gap && { gap: { origin: subject.gap.origin, quoteId: subject.gap.quoteId } }),
+    ...(issue?.gap?.publiclyDisclosedTurn !== undefined && { publiclyRaisedTurn: issue.gap.publiclyDisclosedTurn }),
+    involvedNow,
+    progress: tried.length ? `これまでに${tried.join("、")}。` : "まだ何も試していない。",
+    aiHoldUsed: issue ? aiHoldUsed(issue) : false,
+  };
+}
+
+const COMPACT_ABOVE = 32_000;
+
+type FactRow = Readonly<{ issue: Readonly<{ kind: string; id: string }>; trial: Readonly<Record<string, unknown>> | null }>;
+
+/**
+ * The milestone summary of a waiting issue: how much was tried and where, without each attempt's evidence and questions,
+ * and without the fields that are empty. Absent means empty or null.
+ */
+function lightRow(row: FactRow) {
+  const { issue, trial, ...rest } = row as FactRow & Record<string, unknown>;
+  const kept = Object.fromEntries(Object.entries(rest).filter(([, value]) => !(Array.isArray(value) && value.length === 0)));
+  const { attempts: _attempts, recentAttemptIds, otherWorkSinceLast, ...milestones } = (trial ?? {}) as Record<string, unknown>;
+  const present = Object.fromEntries(Object.entries(milestones).filter(([key, value]) => value !== null && key !== "issueId"));
+  const other = otherWorkSinceLast as { count: number } | undefined;
+  return {
+    issue, ...kept,
+    trial: { ...present, ...(Array.isArray(recentAttemptIds) && recentAttemptIds.length && { recentAttemptIds }), ...(other && other.count > 0 && { otherWorkSinceLast }) },
+  };
+}
+
+/**
+ * A long record can pass the wire limit on the state. This writes the same facts more compactly, in two steps, only as far
+ * as needed: closed issues leave the progress facts, the per-issue assessed list is grouped by the quotes it covers, and
+ * waiting issues keep their counts and milestones without the attempts. The caller's failure on a state that is still over
+ * the limit is unchanged.
+ */
+function compactState<State extends { relationAssessment: unknown; progress: { issueFacts: readonly FactRow[] } }>(
+  state: State, subjects: readonly PlanSubject[], resolved: readonly PlanSubject[], waiting: readonly PlanSubject[],
+) {
+  const unchanged = { state, compacted: false, detailProgress: (_: readonly string[]) => state.progress };
+  if (JSON.stringify(state).length <= COMPACT_ABOVE) return unchanged;
+  const open = new Set([...subjects, ...resolved].map(subject => subject.id));
+  const waitingIds = new Set(waiting.map(subject => subject.id));
+  const assessment = state.relationAssessment as { status: string; assessed?: readonly { issue: { kind: string; id: string }; quoteId: string }[] };
+  const grouped = assessment.status === "ok" && assessment.assessed ? (() => {
+    const byIssue = new Map<string, string[]>();
+    for (const { issue, quoteId } of assessment.assessed) byIssue.set(`${issue.kind}:${issue.id}`, [...(byIssue.get(`${issue.kind}:${issue.id}`) ?? []), quoteId]);
+    const byQuotes = new Map<string, { quoteIds: string[]; issues: string[] }>();
+    for (const [issue, quoteIds] of byIssue) {
+      const key = JSON.stringify(quoteIds);
+      byQuotes.set(key, { quoteIds, issues: [...(byQuotes.get(key)?.issues ?? []), issue] });
+    }
+    return { status: "ok", assessedGroups: [...byQuotes.values()] };
+  })() : assessment;
+  const facts = (light: boolean) => state.progress.issueFacts.filter(row => row.issue.kind !== "existing" || open.has(row.issue.id))
+    .map(row => light && row.issue.kind === "existing" && waitingIds.has(row.issue.id) ? lightRow(row) : row);
+  const step = (light: boolean): State => ({ ...state, relationAssessment: grouped, progress: { ...state.progress, issueFacts: facts(light) } });
+  const first = step(false);
+  const compact = JSON.stringify(first).length <= COMPACT_ABOVE ? first : step(true);
+  return {
+    state: compact, compacted: true,
+    // The detail stage works the issues in front of it: the route's assessment is not needed there, and the facts of issues
+    // that are only waiting stay in `onIssues`.
+    detailProgress: (worked: readonly string[]) => ({
+      ...compact.progress,
+      issueFacts: compact.progress.issueFacts.filter(row => row.issue.kind !== "existing" || worked.includes(row.issue.id) || resolved.some(subject => subject.id === row.issue.id)),
+    }),
+  };
+}
+
 export function preparePlan(input: PlanInput): PreparedPlan {
   const { recognition, memory, figures } = input;
   const { evidence } = recognition;
   const normal = recognition.status === "ok" ? recognition : null;
+  const ledger = normal?.namingLedger ?? memory.naming;
+  const resolvedNow = new Map((normal?.resolutions ?? []).map(row => [row.issueId, row.resolution]));
+  const coveredNow = new Set((normal?.parentCoverage ?? []).map(row => row.issueId));
+  const memoryIssue = (id: string) => memory.issues.find(row => row.id === id);
+  // Closing by public evidence and by an agreed upper-level name are separate reasons; neither leaves an open gap.
+  const closedExisting = (id: string) => resolvedNow.has(id) || coveredNow.has(id) || (() => {
+    const issue = memoryIssue(id);
+    return !!issue && issueStatus(issue, ledger) !== "open";
+  })();
+  const resolvedSubjects: PlanSubject[] = evidence.existingIssues.filter(issue => resolvedNow.has(issue.id))
+    .map(issue => ({ ...issue, ref: { kind: "existing", id: issue.id } as const }));
   const subjects: PlanSubject[] = [
-    ...evidence.existingIssues.map(issue => ({ ...issue, ref: { kind: "existing", id: issue.id } as const })),
-    ...(normal?.newIssues ?? []).map(local => {
+    ...evidence.existingIssues.filter(issue => !closedExisting(issue.id)).map((issue): PlanSubject => {
+      const gap = memoryIssue(issue.id)?.gap;
+      return {
+        ...issue, ref: { kind: "existing", id: issue.id } as const,
+        ...(gap && { gap: { origin: gap.origin, quoteId: gap.quoteId, aspect: gap.aspect } }),
+      };
+    }),
+    ...(normal?.newIssues ?? []).map((local): PlanSubject => {
       const ref = { kind: "local", id: local.id } as const;
       return {
         id: issuePlanId(ref, evidence.throughTurn),
         point: evidence.quotes[local.quoteId]!.text,
-        evidence: [local.quoteId],
+        evidence: local.evidence,
         figures: local.figures ?? [],
         ...(local.figures === null && { targetUncertain: true } as const),
         ref,
-        localKind: local.kind,
+        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect },
       };
     }),
   ];
-  const named = new Set(figures.filter(id => currentNamingAgreement(memory.naming, id)));
+  // An existing open issue the current utterance does not touch is waiting in the background.
+  const involved = (subject: PlanSubject) => !normal || subject.ref.kind === "local" ||
+    !canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman);
+  const waiting = subjects.filter(subject => subject.ref.kind === "existing" && !involved(subject));
+  const named = new Set(figures.filter(id => currentNamingAgreement(ledger, id)));
+  // Moving within a figure needs a figure the issue is already about. An issue spread over candidates has none.
+  const aspectTargets = [...new Map(subjects.filter(subject => subject.figures.length === 1 && subject.gap).flatMap(subject =>
+    ASPECTS.filter(aspect => aspect !== subject.gap!.aspect).map(aspect => {
+      const target = { kind: "aspect", figureId: subject.figures[0], aspect } as const;
+      return [JSON.stringify(target), target] as const;
+    }))).values()];
   const work: WorkTarget[] = [
     ...figures.filter(id => !named.has(id)).map(figureId => ({ kind: "figure", figureId } as const)),
+    ...aspectTargets,
     ...subjects.map(({ id }) => ({ kind: "issue", issueId: id } as const)),
     { kind: "partner_choice" },
   ];
@@ -209,7 +335,6 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   }
   const rows = new Map<string, Row>();
   const basisFields = new Map<string, BasisFields>();
-  const bases = resolutionBases(evidence);
   const corrections = Object.values(evidence.quotes).flatMap(quote => quote?.speaker === "ai" ? [quote.id] : []);
   const fallback = normal ? null : buildUnavailableRequestChoices(evidence);
   const replies = normal ? null : replyQuestions(evidence);
@@ -229,49 +354,31 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     });
   }
 
+  const P1 = "この点のズレや迷いを解消するため、今ここで確認質問・訂正・言い換え・再説明を行う。そろえようとしている問いが同じならここにとどまる。会話上で食い違いが明示された場合や、一致するかの確認を求められている場合もここを選ぶ。";
+  const P3 = "会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
+  const P5 = "完全な一致には至らないことを認めつつ、課題を進めるのに十分な近似的な名称・見立て・説明を実用上の合意として提案（採用）する。";
+
   function issueRow(subject: PlanSubject, root: PlanRoot, requests: RecognizedRequests, field: string, instruction: string) {
     const hold = holdOrigin(requests, subject);
-    let holdAlternative: HoldAlternative | undefined;
     const alternatives: [string, string, ConfiguredAction][] = [];
     const add = (label: string, text: string, action: ConfiguredAction["action"], basis?: ConfiguredAction["basis"]) =>
       alternatives.push([label, text, { subject, action, basis }]);
     if (hold) {
       add("keep_requested_hold", "この点は相手が求めた範囲で未決のまま保つ。", { kind: "hold", origin: hold });
     } else {
-      const stays = root.kind === "stay";
-      if (stays) {
-        add("in_progress", "通常の質問・回答・説明をこの点で続ける。判断保留や移行の働きかけはない。", { kind: "in_progress" });
-      }
-      if (subject.ref.kind === "local") add("no_issue", "今回の候補は独立の調整を要する論点にしない。", { kind: "no_issue" });
       if (normal && canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman)) {
         add("unrelated_this_turn", "この手番と無関係の背景の論点。以前の状態を保つ。", { kind: "unrelated_this_turn" });
       }
-      const resolution = Object.values(bases)[0];
-      if (resolution) add("resolve", "公開の根拠で解消を判断した。resolve_basis 欄でその根拠を選ぶ。", { kind: "resolve", evidence: resolution }, "resolution");
       if (root.kind === "revisit") {
-        add("repair_before_revisit", "再訪の前に、この点の食い違いを短く修復する。", { kind: "repair_before_revisit" });
+        add("repair_before_revisit", "再訪の前に、この点のズレや迷いを短く解消する。", { kind: "repair_before_revisit" });
       } else {
-        add("repair_now", "この点を今その場で修復する。移る場合は先に短く扱う。", { kind: "repair_now" });
+        add("repair_now", P1, { kind: "repair_now" });
       }
-      add("consult", "この点の進め方を独立に短く相談する。", { kind: "consult" });
-      add("practical", "残る食い違いを認め、作業に使う理解を提案する。", { kind: "practical" });
+      add("hold", P3, { kind: "hold", origin: AI, ifRefused: "repair_now" });
+      add("practical", P5, { kind: "practical" });
       const uncertain = requests.holds.find(item => item.kind === "uncertain" && sameIssue(item.issue, subject.ref));
       if (uncertain) {
         add("confirm_request", "この論点を置くよう求めているか、相手に範囲を短く確認する。", { kind: "confirm_request", quoteId: uncertain.quoteId });
-      }
-      if (stays) {
-        const menu = choiceSet(
-          `${field} で hold を選んだ場合、この論点の判断を保留できないときの扱いを選んでください。`,
-          ALTERNATIVES.map(([kind, text]) => [kind, `同じ論点で${text}。`, kind]),
-        );
-        holdAlternative = { field: `${field}_hold_alternative`, menu };
-        add("hold", "答えるべきことには答え、この点の判断を保留する。", {
-          kind: "hold", alternative: holdAlternative,
-        });
-      } else {
-        for (const [ifRefused, text] of ALTERNATIVES) {
-          add(`hold_else_${ifRefused}`, `答えるべきことには答え、この点の判断を保留する。保留できない場合は同じ論点で${text}。`, { kind: "hold", origin: AI, ifRefused });
-        }
       }
     }
     if (root.kind !== "stay" && root.destination && !isDestination(subject, root.destination)) {
@@ -280,7 +387,6 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const menu = choiceSet(instruction, alternatives);
     rows.set(field, menu);
     addDetail(field, menu.question);
-    if (holdAlternative) addDetail(holdAlternative.field, holdAlternative.menu.question);
   }
 
   function layout(prefix: string, requests: RecognizedRequests, premise: string) {
@@ -374,11 +480,19 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         { kind: "human", destination, origin }));
     } else {
       branch("stay", ROOT_CRITERIA.stay, STAY);
+      // What this turn is already about is stay, not a place to move to: its own issues and the figures they concern.
+      const involvedSubjects = subjects.filter(involved);
+      const involvedFigures = new Set(involvedSubjects.flatMap(subject => subject.figures));
       if (direction.kind !== "close") work.forEach((destination, index) => {
+        if (destination.kind === "figure" && involvedFigures.has(destination.figureId)) return;
+        const involvedIssue = destination.kind === "issue" && involvedSubjects.some(subject => subject.id === destination.issueId);
         if (destination.kind === "issue" && subjects.some(subject =>
           subject.id === destination.issueId && holdOrigin(requests, subject))) return;
-        const sources = subjects.filter(subject => !isDestination(subject, destination));
-        if (sources.length) {
+        // Leaving a question about the same figure carries over that figure's own issue, not unrelated ones.
+        const sources = subjects.filter(subject => destination.kind === "aspect"
+          ? subject.figures.length === 1 && subject.figures[0] === destination.figureId && !!subject.gap && subject.gap.aspect !== destination.aspect
+          : !isDestination(subject, destination));
+        if (sources.length && !involvedIssue) {
           branch(`advance_${index}`, `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`, { kind: "advance", destination }, sources);
         }
         if (destination.kind === "issue" && subjects.some(subject => subject.id === destination.issueId && subject.ref.kind === "existing")) {
@@ -424,41 +538,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     root.kind !== "stay" && root.destination ? [[JSON.stringify(root.destination), root.destination] as const] : [],
   ))).values()];
 
-  const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
   for (const [index, subject] of subjects.entries()) {
     const options = [...rows.values()].flatMap(menu => Object.values(menu.byLabel)).filter(entry => entry.subject === subject);
-    const resolution = `resolve_basis_${index}`;
     const correction = `correction_basis_${index}`;
-    const fields: BasisFields = { resolution, correction };
-    basisFields.set(subject.id, fields);
-    if (options.some(entry => entry.basis === "resolution")) {
-      addDetail(resolution, choiceSet(
-        `${subject.id} に解消を選んだ場合、共通の根拠表で示す実際の公開根拠を選ぶ。`,
-        Object.entries(bases).map(([label, ids]) => [label, ids.join(" と "), ids]),
-      ).question);
-      const savedQuotes = subject.ref.kind === "existing" ? subject.evidence.filter(id => {
-        const quote = evidence.quotes[id];
-        return quote && quote.turn <= latestAiTurn;
-      }) : [];
-      if (savedQuotes.length) {
-        const add = `resolve_saved_quote_${index}`;
-        const exclude = savedQuotes.length > 1 ? `resolve_saved_exclude_${index}` : undefined;
-        const criteria = Object.fromEntries(savedQuotes.map(id => [id, id]));
-        addDetail(add, {
-          type: "choice",
-          instructions: `${subject.id} を解消する場合、主な根拠に加える収録済みの公開引用があれば1件選ぶ。`,
-          criteria: { none: "旧引用を1件追加する指定はない。", ...criteria },
-        });
-        if (exclude) {
-          addDetail(exclude, {
-            type: "choice",
-            instructions: `${subject.id} を解消する場合、訂正・撤回された旧引用を1件除き、ほかの収録済みの旧引用を主な根拠に加える。除く引用が主な根拠や追加欄に含まれていても取り除く。`,
-            criteria: { none: "除外の指定はない。", ...criteria },
-          });
-        }
-        fields.savedQuote = { add, exclude, ids: savedQuotes };
-      }
-    }
+    basisFields.set(subject.id, { correction });
     if (options.some(entry => entry.basis === "correction")) {
       addDetail(correction, choiceSet(
         `${subject.id} を短い訂正の後で持ち越す場合、訂正する以前の自分の公開説明を選ぶ。`,
@@ -467,11 +550,13 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     }
   }
 
-  const naming = buildNamingMenu({ evidence, figures, ledger: memory.naming });
-  naming.forEach(({ figureId, criteria }, index) => {
+  // When the first stage failed, nobody has judged naming or coverage by an upper-level name yet. Keep both here so that
+  // the chance to record an agreement ("はい、山でいいです") is not lost with the first stage.
+  const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming });
+  namingRows.forEach(({ figureId, criteria }, index) => {
     questions[`naming_${index}`] = { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria };
   });
-  const coverage = subjects.flatMap((subject, index) => {
+  const coverageRows = normal ? [] : subjects.flatMap((subject, index) => {
     const parents = subject.ref.kind === "existing" && buildParentCoverageBasis(memory.naming, subject.figures);
     if (!parents) return [];
     const field = `parent_coverage_${index}`;
@@ -497,11 +582,12 @@ export function preparePlan(input: PlanInput): PreparedPlan {
 
   const referents = normal?.referents ?? { status: "unavailable" } as const;
   const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? [], referents);
-  const state = {
+  const fullState = {
     task: input.task,
     figures,
     evidence: { ...evidence, quotes: projected.quotes },
     subjects,
+    onIssues: subjects.map(subject => onIssueFact(subject, memoryIssue(subject.id), involved(subject))),
     destinations,
     rootDestinations: Object.fromEntries([...byScope.values()].map(({ rootField, destinationCriteria }) => [rootField, destinationCriteria])),
     revisitContext: revisitContext(input.publicTurns ?? [], evidence.throughTurn),
@@ -516,8 +602,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     comparison: input.comparison,
     progress: projected.progress,
     progressJudgments: normal?.judgments ?? [],
-    resolutionBases: bases,
   };
+  // The state has a wire limit. Nothing is cut: a long record is only written more compactly, and every waiting issue stays
+  // in `subjects` and `onIssues`. A normal-sized state keeps its usual form.
+  const compaction = compactState(fullState, subjects, resolvedSubjects, waiting);
+  const state = compaction.state;
   const request: JevChoiceInput = { state: JSON.stringify(state), questions };
   const routeRequest: JevChoiceInput = {
     state: request.state,
@@ -548,23 +637,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     ];
     const bindHold = (action: Hold, subject: PlanSubject): Hold =>
       fallback && action.origin.kind === "human" ? { kind: "hold", origin: holdOrigin(requests, subject)! } : action;
-    const issues = actions.map(({ subject, action, basis }): IssueSelection => {
+    const selections = actions.map(({ subject, action, basis }): IssueSelection => {
       const fields = basisFields.get(subject.id)!;
-      if ("alternative" in action) {
-        const { field, menu } = action.alternative;
-        return { subject, action: { kind: "hold", origin: AI, ifRefused: menu.byLabel[take(field)] } };
-      }
-      if (action.kind === "resolve" && basis === "resolution") {
-        const primary = bases[take(fields.resolution)];
-        const saved = fields.savedQuote;
-        if (!saved) return { subject, action: { kind: "resolve", evidence: primary } };
-        const additional = take(saved.add);
-        const excluded = saved.exclude && take(saved.exclude);
-        const included = excluded && excluded !== "none" ? saved.ids : additional === "none" ? [] : [additional as QuoteId];
-        const [first, ...rest] = [...new Set([...primary, ...included])].filter(id => id !== excluded);
-        const evidence: ResolutionBasis = [first, ...rest];
-        return { subject, action: { kind: "resolve", evidence } };
-      }
       if (action.kind === "carry") {
         const selected = basis === "correction" ? { ...action, correctBefore: take(fields.correction) as QuoteId } : action;
         if (fallback && selected.origin.kind === "ai" && "requestedHold" in selected) {
@@ -574,6 +648,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       }
       return { subject, action: action.kind === "hold" ? bindHold(action, subject) : action };
     });
+    // Issues Jev closed by public evidence in the first stage are carried as resolved so that the record and Terra see them.
+    const issues: readonly IssueSelection[] = [
+      ...resolvedSubjects.map((subject): IssueSelection => ({ subject, action: { kind: "resolve", evidence: resolvedNow.get(subject.id)!.evidence } })),
+      ...selections,
+    ];
     const selectedArrival = chosen.arrival ? chosen.arrival.menu.byLabel[take(chosen.arrival.field)] : null;
     const arrival = selectedArrival?.kind === "hold"
       ? { ...selectedArrival, action: bindHold(selectedArrival.action, selectedArrival.subject) } : selectedArrival;
@@ -585,8 +664,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       requests,
       confirmDirection: requests.direction.kind === "uncertain" && take("confirm_direction") === "yes",
       replies: replies ? replies.decode(Object.fromEntries(Object.keys(replies.questions).map(field => [field, take(field)]))) : normal!.replies,
-      naming: naming.map((entry, index) => entry.byLabel[take(`naming_${index}`)]),
-      parentCoverage: coverage.map(({ subject, parents, field }) => ({
+      naming: normal?.naming ?? namingRows.map((entry, index) => entry.byLabel[take(`naming_${index}`)]),
+      parentCoverage: normal?.parentCoverage ?? coverageRows.map(({ subject, parents, field }) => ({
         issueId: subject.id,
         coverage: { turn: evidence.throughTurn, parents, decision: take(field) as ParentCoverage["decision"] },
       })),
@@ -595,7 +674,34 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return { plan, frame, branch, inactive: Object.keys(labels).filter(field => !active.has(field)) };
   }
 
-  return { request, routeRequest, decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
+  function ordinaryPlan(): DecodedPlan | null {
+    if (!normal || subjects.some(involved)) return null;
+    const { direction, holds } = normal.requests;
+    if ((direction.kind !== "none" && direction.kind !== "assent") || holds.length) return null;
+    const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
+    const settledNow = normal.resolutions.length > 0 || normal.parentCoverage.length > 0 || normal.naming.some(choice => choice.kind === "agree");
+    const settledJustBefore = latestAiTurn > 0 && (
+      memory.naming.agreements.some(agreement => agreement.turn === latestAiTurn) ||
+      memory.issues.some(issue => issue.resolution?.turn === latestAiTurn));
+    if ((settledNow || settledJustBefore) && waiting.length) return null;
+    const plan: TrialPlan = {
+      root: STAY,
+      issues: [
+        ...resolvedSubjects.map((subject): IssueSelection => ({ subject, action: { kind: "resolve", evidence: resolvedNow.get(subject.id)!.evidence } })),
+        ...waiting.map((subject): IssueSelection => ({ subject, action: { kind: "unrelated_this_turn" } })),
+      ],
+      arrival: null,
+      requests: normal.requests,
+      confirmDirection: false,
+      replies: normal.replies,
+      naming: normal.naming,
+      parentCoverage: normal.parentCoverage,
+      close: "continue",
+    };
+    return { plan, frame: "recognized", branch: "ordinary", inactive: [] };
+  }
+
+  return { request, routeRequest, ordinary: ordinaryPlan(), decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
     const routeLabels = choiceLabels(raw, routeRequest.questions);
     const selections: Record<string, string> = {};
     const { branch, requests, chosen } = selectBranch(field => {
@@ -604,27 +710,30 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     });
     const fields = new Set(chosen.rows.map(row => row.field));
     if (chosen.source) fields.add(chosen.source);
+    const worked = new Set<PlanSubject>();
     for (const field of [...fields]) {
-      for (const { subject, action, basis } of Object.values(rows.get(field)!.byLabel)) {
-        if ("alternative" in action) fields.add(action.alternative.field);
-        if (basis) {
-          const basisFieldsForSubject = basisFields.get(subject.id)!;
-          fields.add(basisFieldsForSubject[basis]);
-          if (basis === "resolution" && basisFieldsForSubject.savedQuote) {
-            const saved = basisFieldsForSubject.savedQuote;
-            fields.add(saved.add);
-            if (saved.exclude) fields.add(saved.exclude);
-          }
-        }
+      for (const { subject, basis } of Object.values(rows.get(field)!.byLabel)) {
+        worked.add(subject);
+        if (basis) fields.add(basisFields.get(subject.id)![basis]);
       }
     }
     if (chosen.arrival) fields.add(chosen.arrival.field);
     const detailQuestions = Object.fromEntries(Object.entries(questions).filter(([field]) => fields.has(field)));
-    const { rootDestinations: _otherDestinations, ...detailState } = state;
     const requestRecognition = normal ? state.requestRecognition : { status: "unavailable", selected: requests };
+    // The detail stage works the issues in front of it. Destinations, return guidance, resolution bases and
+    // comparisons of unrelated figures belong to the route stage or to the first stage.
+    const { rootDestinations: _rootDestinations, destinations: _destinations, revisitContext: fullContext, ...detailState } = state;
+    const detailProgress = compaction.compacted ? compaction.detailProgress(subjects.filter(subject => worked.has(subject) && involved(subject)).map(subject => subject.id)) : detailState.progress;
+    const { guide: _guide, ...revisitContext } = fullContext;
+    const targets = subjects.filter(subject => worked.has(subject) && involved(subject));
+    const comparison = narrowComparisonForIssue(input.comparison, {
+      candidates: targets.flatMap(subject => subject.figures),
+      allFigures: figures,
+      publicClues: targets.flatMap(subject => subject.evidence.flatMap(id => evidence.quotes[id]?.text ?? [])),
+    });
     return {
       request: {
-        state: JSON.stringify({ ...detailState, requestRecognition, selectedPlan: { selections, branch, root: chosen.root } }),
+        state: JSON.stringify({ ...detailState, ...(compaction.compacted && { relationAssessment: undefined }), progress: detailProgress, comparison, revisitContext, requestRecognition, selectedPlan: { selections, branch, root: chosen.root } }),
         questions: detailQuestions,
       },
       decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }),

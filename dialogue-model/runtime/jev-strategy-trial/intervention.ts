@@ -4,7 +4,7 @@ import type { TrialOrigin } from "./memory.ts";
 import type { Alternative, Arrival, IssueAction, PlanRoot, PlanSubject, TrialPlan } from "./plan.ts";
 
 export type ExecutedIssueAction =
-  | Readonly<{ kind: "repair_now" | "consult"; correctBefore?: QuoteId }>
+  | Readonly<{ kind: "repair_now"; correctBefore?: QuoteId }>
   | Readonly<{ kind: "carry"; origin: TrialOrigin; correctBefore?: QuoteId; requestedHold?: TrialOrigin }>
   | Readonly<{ kind: "hold"; origin: TrialOrigin }>
   | Exclude<IssueAction, { kind: "carry" | "hold" }>;

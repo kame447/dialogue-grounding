@@ -1,3 +1,4 @@
+import { fitsOneCall, JEV_WIRE } from "./jev-batch.ts";
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
 import type { ChoiceQuestion, JevChoiceInput } from "../local-grounding/jev-local-test.ts";
 import type { FigureId, PublicTurn } from "../v26/contract.ts";
@@ -5,14 +6,20 @@ import { decodeAttention, enumerateAttentionChoices } from "./attention.ts";
 import type { Attention } from "./attention.ts";
 import type { ComparisonRecognition } from "./comparison.ts";
 import { buildQaMenu, decodeQaAnswer, withIssueEvidenceLinks, withQaAnswers } from "./evidence.ts";
+import type { IssueEvidenceLink } from "./evidence.ts";
 import type { EvidenceTable, LocalIssueId, MentionId, QaAnswer, QuoteId, VerifiedQa } from "./evidence.ts";
 import { buildHumanRequestQuestions } from "./human-requests.ts";
 import type { RecognizedRequests } from "./human-requests.ts";
 import type { TrialProgressMode } from "./local-trial.ts";
+import { buildParentCoverageBasis, issueStatus } from "./memory.ts";
+import type { IssueResolution, ParentCoverage, TrialMemory } from "./memory.ts";
+import { applyNamingChoices, buildNamingMenu, currentNamingAgreement, decodeNamingChoice } from "./naming.ts";
+import type { NamingChoice, NamingLedger } from "./naming.ts";
 import {
-  buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newIssueKindChoices, readIssueRelations, readNewIssues,
+  buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
+  readNewIssues, resolutionBases,
 } from "./options.ts";
-import type { IssueRelationAssessment, RecognizedNewIssue } from "./options.ts";
+import type { IssueRelationAssessment, RecognizedNewIssue, ResolutionBasis } from "./options.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
 
@@ -24,6 +31,8 @@ export type RecognitionInput = Readonly<{
   previousAttention: Attention | null;
   progressMode: TrialProgressMode;
   progress: ProgressFacts;
+  /** Prior memory. Naming, resolution and coverage are decided here, before any plan question. */
+  memory: TrialMemory;
   publicTurns?: readonly PublicTurn[];
   reobserveFigures?: readonly FigureId[];
 }>;
@@ -39,6 +48,14 @@ export type RecognizedPrestage = Readonly<{
   replies: readonly ReplyDuty[];
   judgments: readonly ProgressJudgment[];
   reobserve: FigureId | null;
+  /** Existing issues closed by public evidence this turn. */
+  resolutions: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
+  /** Naming offers Jev selected, applied in order: withdrawals first, then agreements and proposal permissions. */
+  naming: readonly NamingChoice[];
+  /** The ledger after this turn's selected naming choices. Coverage and issue status are read against it. */
+  namingLedger: NamingLedger;
+  /** Issues closed because an agreed upper-level name covers them. Distinct from a public resolution. */
+  parentCoverage: readonly Readonly<{ issueId: string; coverage: ParentCoverage }>[];
 }>;
 
 export type PrestageResult = RecognizedPrestage | Readonly<{ status: "unavailable"; evidence: EvidenceTable }>;
@@ -127,20 +144,90 @@ function figureChoices(instructions: string, figures: readonly FigureId[], none:
   return choiceSet(instructions, options);
 }
 
-export function prepareJevRecognition(input: RecognitionInput) {
+/**
+ * The first-stage request. Issues in `selection.background` were judged unrelated to this utterance by the triage call:
+ * they are not asked about again, count as assessed and unrelated to every current quote, and so stay waiting for the
+ * plan stage and can be called back. Without a selection every open issue is asked about.
+ */
+export function prepareJevRecognition(input: RecognitionInput, selection?: Readonly<{ background: ReadonlySet<string> }>) {
+  const background = selection?.background ?? new Set<string>();
   const { evidence, figures } = input;
+  const memory = input.memory;
+  // An issue already closed by an agreed upper-level name is not asked about again every turn (links, requests,
+  // saved-quote relinks, progress, resolution), which keeps a long history inside the question limit. A name withdrawn
+  // in this call reopens it for the plan stage; only the coverage question below stays, so the retraction is handled.
+  const isCovered = (id: string) => {
+    const saved = memory.issues.find(issue => issue.id === id);
+    return !!saved && issueStatus(saved, memory.naming) === "covered";
+  };
+  const hidden = (id: string) => isCovered(id) || background.has(id);
+  const asked: EvidenceTable = { ...evidence, existingIssues: evidence.existingIssues.filter(({ id }) => !hidden(id)) };
+  const askedProgress = { ...input.progress, issueFacts: input.progress.issueFacts.filter(({ issue }) => issue.kind !== "existing" || !hidden(issue.id)) };
   const attention = enumerateAttentionChoices(figures);
-  const relations = buildIssueRelationQuestions(evidence);
-  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? []);
-  const relinks = buildSavedRelinkQuestions(evidence, projected);
-  const requests = buildHumanRequestQuestions(evidence, figures);
+  const relations = buildIssueRelationQuestions(asked);
+  const projected = projectProgressInput(askedProgress, evidence, input.publicTurns ?? []);
+  const relinks = buildSavedRelinkQuestions(asked, projected);
+  const requests = buildHumanRequestQuestions(asked, figures);
   const replies = replyQuestions(evidence);
-  const progress = progressQuestions(input);
+  const progress = progressQuestions({ ...input, evidence: asked });
   const reobservation = choiceSet<FigureId | null>(
     "自側の観察を一箇所だけ先に確かめる必要がありますか。公開のやりとりと自側の資料から選んでください。",
     [["none", "追加観察なし。", null], ...(input.reobserveFigures ?? []).map(id => [id, `自側の ${id} を確かめる。`, id] as const)],
   );
   const qa = buildQaMenu(evidence);
+  // The relation assessment is answered in this same call, so any current quote may turn out to be a resolving one.
+  const bases = resolutionBases({ ...asked, links: asked.existingIssues.flatMap(({ id }) => evidence.currentHuman.map(quoteId =>
+    ({ issue: { kind: "existing", id }, quoteId, relation: "possible_resolution" }) as const)) });
+  const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
+  const resolveRows = Object.values(bases).length ? asked.existingIssues.map(({ id, evidence: saved }, index) => {
+    const savedQuotes = saved.filter(quoteId => {
+      const quote = evidence.quotes[quoteId];
+      return quote && quote.turn <= latestAiTurn;
+    });
+    const criteria = Object.fromEntries(savedQuotes.map(quoteId => [quoteId, quoteId]));
+    return {
+      id,
+      basis: `resolve_${index}`,
+      add: savedQuotes.length ? `resolve_saved_quote_${index}` : undefined,
+      exclude: savedQuotes.length > 1 ? `resolve_saved_exclude_${index}` : undefined,
+      savedQuotes,
+      questions: {
+        [`resolve_${index}`]: {
+          type: "choice",
+          instructions: `論点 ${id} が公開の根拠で解消したかを選ぶ。解消したなら、共通の根拠表で示す実際の公開根拠を選ぶ。まだ解消していないなら none。`,
+          criteria: { none: "解消していない。", ...Object.fromEntries(Object.entries(bases).map(([label, ids]) => [label, ids.join(" と ")])) },
+        } satisfies ChoiceQuestion,
+        ...(savedQuotes.length && { [`resolve_saved_quote_${index}`]: {
+          type: "choice",
+          instructions: `${id} を解消する場合、主な根拠に加える収録済みの公開引用があれば1件選ぶ。`,
+          criteria: { none: "旧引用を1件追加する指定はない。", ...criteria },
+        } satisfies ChoiceQuestion }),
+        ...(savedQuotes.length > 1 && { [`resolve_saved_exclude_${index}`]: {
+          type: "choice",
+          instructions: `${id} を解消する場合、訂正・撤回された旧引用を1件除き、ほかの収録済みの旧引用を主な根拠に加える。除く引用が主な根拠や追加欄に含まれていても取り除く。`,
+          criteria: { none: "除外の指定はない。", ...criteria },
+        } satisfies ChoiceQuestion }),
+      } as Record<string, ChoiceQuestion>,
+    };
+  }) : [];
+  const namingMenu = buildNamingMenu({ evidence, figures, ledger: memory.naming });
+  const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
+    name: `naming_${index}`, figureId,
+    question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,
+  }));
+  const coverageRows = evidence.existingIssues.flatMap(({ id, figures: issueFigures }, index) => {
+    if (!issueFigures.length || background.has(id)) return [];
+    const reachable = issueFigures.every(figureId => currentNamingAgreement(memory.naming, figureId) ||
+      Object.keys(namingMenu.find(row => row.figureId === figureId)?.byLabel ?? {}).some(label => label.startsWith("agree_")));
+    if (!reachable) return [];
+    // A covered issue only matters here if one of its upper-level names can be withdrawn in this call.
+    if (isCovered(id) && !issueFigures.some(figureId => Object.keys(namingMenu.find(row => row.figureId === figureId)?.byLabel ?? {}).some(label => label.startsWith("retract_")))) return [];
+    return [{ id, figures: issueFigures, field: `parent_coverage_${index}`, question: {
+      type: "choice",
+      instructions: `論点 ${id} は上位の名前の合意により、解消とは別に、今後この点を追及しなくても作業できますか。この手番で名前を撤回する図形の合意は使えません。`,
+      criteria: { keep_open: "この点を別に扱う余地を残す。", covered: "現在の上位の合意で作業できる。追及不要として記録する。" },
+    } satisfies ChoiceQuestion }];
+  });
   const mentions = Object.entries(evidence.mentions).map(([name]) => {
     const id = name as MentionId;
     return { id, name: `referent_${id}`, menu: figureChoices(
@@ -150,7 +237,7 @@ export function prepareJevRecognition(input: RecognitionInput) {
   });
   const newTargets = evidence.localIssues.map(({ id, quoteId }) => ({
     id, name: `new_target_${id}`, menu: figureChoices(
-      `候補 ${id}（${quoteId}）に独立の新しい論点がある場合、その論点自体の対象を選んでください。比較の物差しに言及しただけの図形は含めません。`,
+      `候補 ${id}（${quoteId}）にズレがある場合、手元で同定できていない候補の図形集合を選んでください。比較の物差しに言及しただけの図形は含めません。`,
       figures, "特定の図形を対象としない論点。",
     ),
   }));
@@ -168,10 +255,13 @@ export function prepareJevRecognition(input: RecognitionInput) {
     ...Object.fromEntries(mentions.map(({ name, menu }) => [name, menu.question])),
     ...Object.fromEntries(Object.entries(relations).map(([name, row]) => [name, row.question])),
     ...relinks.questions,
-    ...Object.fromEntries(evidence.localIssues.map(({ id, quoteId }) => [`new_kind_${id}`, {
-      ...newIssueKindChoices.question,
-      instructions: `候補 ${id}（${quoteId}）。 ${newIssueKindChoices.question.instructions}`,
-    }])),
+    ...Object.fromEntries(resolveRows.flatMap(row => Object.entries(row.questions))),
+    ...Object.fromEntries(namingQuestions.map(({ name, question }) => [name, question])),
+    ...Object.fromEntries(coverageRows.map(({ field, question }) => [field, question])),
+    ...Object.fromEntries(evidence.localIssues.flatMap(({ id, quoteId }) => [
+      [`new_gap_${id}`, { ...newGapChoices.question, instructions: `候補 ${id}（${quoteId}）。 ${newGapChoices.question.instructions}` }],
+      [`new_aspect_${id}`, { ...newIssueAspectChoices.question, instructions: `候補 ${id}（${quoteId}）。 ${newIssueAspectChoices.question.instructions}` }],
+    ])),
     ...Object.fromEntries(newTargets.map(({ name, menu }) => [name, menu.question])),
     ...Object.fromEntries(qaQuestions.map(({ name, question }) => [name, question])),
     ...requests.questions,
@@ -185,7 +275,7 @@ export function prepareJevRecognition(input: RecognitionInput) {
     currentHuman: evidence.currentHuman,
     latestAi: evidence.latestAi,
     mentions: evidence.mentions,
-    existingIssues: evidence.existingIssues,
+    existingIssues: asked.existingIssues,
     localIssues: evidence.localIssues,
     extractions: evidence.extractions,
     figures,
@@ -222,21 +312,129 @@ export function prepareJevRecognition(input: RecognitionInput) {
       Object.hasOwn(evidence.quotes, quote.id) ? [] : [[quote.id, quote]]));
     const rebound = Object.keys(addedQuotes).length
       ? { ...evidence, quotes: Object.freeze({ ...evidence.quotes, ...addedQuotes }) } : evidence;
-    const updated = withQaAnswers(withIssueEvidenceLinks(rebound, quoteLinks), answers);
-    const kinds = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_kind_${id}`]]));
+    const withLinks = (links: readonly IssueEvidenceLink[]) => withQaAnswers(withIssueEvidenceLinks(rebound, links), answers);
+    const updated = withLinks(quoteLinks);
+    // Order: corrections and withdrawals, resolution of existing issues, naming, coverage by upper-level names, new gaps.
+    const resolutions = resolveRows.flatMap(({ id, basis, add, exclude, savedQuotes }) => {
+      const label = choices[basis];
+      if (label === "none") return [];
+      const primary = bases[label];
+      const additional = add ? choices[add] : "none";
+      const excluded = exclude ? choices[exclude] : "none";
+      const included = excluded !== "none" ? savedQuotes : additional === "none" ? [] : [additional as QuoteId];
+      const [first, ...rest] = [...new Set([...primary, ...included])].filter(quoteId => quoteId !== excluded);
+      const resolved: ResolutionBasis = [first, ...rest];
+      return [{ issueId: id, resolution: { turn: evidence.throughTurn + 1, evidence: resolved } }];
+    });
+    const backgroundAssessed = evidence.existingIssues.filter(({ id }) => background.has(id)).flatMap(({ id }) =>
+      evidence.currentHuman.map(quoteId => ({ issue: { kind: "existing", id }, quoteId }) as const));
+    const resolved = new Set(resolutions.map(({ issueId }) => issueId));
+    const selectedNaming = namingQuestions.map(({ name, figureId }) => {
+      const choice = decodeNamingChoice(namingMenu, figureId, choices[name]);
+      if (!choice) throw new TypeError("invalid_v34_naming_choice");
+      return choice;
+    });
+    const ordered = [...selectedNaming.filter(choice => choice.kind === "retract"), ...selectedNaming.filter(choice => choice.kind !== "retract")];
+    const namingLedger = applyNamingChoices(memory.naming, ordered, evidence.throughTurn + 1);
+    const parentCoverage = coverageRows.flatMap(({ id, figures: issueFigures, field }) => {
+      if (resolved.has(id) || choices[field] !== "covered") return [];
+      const parents = buildParentCoverageBasis(namingLedger, issueFigures);
+      return parents ? [{ issueId: id, coverage: { turn: evidence.throughTurn, parents, decision: "covered" as const } }] : [];
+    });
+    const gaps = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_gap_${id}`]]));
+    const aspects = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_aspect_${id}`]]));
     const targets = Object.fromEntries(newTargets.map(({ id, name, menu }) => [id, menu.byLabel[choices[name]]]));
+    // A gap over the same two or more candidates as an issue that is still open continues that issue instead of
+    // starting a second one, so what already happened on it (a hold already used) is not forgotten.
+    const sameFigures = (first: readonly string[], second: readonly string[]) =>
+      first.length === second.length && [...first].sort().join("\u0000") === [...second].sort().join("\u0000");
+    const joined: IssueEvidenceLink[] = [];
+    const newIssues = readNewIssues(updated, gaps as Partial<Record<LocalIssueId, string>>, aspects as Partial<Record<LocalIssueId, string>>, targets).filter(found => {
+      if (!found.figures || found.figures.length < 2) return true;
+      const existing = memory.issues.find(issue => !resolved.has(issue.id) && issueStatus(issue, namingLedger) === "open" &&
+        sameFigures(issue.figures, found.figures!));
+      if (!existing) return true;
+      for (const quoteId of found.evidence) joined.push({ issue: { kind: "existing", id: existing.id }, quoteId, relation: "continues" });
+      return false;
+    });
+    const allLinks = [...quoteLinks, ...joined.filter(link => !quoteLinks.some(other =>
+      other.issue.kind === "existing" && link.issue.kind === "existing" && other.issue.id === link.issue.id && other.quoteId === link.quoteId))];
     return {
       status: "ok",
-      evidence: updated,
-      relations: { ...selectedRelations, quoteLinks },
+      evidence: joined.length ? withLinks(allLinks) : updated,
+      // A background issue was not asked about: it counts as assessed and unrelated to every current quote, so it stays
+      // waiting for the plan stage and can be called back the next time the partner touches it.
+      relations: { ...selectedRelations, assessed: [...selectedRelations.assessed, ...backgroundAssessed], quoteLinks: allLinks },
       attention: selectedAttention,
       referents: { status: "recorded", throughTurn: updated.throughTurn, values, unknown },
-      newIssues: readNewIssues(updated, kinds as Partial<Record<LocalIssueId, string>>, targets),
+      newIssues,
       requests: requests.decode(choices),
       replies: replies.decode(choices),
       judgments: progress.decode(choices),
       reobserve: choices.reobserve ? reobservation.byLabel[choices.reobserve] : null,
+      resolutions, naming: ordered, namingLedger, parentCoverage,
     };
   }
   return { request, decode };
+}
+
+
+const triageChoices = {
+  unrelated: "今回の相手の発話とは明らかに関係せず、背景のまま保つ。",
+  active: "今回の発話に触れている、応じている、または影響を受ける。",
+  uncertain: "関係するかどうか判断できない。",
+} as const;
+
+/**
+ * When the open issues would not fit one call, each is first sorted as unrelated, active or uncertain. Active and
+ * uncertain issues are both asked about in full afterwards; only an explicit `unrelated` leaves the detailed call.
+ * The issues are sorted in as many calls as needed (never dropped); each carries the same turn context.
+ */
+export function buildTriage(input: RecognitionInput): null | Readonly<{
+  requests: readonly JevChoiceInput[];
+  decode(raw: unknown): ReadonlySet<string>;
+}> {
+  const { evidence, memory } = input;
+  if (fitsOneCall(prepareJevRecognition(input).request)) return null;
+  const open = evidence.existingIssues.filter(({ id }) => {
+    const saved = memory.issues.find(issue => issue.id === id);
+    return !saved || issueStatus(saved, memory.naming) !== "covered";
+  });
+  const quote = (id: string) => evidence.quotes[id as QuoteId];
+  const common = {
+    task: input.task,
+    currentHuman: evidence.currentHuman.map(quote),
+    latestAi: evidence.latestAi ? quote(evidence.latestAi) : null,
+    figures: input.figures,
+  };
+  const row = ({ id, point, figures, evidence: saved }: (typeof open)[number]) => ({
+    id, point, figures, evidence: saved.map(quote).filter(Boolean),
+    attempts: (memory.issues.find(issue => issue.id === id)?.attempts ?? []).map(({ kind, turn }) => ({ kind, turn })),
+  });
+  const instructions = (id: string) => `既存の論点 ${id} が今回の相手の発話に関係するかを選ぶ。明らかに関係しないときだけ unrelated にする。保留中・待機中でも、相手が今回触れ得る、または今扱う可能性があるなら active、判断できないなら uncertain。unrelated にしても論点は残り、後で呼び戻せる。`;
+  const requests: JevChoiceInput[] = [];
+  let chunk: typeof open = [];
+  const make = (rows: typeof open): JevChoiceInput => ({
+    state: JSON.stringify({ ...common, existingIssues: rows.map(row) }),
+    questions: Object.fromEntries(rows.map(({ id }) => [`triage_${id}`, { type: "choice", instructions: instructions(id), criteria: triageChoices } satisfies ChoiceQuestion])),
+  });
+  for (const issue of open) {
+    const next = [...chunk, issue];
+    if (chunk.length && (next.length > JEV_WIRE.questions || make(next).state.length > JEV_WIRE.stateChars - 2_000)) {
+      requests.push(make(chunk));
+      chunk = [issue];
+    } else {
+      chunk = next;
+    }
+  }
+  if (chunk.length) requests.push(make(chunk));
+  const allowed = Object.fromEntries(open.map(({ id }) => [`triage_${id}`, Object.keys(triageChoices)]));
+  return {
+    requests,
+    decode(raw: unknown): ReadonlySet<string> {
+      if (!jevChoiceAnswersValid(raw, allowed)) throw new TypeError("invalid_v34_triage_response");
+      const answers = raw as Record<string, { choice: string }>;
+      return new Set(open.filter(({ id }) => answers[`triage_${id}`].choice === "unrelated").map(({ id }) => id));
+    },
+  };
 }

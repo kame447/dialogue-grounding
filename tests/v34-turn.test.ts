@@ -43,7 +43,7 @@ const plain: TrialPlan = {
 };
 const rework = {
   subject,
-  action: { kind: "carry", origin: { kind: "ai" }, ifRefused: "consult", correctBefore: correction },
+  action: { kind: "carry", origin: { kind: "ai" }, ifRefused: "repair_now", correctBefore: correction },
 } as const;
 
 test("AIの移行だけが除かれたとき、その着地の調整は相談へ変わることもなく外れる", () => {
@@ -58,9 +58,9 @@ test("AIの移行だけが除かれたとき、その着地の調整は相談へ
   assert.equal(allowed.execution.root.kind, "advance");
   assert.equal(allowed.execution.arrival?.kind, "issue");
   assert.equal(restricted.execution.root.kind, "stay");
-  assert.deepEqual(restricted.execution.issues[0].action, { kind: "consult", correctBefore: correction });
+  assert.deepEqual(restricted.execution.issues[0].action, { kind: "repair_now", correctBefore: correction });
   assert.equal(restricted.execution.arrival, null);
-  assert.deepEqual(restricted.changes.map(({ to }) => to), ["consult", "without_arrival"]);
+  assert.deepEqual(restricted.changes.map(({ to }) => to), ["repair_now", "without_arrival"]);
   assert.strictEqual(allowed.execution.replies, restricted.execution.replies);
   const request = captureGeneration(context, restricted.execution);
   const modelData = JSON.stringify(request.messages);

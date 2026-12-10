@@ -23,10 +23,20 @@ export type ParentCoverage = Readonly<{
   decision: 'covered' | 'keep_open';
   parents: readonly ParentAgreementRef[];
 }>;
+/** Where the gap came from. A suspected gap is the AI's own unspoken noticing, tied to the partner's quote that prompted it. */
+export type IssueAspect = 'whole' | 'contrast' | 'orientation' | 'naming' | 'other';
+export type IssueGap = Readonly<{
+  origin: 'explicit' | 'suspected';
+  quoteId: QuoteId;
+  aspect: IssueAspect;
+  /** Turn of the first published AI hold or repair on this gap. Absent until the gap has been raised in public. */
+  publiclyDisclosedTurn?: number;
+}>;
 export type TrialIssue = EvidenceIssue & Readonly<{
   attempts: readonly TrialAttempt[];
   resolution: IssueResolution | null;
   parentCoverage: readonly ParentCoverage[];
+  gap?: IssueGap;
 }>;
 export type TrialMemory = Readonly<{
   version: typeof V34_MEMORY_VERSION;
@@ -35,7 +45,9 @@ export type TrialMemory = Readonly<{
   naming: NamingLedger;
 }>;
 export type TrialUpdates = Readonly<{
-  newIssues?: readonly EvidenceIssue[];
+  newIssues?: readonly (EvidenceIssue & Readonly<{ gap?: IssueGap }>)[];
+  /** First public raising of a suspected gap (published hold or repair). */
+  disclosures?: readonly Readonly<{ issueId: string; turn: number }>[];
   evidence?: readonly Readonly<{ issueId: string; quoteIds: readonly QuoteId[] }>[];
   attempts?: readonly Readonly<{ issueId: string; attempt: TrialAttempt }>[];
   resolutions?: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
@@ -76,7 +88,12 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
         source: Object.freeze({ ...group.source }), candidates: Object.freeze([...group.candidates]),
       }))) }),
       attempts: Object.freeze([]), resolution: null, parentCoverage: Object.freeze([]),
+      ...(issue.gap && { gap: Object.freeze({ ...issue.gap }) }),
     }));
+  }
+  for (const { issueId, turn } of updates.disclosures ?? []) {
+    update(issueId, issue => issue.gap && issue.gap.publiclyDisclosedTurn === undefined
+      ? { gap: Object.freeze({ ...issue.gap, publiclyDisclosedTurn: turn }) } : {});
   }
   for (const { issueId, quoteIds } of updates.evidence ?? []) {
     update(issueId, issue => ({ evidence: Object.freeze([...new Set([...issue.evidence, ...quoteIds])]) }));
@@ -129,6 +146,21 @@ export function currentParentCoverage(issue: TrialIssue, ledger: NamingLedger): 
     const agreement = currentNamingAgreement(ledger, parent.figureId);
     return agreement?.turn === parent.agreementTurn && agreement.proposal.name === parent.name;
   }) ? latest : null;
+}
+
+/** An AI-initiated hold has already been used on this issue. */
+export function aiHoldUsed(issue: TrialIssue): boolean {
+  return issue.attempts.some(attempt => attempt.kind === 'hold' && attempt.origin.kind === 'ai');
+}
+
+export type IssueStatus = 'resolved' | 'covered' | 'open';
+/**
+ * Closing by public evidence and closing by an agreed upper-level name are different reasons. Coverage follows the
+ * current name ledger, so a retracted name returns its lower issues to 'open' without touching a public resolution.
+ */
+export function issueStatus(issue: TrialIssue, ledger: NamingLedger): IssueStatus {
+  if (issue.resolution !== null) return 'resolved';
+  return currentParentCoverage(issue, ledger)?.decision === 'covered' ? 'covered' : 'open';
 }
 
 export type TrialAttemptFact = Readonly<{

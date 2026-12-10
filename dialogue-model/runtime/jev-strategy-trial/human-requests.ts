@@ -24,6 +24,7 @@ export type RecognizedRequests = Readonly<{
   holds: readonly Readonly<{ issue: IssueRef; quoteId: QuoteId; kind: "hold" | "uncertain" }>[];
 }>;
 
+const MAX_CHOICES = 256;
 export const noRequests: RecognizedRequests = { direction: { kind: "none" }, affectedScope: [], holds: [] };
 
 export const issuePlanId = (issue: IssueRef, turn: number): string =>
@@ -33,8 +34,11 @@ export function sameIssue(first: IssueRef, second: IssueRef): boolean {
   return first.kind === second.kind && first.id === second.id;
 }
 
+const ASPECT_LABELS = { whole: "全体の見立て", contrast: "他の図形との違い", orientation: "位置・向き", naming: "呼び名" } as const;
+
 export function targetLabel(target: TrialWorkTarget): string {
   if (target.kind === "figure") return `図形 ${target.figureId}`;
+  if (target.kind === "aspect") return `図形 ${target.figureId} の別の観点（${ASPECT_LABELS[target.aspect]}）`;
   if (target.kind === "issue") return `論点 ${target.issueId}`;
   if (target.kind === "public_topic") return `公開の主題 ${target.quoteId}`;
   return "次の作業を相手自身が選ぶ";
@@ -61,19 +65,38 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     { work: { kind: "human_selects_next" }, description: "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
     { work: { kind: "unspecified" }, description: "次へ移るよう求め、行き先やその選択者は指定しなかった" },
   ];
+  const directionHelp = "相手自身が明示的に求めた今の進行を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。";
+  const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
+    [`uncertain_${index}`, `${quoteId} に進行の求めがあるか不明。`, { kind: "uncertain", quoteId }],
+    [`assent_${index}`, `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
+    [`close_${index}`, `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
+  ];
+  // One question holds every destination for every quote. With many open issues that passes the choice limit of one
+  // question, so then the destination moves to its own question per quote; nothing is left out.
+  const single = 1 + evidence.currentHuman.length * (3 + workChoices.length) <= MAX_CHOICES;
+  const destinationMenus = single ? [] : evidence.currentHuman.map((quoteId, index) => ({
+    field: `request_destination_${index}`,
+    menu: choiceSet<TrialWorkTarget>(
+      `${quoteId} で相手自身が行き先を指定して移るよう求めた場合に、その行き先を選んでください。求めがなければどれを選んでも使われません。`,
+      destinations.map((destination, destinationIndex) => [`destination_${destinationIndex}`, targetLabel(destination), destination] as const),
+    ),
+  }));
+  const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
   const directions = choiceSet<DirectionChoice>(
-    "相手自身が明示的に求めた今の進行を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。",
+    directionHelp,
     [
       ["none", "新しい移行・終了の求めはない。", { kind: "none" }],
       ...evidence.currentHuman.flatMap((quoteId, index): [string, string, DirectionChoice][] => [
-        [`uncertain_${index}`, `${quoteId} に進行の求めがあるか不明。`, { kind: "uncertain", quoteId }],
-        [`assent_${index}`, `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
-        [`close_${index}`, `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
-        ...workChoices.map(({ work, description }, workIndex): [string, string, DirectionChoice] => [
+        ...quoteChoices(quoteId, index),
+        ...(single ? workChoices : plainWork).map(({ work, description }, workIndex): [string, string, DirectionChoice] => [
           `advance_${index}_${workIndex}`,
           `${quoteId} で相手自身が${description}。`,
           { kind: "advance", initiator: "human", quoteId, requestedWork: work },
         ]),
+        ...(single ? [] : [[
+          `advance_${index}_specified`, `${quoteId} で相手自身が行き先を指定して移るよう求めた。行き先は ${destinationMenus[index].field} で選ぶ。`,
+          { kind: "advance", initiator: "human", quoteId, requestedWork: { kind: "unspecified" } },
+        ] as [string, string, DirectionChoice]]),
       ]),
     ],
   );
@@ -95,12 +118,18 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     };
     return { issue, field: `hold_binding_${index}`, scopeField: `affected_scope_${index}`, choices, scope };
   });
-  const questions = {
+  const questions: Record<string, ChoiceQuestion> = {
     request_direction: directions.question,
+    ...Object.fromEntries(destinationMenus.map(({ field, menu }) => [field, menu.question])),
     ...Object.fromEntries(holds.flatMap(row => [[row.field, row.choices.question], [row.scopeField, row.scope]])),
   };
   function decode(answers: Readonly<Record<string, string>>): RecognizedRequests {
-    const direction = directions.byLabel[answers.request_direction];
+    let direction = directions.byLabel[answers.request_direction];
+    const specified = /^advance_(\d+)_specified$/u.exec(answers.request_direction);
+    if (specified && direction.kind === "advance") {
+      const destination = destinationMenus[Number(specified[1])].menu.byLabel[answers[destinationMenus[Number(specified[1])].field]];
+      direction = { ...direction, requestedWork: { kind: "specified", destination } };
+    }
     return {
       direction,
       holds: holds.flatMap(row => {
