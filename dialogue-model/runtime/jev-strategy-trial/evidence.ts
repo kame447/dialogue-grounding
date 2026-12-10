@@ -1,4 +1,6 @@
 import type { AnswerPolarity, FigureId, PublicTurn, Quote } from '../v26/contract.ts';
+import type { SemanticUnit } from './semantic-units.ts';
+import { textBoundary } from './terra-history-window.ts';
 
 export type QuoteId = `q_${number}_${number}_${number}`;
 export type MentionId = `m_${number}_${number}_${number}`;
@@ -52,6 +54,7 @@ export type VerifiedQa = Readonly<{
 export type EvidenceInput = Readonly<{
   publicTurns: readonly PublicTurn[];
   throughTurn?: number;
+  semanticUnits?: readonly SemanticUnit[];
   existingIssues?: readonly (Omit<EvidenceIssue, 'evidence'> & { evidence: readonly QuoteLocator[] })[];
   quotes?: readonly QuoteLocator[];
   mentions?: readonly QuoteLocator[];
@@ -63,6 +66,7 @@ export type EvidenceTable = Readonly<{
   throughTurn: number;
   quotes: Readonly<Partial<Record<QuoteId, QuoteRef>>>;
   currentHuman: readonly QuoteId[];
+  semanticUnits?: readonly Pick<SemanticUnit, "id" | "kind" | "source">[];
   latestAi: QuoteId | null;
   mentions: Readonly<Partial<Record<MentionId, QuoteId>>>;
   existingIssues: readonly EvidenceIssue[];
@@ -175,12 +179,35 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   const sourceIds = (source: QuoteLocator) => locate(turns, source).map(intern);
   const currentHuman = new Set<QuoteId>();
   const previousAi = prefix.filter(turn => turn.speaker === 'ai').at(-1);
-  const previousAiSpans = previousAi ? turnSpans(previousAi).map(intern) : [];
-  const isCurrentHuman = (span: QuoteRef) => span.speaker === 'human' && span.turn > (previousAi?.turn ?? 0);
-  for (const turn of prefix) {
-    if (turn.speaker === 'human' && turn.turn > (previousAi?.turn ?? 0)) {
+  const semantic = input.semanticUnits;
+  const wholeSpan = (turn: PublicTurn) => publicSpan(turn, 0, turn.text.length);
+  const aiSpans = previousAi ? semantic === undefined ? turnSpans(previousAi) : [wholeSpan(previousAi)] : [];
+  const previousAiSpans = aiSpans.flatMap(span => span ? [intern(span)] : []);
+  const isCurrentHuman = (span: Pick<QuoteRef, 'speaker' | 'turn'>) => span.speaker === 'human' && span.turn > (previousAi?.turn ?? 0);
+  const units: Pick<SemanticUnit, 'id' | 'kind' | 'source'>[] = [];
+  for (const turn of prefix.filter(isCurrentHuman)) {
+    if (semantic === undefined) {
       for (const span of turnSpans(turn)) currentHuman.add(intern(span));
+      continue;
     }
+    const whole = wholeSpan(turn);
+    if (!whole) continue;
+    const known = semantic.filter(unit => unit.turn === turn.turn);
+    for (const { id, speaker, start, end, text, kind, source } of known) {
+      const span = publicSpan(turn, start, end);
+      if (!span || speaker !== 'human' || id !== span.id || text !== span.text ||
+          !textBoundary(turn.text, start) || !textBoundary(turn.text, end) ||
+          (source !== 'terra' && source !== 'fallback_sentence_split') ||
+          (kind !== 'semantic_unit' && (kind !== 'whole_utterance_guard' || id !== whole.id))) {
+        throw new TypeError('invalid_v36_evidence_unit');
+      }
+      if (kind === 'semantic_unit' && id !== whole.id && !currentHuman.has(id)) {
+        units.push({ id: intern(span), kind, source });
+        currentHuman.add(id);
+      }
+    }
+    units.push({ id: intern(whole), kind: 'whole_utterance_guard', source: known[0]?.source ?? 'fallback_sentence_split' });
+    currentHuman.add(whole.id);
   }
 
   for (const source of input.quotes ?? []) sourceIds(source);
@@ -212,7 +239,7 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   for (const { source, candidateKey, reading, reason } of input.extractions ?? []) {
     for (const span of locate(turns, source)) {
       const quoteId = intern(span);
-      if (isCurrentHuman(span)) currentHuman.add(quoteId);
+      if (semantic === undefined && isCurrentHuman(span)) currentHuman.add(quoteId);
       const key = JSON.stringify([quoteId, candidateKey]);
       const group = extractionGroups.get(key) ?? { quoteId, candidateKey, readings: new Map() };
       group.readings.set(JSON.stringify([reading, reason]), Object.freeze({ reading, ...(reason === undefined ? {} : { reason }) }));
@@ -228,7 +255,7 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
     for (const span of locate(turns, source)) {
       if (!span.text.includes(name)) continue;
       const quoteId = intern(span);
-      if (isCurrentHuman(span)) currentHuman.add(quoteId);
+      if (semantic === undefined && isCurrentHuman(span)) currentHuman.add(quoteId);
       namingGrounds.set(JSON.stringify([figureId, name, quoteId]), Object.freeze({ figureId, name, quoteId }));
     }
   }
@@ -262,6 +289,7 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   });
   return Object.freeze({
     throughTurn, quotes: Object.freeze(quotes), currentHuman: Object.freeze([...currentHuman]), latestAi: previousAiSpans[0] ?? null,
+    ...(semantic !== undefined && { semanticUnits: Object.freeze(units) }),
     mentions: Object.freeze(mentions), existingIssues: Object.freeze(existingIssues), localIssues: Object.freeze(localIssues),
     extractions: Object.freeze(extractions), links: Object.freeze([]), qa: Object.freeze(qa), namingGrounds: Object.freeze([...namingGrounds.values()]),
   });

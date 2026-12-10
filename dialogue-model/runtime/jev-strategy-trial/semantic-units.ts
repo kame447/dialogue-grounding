@@ -9,9 +9,9 @@ export type SemanticUnit = QuoteRef & Readonly<{
   source: SemanticSource;
 }>;
 type HumanTurn = PublicTurn & { speaker: "human" };
-type Options = Readonly<{
+export type SemanticUnitOptions = Readonly<{
   maxUnits?: number; maxUnitChars?: number; maxPromptChars?: number;
-  recentTurns?: number; requiredQuotes?: readonly QuoteRef[]; retries?: number; timeoutMs?: number;
+  recentTurns?: number; requiredQuotes?: readonly QuoteRef[]; retries?: number; timeoutMs?: number; signal?: AbortSignal;
 }>;
 export type SemanticExtractionPort = (messages: readonly HistoryMessage[], signal: AbortSignal) => Promise<unknown>;
 
@@ -24,7 +24,7 @@ function unit(turn: HumanTurn, start: number, end: number, source: SemanticSourc
   return { id: `q_${turn.turn}_${start}_${end}`, turn: turn.turn, speaker: turn.speaker, start, end, text: turn.text.slice(start, end), kind, source };
 }
 
-export function buildSemanticPrompt(turn: HumanTurn, history: readonly PublicTurn[], options: Options = {}) {
+export function buildSemanticPrompt(turn: HumanTurn, history: readonly PublicTurn[], options: SemanticUnitOptions = {}) {
   const limit = boundedInteger(options.maxPromptChars ?? 20_000, 1, 20_000);
   const maxUnits = boundedInteger(options.maxUnits ?? 5, 1, 1000);
   const instructions = [
@@ -57,7 +57,7 @@ export function parseSemanticUnits(turn: HumanTurn, output: unknown, maxUnits = 
   return parsed;
 }
 
-export function fallbackSemanticUnits(turn: HumanTurn, options: Options = {}): SemanticUnit[] {
+export function fallbackSemanticUnits(turn: HumanTurn, options: SemanticUnitOptions = {}): SemanticUnit[] {
   if (!turn.text.trim()) return [];
   const maxUnits = boundedInteger(options.maxUnits ?? 5, 1, 1000);
   const maxChars = boundedInteger(options.maxUnitChars ?? 2_000, 2, 20_000);
@@ -81,13 +81,14 @@ export function fallbackSemanticUnits(turn: HumanTurn, options: Options = {}): S
     .map(([start, end]) => unit(turn, start, end, "fallback_sentence_split"));
 }
 
-export async function extractSemanticUnits(turn: HumanTurn, history: readonly PublicTurn[], port: SemanticExtractionPort, options: Options = {}) {
+export async function extractSemanticUnits(turn: HumanTurn, history: readonly PublicTurn[], port: SemanticExtractionPort, options: SemanticUnitOptions = {}) {
   const retries = boundedInteger(options.retries ?? 1, 0, 10);
   const timeoutMs = boundedInteger(options.timeoutMs ?? 3_000, 1, 60_000);
   const prompt = turn.text.trim() ? buildSemanticPrompt(turn, history, options) : null;
   function result(units: SemanticUnit[], source: SemanticSource, attempts: number) {
     return { units, source, attempts, guard: turn.text.trim() ? unit(turn, 0, turn.text.length, source, "whole_utterance_guard") : null };
   }
+  options.signal?.throwIfAborted();
   let attempts = 0;
   while (prompt && attempts <= retries) {
     attempts++;
@@ -100,9 +101,12 @@ export async function extractSemanticUnits(turn: HumanTurn, history: readonly Pu
           reject(new Error("semantic_extraction_timeout"));
         }, timeoutMs);
       });
-      const output = await Promise.race([port(structuredClone(prompt.messages), controller.signal), timeout]);
+      const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+      const output = await Promise.race([port(structuredClone(prompt.messages), signal), timeout]);
+      options.signal?.throwIfAborted();
       return result(parseSemanticUnits(turn, output, options.maxUnits), "terra", attempts);
     } catch {
+      options.signal?.throwIfAborted();
       // Invalid outputs and unavailable extraction both use the original text after the short retry.
     } finally {
       clearTimeout(timer);

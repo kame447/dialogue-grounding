@@ -31,6 +31,7 @@ export type RecognitionInput = Readonly<{
   previousAttention: Attention | null;
   progressMode: TrialProgressMode;
   namingAuthority?: NamingAuthority;
+  disableAutoMerge?: boolean;
   progress: ProgressFacts;
   /** Prior memory. Naming, resolution and coverage are decided here, before any plan question. */
   memory: TrialMemory;
@@ -274,6 +275,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     task: input.task,
     evidence: { quotes: projected.quotes },
     currentHuman: evidence.currentHuman,
+    ...(evidence.semanticUnits && { semanticUnits: evidence.semanticUnits }),
     latestAi: evidence.latestAi,
     mentions: evidence.mentions,
     existingIssues: asked.existingIssues,
@@ -351,7 +353,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       first.length === second.length && [...first].sort().join("\u0000") === [...second].sort().join("\u0000");
     const joined: IssueEvidenceLink[] = [];
     const newIssues = readNewIssues(updated, gaps as Partial<Record<LocalIssueId, string>>, aspects as Partial<Record<LocalIssueId, string>>, targets).filter(found => {
-      if (!found.figures || found.figures.length < 2) return true;
+      if (input.disableAutoMerge || !found.figures || found.figures.length < 2) return true;
       const existing = memory.issues.find(issue => !resolved.has(issue.id) && issueStatus(issue, namingLedger) === "open" &&
         sameFigures(issue.figures, found.figures!));
       if (!existing) return true;

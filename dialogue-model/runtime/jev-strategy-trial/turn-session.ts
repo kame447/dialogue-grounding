@@ -1,7 +1,9 @@
-import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import { bounded, queuedExtraction } from "./deferred-split.ts";
 import type { Json, OnlineJob, Publication } from "./deferred-split.ts";
+import type { JevLimitEvent } from "./jev-limit-guard.ts";
 import type { TrialPublicEvidence } from "./turn.ts";
 
 const stages = ["extract_units", "prestage", "plan", "plan_details", "generation", "publish"] as const;
@@ -11,6 +13,7 @@ export type TurnCheckpoint = {
   turnNumber: number; historyVersion: number; clientSubmissionId: string; humanText: string; submittedAt: number;
   results: Partial<Record<Exclude<Stage, "generation" | "publish">, Json>> & { generation?: Generation };
   stage: Stage; attempts: Partial<Record<Stage, number>>; retryCount: number; retryAfterLeak: boolean; leakRegenerationCount: number;
+  limit?: JevLimitEvent;
   participantWaitMs: number | null; normalMs: number; faultWaitMs: number; faultSince: number | null; publishedAt: number | null; displayedAt: number | null;
 };
 type Status = "idle_human_turn" | "processing_ai_turn" | "awaiting_recovery" | "ended_by_human" | "limit_exceeded";
@@ -29,32 +32,34 @@ export function newTurnSession(condition: SessionState["condition"]): SessionSta
 // transact commits synchronously and atomically, rolling back if the callback throws.
 // Publication is the commit itself. Render subscribers key by historyVersion.
 export interface TurnStore {
+  readonly executorKey?: string;
   read(): SessionState;
   transact(change: (draft: SessionState) => void): void;
 }
 // Local single-process adapter. The parent directory must exist and belong to the trial.
 // The atomic rename publishes either the prior checkpoint or the complete new checkpoint.
 export function openLocalTurnStore(path: string, condition: SessionState["condition"]): TurnStore {
+  const location = join(realpathSync(dirname(path)), basename(path));
   function read(): SessionState {
-    const data = JSON.parse(readFileSync(path, "utf8"));
+    const data = JSON.parse(readFileSync(location, "utf8"));
     if (data?.schema !== "v36_turn_session_v1" || data.state?.condition !== condition ||
         !Array.isArray(data.state.turns) || !Array.isArray(data.state.publications))
       throw new Error("invalid_turn_store");
     return data.state;
   }
   function write(state: SessionState) {
-    const temporary = path + "." + randomUUID();
+    const temporary = location + "." + randomUUID();
     try {
       writeFileSync(temporary, JSON.stringify({ schema: "v36_turn_session_v1", state }),
         { flag: "wx", mode: 0o600, flush: true });
-      renameSync(temporary, path);
+      renameSync(temporary, location);
     } finally {
       if (existsSync(temporary)) unlinkSync(temporary);
     }
   }
-  if (existsSync(path)) read();
+  if (existsSync(location)) read();
   else write(newTurnSession(condition));
-  return { read, transact(change) { const draft = read(); change(draft); write(draft); } };
+  return { executorKey: location, read, transact(change) { const draft = read(); change(draft); write(draft); } };
 }
 
 type Context = { condition: SessionState["condition"]; turn: TurnCheckpoint; history: Publication[]; previous?: OnlineJob };
@@ -72,7 +77,13 @@ export type WaitPolicy = {
   maxAttempts: number; retryWindowMs: number; attemptTimeoutMs: number; backoffMs: number;
   onlineTimeoutMs: number; onlineMaxAttempts: number;
 };
-export class TurnLimitExceeded extends Error {}
+export class TurnLimitExceeded extends Error {
+  readonly event?: JevLimitEvent;
+  constructor(event?: JevLimitEvent, options?: ErrorOptions) {
+    super("turn_limit_exceeded", options);
+    this.event = event;
+  }
+}
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const active = (s: SessionState, turn: TurnCheckpoint, owner: number) =>
   s.executorVersion === owner &&
@@ -215,6 +226,7 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
           t.retryAfterLeak = leaked;
           t.faultSince = started;
           if (error instanceof TurnLimitExceeded) {
+            if (error.event) t.limit = error.event;
             t.faultSince = null;
             s.status = "limit_exceeded";
           } else if (recovery) s.status = "awaiting_recovery";

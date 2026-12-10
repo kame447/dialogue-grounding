@@ -86,7 +86,7 @@ function longScene(revisit: boolean): Scene {
 
 export function inputComparisonScenes(): Scene[] {
   return [
-    control("P4-stall", "consult", [
+    control("stall-consult", "consult", [
       "鳥らしい形は二つあるのでまだどちらか分かりません。",
       "先が平らで、首が後ろへ伸びています。そちらにもありますか？",
       "何度見ても二つともそう見えます。ここからどう照合していきましょうか。",
@@ -128,34 +128,42 @@ function fixturePort(scene: Scene): JevModePort {
   };
 }
 
-export async function compareInputModes(scenes: readonly Scene[], live?: JevModePort) {
+export async function compareInputModes(
+  scenes: readonly Scene[], live?: JevModePort, stopReasonFor?: (error: unknown) => string | null,
+) {
   const rows: (Awaited<ReturnType<typeof runJevInputMode>> & {
     scene: string; missingEvidence: readonly QuoteRef["id"][] | null; missingOpen: string[];
     missedExpectedIssue: boolean | null; expectedRevisit: boolean; correctRevisit: boolean | null; agreesWithFull: boolean | null;
     expectedBlocked: boolean; ok: boolean;
   })[] = [];
-  for (const scene of scenes) {
-    const port = live ?? fixturePort(scene);
-    const full = await runJevInputMode(scene.input, "full", port);
-    for (const mode of JEV_INPUT_MODES) {
-      const result = mode === "full" ? full : await runJevInputMode(scene.input, mode, port);
-      const expectedRevisit = scene.arrival !== null;
-      const missingEvidence = result.selection ? scene.requiredEvidence.filter(id => !result.presentedQuoteIds.includes(id)) : null;
-      const missingOpen = result.unassessedIssueIds;
-      const correctRevisit = result.selection ? result.selection.arrival === scene.arrival : null;
-      const missedExpectedIssue = result.selection ? (expectedRevisit
-        ? result.selection.arrival !== scene.target
-        : result.selection.target !== scene.target || result.assessments[scene.target] === "unrelated") : null;
-      const agreesWithFull = full.selection && result.selection ? full.selection.strategy === result.selection.strategy : null;
-      const expectedBlocked = scene.exceedsFull && mode === "full";
-      const ok = expectedBlocked
-        ? result.limitEvent?.exceeded.includes("stateChars") === true && result.requestCount === 0
-        : result.limitGuardPassed && result.selection !== null && !result.error && !missingOpen.length &&
-          (live !== undefined || (result.selection.strategy === scene.expected &&
-            missedExpectedIssue === false && correctRevisit === true &&
-            (mode === "compact" || !missingEvidence?.length)));
-      rows.push({ scene: scene.id, ...result, missingEvidence, missingOpen, missedExpectedIssue, expectedRevisit, correctRevisit, agreesWithFull, expectedBlocked, ok });
+  let stopReason: string | null = null;
+  try {
+    for (const scene of scenes) {
+      const port = live ?? fixturePort(scene);
+      const full = await runJevInputMode(scene.input, "full", port);
+      for (const mode of JEV_INPUT_MODES) {
+        const result = mode === "full" ? full : await runJevInputMode(scene.input, mode, port);
+        const expectedRevisit = scene.arrival !== null;
+        const missingEvidence = result.selection ? scene.requiredEvidence.filter(id => !result.presentedQuoteIds.includes(id)) : null;
+        const missingOpen = result.unassessedIssueIds;
+        const correctRevisit = result.selection ? result.selection.arrival === scene.arrival : null;
+        const missedExpectedIssue = result.selection ? (expectedRevisit
+          ? result.selection.arrival !== scene.target
+          : result.selection.target !== scene.target || result.assessments[scene.target] === "unrelated") : null;
+        const agreesWithFull = full.selection && result.selection ? full.selection.strategy === result.selection.strategy : null;
+        const expectedBlocked = scene.exceedsFull && mode === "full";
+        const ok = expectedBlocked
+          ? result.limitEvent?.exceeded.includes("stateChars") === true && result.requestCount === 0
+          : result.limitGuardPassed && result.selection !== null && !result.error && !missingOpen.length &&
+            (live !== undefined || (result.selection.strategy === scene.expected &&
+              missedExpectedIssue === false && correctRevisit === true &&
+              (mode === "compact" || !missingEvidence?.length)));
+        rows.push({ scene: scene.id, ...result, missingEvidence, missingOpen, missedExpectedIssue, expectedRevisit, correctRevisit, agreesWithFull, expectedBlocked, ok });
+      }
     }
+  } catch (error) {
+    stopReason = stopReasonFor?.(error) ?? null;
+    if (stopReason === null) throw error;
   }
   const agreementByMode = Object.fromEntries(JEV_INPUT_MODES.map(mode => {
     const compared = rows.filter(row => row.mode === mode && row.agreesWithFull !== null);
@@ -165,6 +173,7 @@ export async function compareInputModes(scenes: readonly Scene[], live?: JevMode
     model: JEV_COMPARISON_MODEL, execution: live ? "live" : "offline_fixture",
     externalRequests: live ? rows.reduce((total, row) => total + row.requestCount, 0) : 0,
     failures: rows.filter(row => !row.ok).length,
+    ...(stopReason !== null && { partial: true, stopReason }),
     agreementByMode, rows,
   };
 }
@@ -175,6 +184,7 @@ function markdown(report: Report) {
   return [
     `# Jev 入力方式の比較（${report.execution}）`, "",
     `外部リクエスト ${report.externalRequests} 件 / ${report.failures} FAIL`, "",
+    ...(report.partial ? [`途中終了（${report.stopReason}）`, ""] : []),
     "| 場面 | 方式 | stateChars | 設問 | 最大選択肢 | リクエスト数 | 上限内 | ms | USD | full と一致 | 論点に紐づく証拠の欠落数 | 未評価論点 | 期待論点の見落とし | 再訪先一致 | 結果 |",
     "| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: | --- | --- | --- |",
     ...report.rows.map(row => `| ${[row.scene, row.mode, row.stateChars, row.questions, row.maxChoices, row.requestCount,
@@ -205,10 +215,11 @@ async function main(args: string[]) {
       const records: Parameters<typeof live.realJev>[2] = [];
       const answers = await live.realJev(request, "plan", records);
       return { answers, costUsd: records[0]?.costUsd ?? null };
-    });
+    }, error => error instanceof LiveStop ? error.message : null);
     writeFileSync(join(outDir, "input-modes.json"), JSON.stringify({ ...report, externalRequests: live.state.jevPosts }, null, 2), { mode: 0o600 });
     writeFileSync(join(outDir, "input-modes.md"), markdown({ ...report, externalRequests: live.state.jevPosts }), { mode: 0o600 });
-    return report.failures ? 1 : 0;
+    if (report.partial) process.stderr.write(`${report.stopReason}\n`);
+    return report.partial || report.failures ? 1 : 0;
   } catch (error) {
     if (!(error instanceof LiveStop)) throw error;
     process.stderr.write(`${error.message}\n`);

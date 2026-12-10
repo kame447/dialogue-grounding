@@ -2,13 +2,21 @@ import type { ObservationInput, ObservationMemo } from "../observation/contract.
 import type { AgreementMode, FigureId, PublicTurn, RequestMessage } from "../v26/contract.ts";
 import { projectComparisonForGeneration } from "./comparison.ts";
 import type { ComparisonIndex } from "./comparison.ts";
-import type { EvidenceIssue, EvidenceTable } from "./evidence.ts";
+import type { EvidenceIssue, EvidenceTable, QuoteId } from "./evidence.ts";
 import { targetLabel } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import type { ExecutedIssue, ExecutionPlan } from "./intervention.ts";
 import { applyNamingChoices, currentNamingAgreement } from "./naming.ts";
 import type { NamingAuthority, NamingLedger } from "./naming.ts";
 import type { PrestageResult } from "./prestage.ts";
+import { windowTerraHistory } from "./terra-history-window.ts";
+
+export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
+const defaultHistoryLimits = {
+  maxMessages: 251, // v27 reserves four messages for fixed material and one for a possible rewrite.
+  maxMessageChars: 20_000,
+  maxChars: Math.floor((18 * 1024 * 1024 - 1024) / 6), // Longest JSON escape per UTF-16 code unit.
+} satisfies TerraHistoryLimits;
 
 export type GenerationContext = Readonly<{
   task: string;
@@ -19,12 +27,16 @@ export type GenerationContext = Readonly<{
   recognition: PrestageResult;
   naming: NamingLedger;
   namingAuthority?: NamingAuthority;
+  historyLimits?: TerraHistoryLimits;
 }>;
 export type TerraGenerationRequest = Readonly<{
   messages: readonly RequestMessage[];
   permittedNameFigures: readonly FigureId[];
   requiredNameFigures: readonly FigureId[];
   practicalNameFigures: readonly FigureId[];
+  historyWindow?: Readonly<Omit<ReturnType<typeof windowTerraHistory>, "messages" | "restoredQuotes"> & {
+    restoredQuoteIds: readonly QuoteId[];
+  }>;
 }>;
 type ProposedName = Readonly<{ figure: FigureId; name: string }>;
 export type TrialGenerationOutput = Readonly<{
@@ -172,35 +184,63 @@ export function captureGeneration(
       : "移るという相手の求めを受け止め、行き先を決めつけずに確認してください。";
   const finishing = execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
+  const makePayload = (history: readonly PublicTurn[] | undefined) => ({
+    課題: context.task,
+    公開履歴: history,
+    自側の観察: context.observationMemo.figures.map(({ id, holistic, analytic, unknowns, reobservations, rotation }) =>
+      ({ id, holistic, analytic, unknowns, reobservations, rotation })),
+    自側の比較: comparison,
+    合意済みの名前: availableNames,
+    直接の返答: execution.replies.map(({ quoteId, kind }) => ({
+      公開の問い: evidence.quotes[quoteId],
+      指示: kind === "answer" ? "先に分かる範囲で直接答える。" :
+        kind === "clarify" ? "何を聞いているかを一つに絞って確認する。" : "実際の発話に沿って自然に応じる。",
+    })),
+    論点への指示: activeIssues.flatMap(issue => issueDirective(issue, evidence, nextNaming)),
+    次の作業: approach ? { 指示: approach, 行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
+      実際に着いた後の作業: arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
+    着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? issueDirective(arrival.issue, evidence, nextNaming) : undefined,
+    独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? issueDirective(arrival.issue, evidence, nextNaming) : undefined,
+    進行の確認: execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
+    名前への指示: namingActions,
+    終わり方: finishing,
+  });
+  const legacyPayload = JSON.stringify(makePayload(context.publicTurns));
+  const limits = { ...defaultHistoryLimits, ...context.historyLimits };
+  const useWindow = context.publicTurns.length > 0 && (legacyPayload.length > limits.maxMessageChars ||
+    context.publicTurns.length > limits.maxMessages ||
+    context.publicTurns.reduce((total, turn) => total + turn.text.length, 0) > limits.maxChars);
+  const quoteIds = [
+    ...execution.replies.map(duty => duty.quoteId),
+    ...activeIssues.flatMap(({ subject, action }) => [
+      ...subject.evidence,
+      ...(action.kind === "resolve" ? action.evidence : []),
+      ...("origin" in action && action.origin.kind === "human" ? action.origin.evidence : []),
+      ...("correctBefore" in action && action.correctBefore ? [action.correctBefore] : []),
+    ]),
+    ...execution.naming.flatMap(action => action.kind === "agree" ? [action.proposal.quoteId, action.evidenceQuoteId] : []),
+  ];
+  const window = useWindow ? windowTerraHistory(context.publicTurns, limits, quoteIds.flatMap(id => {
+    const quote = evidence.quotes[id];
+    // Some standalone callers provide evidence from a larger transcript than this request.
+    return quote && context.publicTurns.some(turn => turn.turn === quote.turn) ? [quote] : [];
+  })) : null;
+  let historyWindow: TerraGenerationRequest["historyWindow"];
+  if (window) {
+    const { messages: _messages, restoredQuotes, ...metadata } = window;
+    historyWindow = { ...metadata, restoredQuoteIds: restoredQuotes.map(quote => quote.id) };
+  }
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
+    ...(historyWindow && { historyWindow }),
     messages: [
       { role: "system", content: common },
       { role: "user", content: [
         { type: "text", text: `自側の図形画像です。自側の図形IDと位置：${JSON.stringify(own.ownAnchors.map(({ id, bbox }) => ({ id, bbox })))}` },
         { type: "image_url", image_url: { url: `data:${own.ownImage.mimeType};base64,${own.ownImage.base64}` } },
       ] },
-      { role: "user", content: JSON.stringify({
-        課題: context.task,
-        公開履歴: context.publicTurns,
-        自側の観察: context.observationMemo.figures.map(({ id, holistic, analytic, unknowns, reobservations, rotation }) =>
-          ({ id, holistic, analytic, unknowns, reobservations, rotation })),
-        自側の比較: comparison,
-        合意済みの名前: availableNames,
-        直接の返答: execution.replies.map(({ quoteId, kind }) => ({
-          公開の問い: evidence.quotes[quoteId],
-          指示: kind === "answer" ? "先に分かる範囲で直接答える。" :
-            kind === "clarify" ? "何を聞いているかを一つに絞って確認する。" : "実際の発話に沿って自然に応じる。",
-        })),
-        論点への指示: activeIssues.flatMap(issue => issueDirective(issue, evidence, nextNaming)),
-        次の作業: approach ? { 指示: approach, 行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
-          実際に着いた後の作業: arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
-        着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? issueDirective(arrival.issue, evidence, nextNaming) : undefined,
-        独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? issueDirective(arrival.issue, evidence, nextNaming) : undefined,
-        進行の確認: execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
-        名前への指示: namingActions,
-        終わり方: finishing,
-      }) },
+      ...(window?.messages ?? []),
+      { role: "user", content: window ? JSON.stringify(makePayload(undefined)) : legacyPayload },
       ...(permittedNameFigures.length ? [{ role: "system" as const, content:
         requiredNameFigures.length
           ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}`

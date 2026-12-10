@@ -1,7 +1,8 @@
 import type { ChoiceQuestion, JevChoiceInput } from "../local-grounding/jev-local-test.ts";
 import { JEV_LOCAL_TEST_MODEL } from "../local-grounding/jev-local-test.ts";
-import { JEV_WIRE } from "./jev-batch.ts";
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
+
+export const JEV_WIRE = Object.freeze({ questions: 128, choices: 256, stateChars: 40_000, bodyBytes: 1_048_576 });
 
 export function jevRequestSize({ state, questions }: JevChoiceInput) {
   const choices = Object.values(questions).map(question => Object.keys(question.criteria).length);
@@ -31,10 +32,10 @@ export function jevLimitEvent(request: JevChoiceInput): JevLimitEvent | null {
   } : null;
 }
 
-export class JevLimitError extends Error {
+export class JevLimitError extends TypeError {
   readonly event: JevLimitEvent;
   constructor(event: JevLimitEvent) {
-    super(event.kind);
+    super("v34_jev_request_too_large");
     this.event = event;
   }
 }

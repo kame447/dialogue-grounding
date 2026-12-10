@@ -12,7 +12,7 @@ import { V34_MEMORY_VERSION, V34_RUNTIME_VERSION, V34_STATE_VERSION } from "./co
 import { buildEvidenceTable } from "./evidence.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
 import { captureGeneration, readTrialGeneration } from "./generation.ts";
-import type { GenerationContext, TerraGenerationRequest, TrialGenerationOutput } from "./generation.ts";
+import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import { issuePlanId } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import { projectExecution } from "./intervention.ts";
@@ -29,6 +29,8 @@ import { buildTriage, prepareJevRecognition } from "./prestage.ts";
 import type { PrestageResult } from "./prestage.ts";
 import { buildProgressFacts } from "./progress.ts";
 import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./progress.ts";
+import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
+import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 
 export type TrialPublicEvidence = Pick<EvidenceInput, "quotes" | "mentions" | "extractions" | "qa" | "namingGrounds">;
 type PublicTopic = Extract<TrialWorkTarget, { kind: "public_topic" }>;
@@ -50,6 +52,7 @@ export type TrialTurnInput = Readonly<{
   previousReferents?: ReferentSnapshot;
   priorState?: TrialTurnState;
   publicEvidence?: TrialPublicEvidence;
+  semanticUnits?: readonly SemanticUnit[];
   signal?: AbortSignal;
 }>;
 export type TrialRecognitionMaterial = Readonly<{
@@ -62,6 +65,7 @@ export type TrialRecognitionMaterial = Readonly<{
 type CallOptions = Readonly<{ timeoutMs: number; signal?: AbortSignal }>;
 export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
+  extractSemanticUnits?: SemanticExtractionPort;
   generate?(request: TerraGenerationRequest, options: CallOptions): Promise<string>;
   extractHuman?(material: TrialRecognitionMaterial, options: CallOptions): Promise<TrialPublicEvidence>;
   assessUptake?(material: TrialRecognitionMaterial, options: CallOptions): Promise<TrialPublicEvidence>;
@@ -89,6 +93,11 @@ export type PreparedTurn = Readonly<{
   approvalSha256: string;
   priorPublicTopics: readonly PublicTopic[];
 }>;
+type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "previousAttention" |
+  "previousReferents" | "priorPublicTopics" | "approvalSha256">;
+export type PreparedTrialCheckpoint = StageMemory & Readonly<{ observationMemo: ObservationMemo }>;
+type StagedTurn = StageMemory & Pick<PreparedTurn, "plan" | "generationContext">;
+
 export type PublishedTrialTurn = Readonly<{
   status: "published";
   runtimeVersion: typeof V34_RUNTIME_VERSION;
@@ -136,7 +145,7 @@ function ownFact(figureId: FigureId, issue: string, turn: number, fits: readonly
   };
 }
 
-function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, published: PublicTurn, generated: TrialGenerationOutput): TrialTurnState {
+function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published: PublicTurn, generated: TrialGenerationOutput): TrialTurnState {
   const { prior, recognition, generationContext } = prepared;
   const { evidence } = recognition;
   const turn = published.turn;
@@ -245,13 +254,49 @@ function recordedState(prepared: PreparedTurn, execution: ExecutionPlan, publish
 
 export function createTrialTurns(
   trial: PreparedLocalJevStrategyTrial, ports: TrialTurnPorts,
-  { namingAuthority = trial.approval.namingAuthority ?? "jev_permit" }: Readonly<{ namingAuthority?: NamingAuthority }> = {},
+  {
+    namingAuthority = trial.approval.namingAuthority ?? "jev_permit", strictPrestage = false,
+    disableAutoMerge = false, historyLimits, semanticOptions,
+  }: Readonly<{
+    namingAuthority?: NamingAuthority; strictPrestage?: boolean; disableAutoMerge?: boolean;
+    historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
+  }> = {},
 ) {
   const { own, comparisonIndex, approval } = trial;
   const recognitionComparison = projectComparisonForRecognition(comparisonIndex);
   const figures = own.ownAnchors.map(({ id }) => id);
 
   const callJev = (stage: "prestage" | "plan" | "plan_details", options: CallOptions) => (request: JevChoiceInput) => ports.jev(request, stage, options);
+
+  async function prepareSemanticUnits(turns: readonly PublicTurn[], signal?: AbortSignal): Promise<SemanticUnit[]> {
+    const first = turns.map(turn => turn.speaker).lastIndexOf("ai") + 1;
+    const human = turns.slice(first).filter((turn): turn is PublicTurn & { speaker: "human" } => turn.speaker === "human");
+    const extract = ports.extractSemanticUnits;
+    return (await Promise.all(human.map(async turn => {
+      if (!extract) return fallbackSemanticUnits(turn, semanticOptions);
+      const result = await extractSemanticUnits(turn, turns, extract, { ...semanticOptions, signal });
+      return result.guard ? [...result.units, result.guard] : result.units;
+    }))).flat();
+  }
+
+  function checkpointTurn(prepared: StagedTurn): PreparedTrialCheckpoint {
+    const { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256 } = prepared;
+    return { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256,
+      observationMemo: prepared.generationContext.observationMemo };
+  }
+
+  function restoreTurn(saved: PreparedTrialCheckpoint, task: string, publicTurns: readonly PublicTurn[]): StagedTurn {
+    if (saved.approvalSha256 !== approval.sha256 || saved.recognition.evidence.throughTurn !== (publicTurns.at(-1)?.turn ?? 0)) {
+      throw new TypeError("invalid_v36_turn_checkpoint");
+    }
+    const { recognition, progress, prior, priorPublicTopics, observationMemo } = saved;
+    const referents = recognition.status === "ok" ? Object.values(recognition.referents.values).flatMap(values => values ?? []) : [];
+    const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
+    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority });
+    return { ...saved, plan,
+      generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
+        ...(historyLimits && { historyLimits }) } };
+  }
 
   async function prepareTurn(input: TrialTurnInput): Promise<PreparedTurn> {
     const publicTurns = verifiedInput(input.publicTurns);
@@ -276,6 +321,8 @@ export function createTrialTurns(
       }
     }
     const localMaterial: TrialRecognitionMaterial = { publicTurns, task, own, observationMemo, comparison: recognitionComparison };
+    const semanticUnits = input.semanticUnits ?? (ports.extractSemanticUnits
+      ? await prepareSemanticUnits(publicTurns, signal) : undefined);
     const [extracted, uptake] = await Promise.allSettled([
       Promise.resolve().then(() => ports.extractHuman?.(localMaterial, { timeoutMs: approval.timeouts.localMs, signal })),
       Promise.resolve().then(() => ports.assessUptake?.(localMaterial, { timeoutMs: approval.timeouts.localMs, signal })),
@@ -291,7 +338,7 @@ export function createTrialTurns(
       }
     }
     const evidence = buildEvidenceTable({
-      publicTurns,
+      publicTurns, semanticUnits,
       existingIssues: prior.issues.filter(issue => issue.resolution === null).map(({ id, point, figures, evidence, unlocatedEvidence }) =>
         ({ id, point, figures, evidence, unlocatedEvidence })),
       quotes: [...namingSourceIds(prior.naming), ...priorPublicTopics.map(topic => topic.quoteId), ...additional.flatMap(input => input?.quotes ?? [])],
@@ -302,7 +349,7 @@ export function createTrialTurns(
     });
 
     const recognitionInput = {
-      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority,
+      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority, disableAutoMerge,
       memory: prior,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],
@@ -324,7 +371,8 @@ export function createTrialTurns(
       }
       prestageAnswers = await sendJev(front.request, callJev("prestage", prestageOptions));
       recognition = front.decode(prestageAnswers);
-    } catch {
+    } catch (error) {
+      if (strictPrestage) throw error;
       recognition = { status: "unavailable", evidence };
     }
 
@@ -360,20 +408,55 @@ export function createTrialTurns(
       referents: { before: previousReferents, after: afterReferents },
       ownObservation: observation,
     });
-    const comparison = projectComparisonForPlan(comparisonIndex, {
-      referents: afterReferents.status === "recorded" ? Object.values(afterReferents.values).flatMap(values => values ?? []) : [],
-      destinationFigures: figures,
-    });
-    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority });
+    const staged = restoreTurn({
+      recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics,
+      approvalSha256: approval.sha256, observationMemo,
+    }, task, publicTurns);
     return {
-      prestageRequest: front.request, prestageAnswers, ...(triage && { triage }), recognition, planRequest: plan.request, plan, prior, observation, progress,
+      ...staged, prestageRequest: front.request, prestageAnswers, ...(triage && { triage }), planRequest: staged.plan.request, observation,
       progressSha256: researchHash(progress), namingAuthority,
-      previousAttention, previousReferents,
-      approvalSha256: approval.sha256,
-      priorPublicTopics,
       attentionChange: recognition.status === "ok" ? describeAttentionChange(previousAttention, recognition.attention) : null,
-      generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority },
     };
+  }
+
+  async function planRoute(prepared: StagedTurn, signal?: AbortSignal): Promise<unknown> {
+    if (prepared.plan.ordinary) return {};
+    const response = await sendJev(prepared.plan.routeRequest, callJev("plan", { timeoutMs: approval.timeouts.decisionMs, signal }));
+    prepared.plan.prepareDetails(response); // Attribute an invalid route to this stage.
+    return response;
+  }
+
+  function decodeStagedPlan(prepared: StagedTurn, route: unknown, details: unknown): DecodedPlan {
+    return prepared.plan.ordinary ?? prepared.plan.prepareDetails(route).decode(details);
+  }
+
+  async function planDetails(prepared: StagedTurn, route: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (prepared.plan.ordinary) return {};
+    const details = prepared.plan.prepareDetails(route);
+    const answer = Object.keys(details.request.questions).length
+      ? await sendJev(details.request, callJev("plan_details", { timeoutMs: approval.timeouts.decisionMs, signal })) : {};
+    details.decode(answer);
+    return answer;
+  }
+
+  async function generateForRequest(request: TerraGenerationRequest, signal?: AbortSignal): Promise<TrialGenerationOutput> {
+    if (!ports.generate) throw new TypeError("v34_generation_unavailable");
+    const raw = await ports.generate(request, { timeoutMs: approval.timeouts.generationMs, signal });
+    if (typeof raw !== "string") throw new TypeError("invalid_v34_generation_response");
+    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures);
+  }
+
+  function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
+    const published = { turn: prepared.recognition.evidence.throughTurn + 1, speaker: "ai", text: generation.text } as const;
+    return { published, state: recordedState(prepared, execution, published, generation) };
+  }
+
+  async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal) {
+    const projection = projectExecution(selected.plan, strategy);
+    const request = captureGeneration(prepared.generationContext, projection.execution);
+    const generation = await generateForRequest(request, signal);
+    if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
+    return { projection, generation, historyWindow: request.historyWindow, ...recordPublication(prepared, projection.execution, generation) };
   }
 
   async function runTurn(input: TrialTurnInput, strategy: Strategy): Promise<TrialTurnResult> {
@@ -410,8 +493,7 @@ export function createTrialTurns(
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };
     let generation: TrialGenerationOutput;
     try {
-      const raw = await ports.generate(generationRequest, { timeoutMs: approval.timeouts.generationMs, signal });
-      generation = readTrialGeneration(raw, generationRequest.permittedNameFigures, generationRequest.requiredNameFigures);
+      generation = await generateForRequest(generationRequest, signal);
     } catch {
       return { status: "failed", stage: "generation", kind: "request_failed", ...trialPlan };
     }
@@ -419,23 +501,28 @@ export function createTrialTurns(
         own.ownImage.base64 && generation.text.includes(own.ownImage.base64)) {
       return { status: "failed", stage: "generation", kind: "invalid_response", ...trialPlan };
     }
-    const published = { turn: prepared.recognition.evidence.throughTurn + 1, speaker: "ai", text: generation.text } as const;
-    return { status: "published", ...trialPlan, generation, published,
-      state: recordedState(prepared, projection.execution, published, generation) };
+    return { status: "published", ...trialPlan, generation, ...recordPublication(prepared, projection.execution, generation) };
+  }
+
+  async function extractPublishedEvidence(task: string, publicTurns: readonly PublicTurn[], observationMemo: ObservationMemo, signal?: AbortSignal) {
+    const published = publicTurns.at(-1);
+    if (!ports.extractPublished || published?.speaker !== "ai") throw new TypeError("trial_extraction_unavailable");
+    return ports.extractPublished({ task, publicTurns, own, observationMemo, comparison: recognitionComparison },
+      published, { timeoutMs: approval.timeouts.localMs, signal });
   }
 
   async function completeDeferredExtraction(turn: PublishedTrialTurn, signal?: AbortSignal): Promise<DeferredTrialExtraction> {
     if (!ports.extractPublished) return { status: "unavailable" };
     const { task, publicTurns, observationMemo } = turn.prepared.generationContext;
     try {
-      const evidence = await ports.extractPublished(
-        { task, publicTurns: [...publicTurns, turn.published], own, observationMemo, comparison: recognitionComparison },
-        turn.published, { timeoutMs: approval.timeouts.localMs, signal },
-      );
+      const evidence = await extractPublishedEvidence(task, [...publicTurns, turn.published], observationMemo, signal);
       return { status: "ok", evidence };
     } catch {
       return { status: "failed" };
     }
   }
-  return { prepareTurn, runTurn, completeDeferredExtraction };
+  return {
+    prepareTurn, runTurn, completeDeferredExtraction,
+    stages: { prepareSemanticUnits, checkpointTurn, restoreTurn, planRoute, planDetails, decodeStagedPlan, generateStagedTurn, extractPublishedEvidence },
+  };
 }

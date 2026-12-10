@@ -1,12 +1,13 @@
 import type { JevChoiceInput } from "../local-grounding/jev-local-test.ts";
 
-/** What one Jev call may carry. A request over any of these is split, never trimmed. */
-export const JEV_WIRE = Object.freeze({ questions: 128, choices: 256, stateChars: 40_000, bodyBytes: 1_048_576 });
+import { assertJevLimits, jevRequestSize, JEV_WIRE } from "./jev-limit-guard.ts";
+
+export { JEV_WIRE } from "./jev-limit-guard.ts";
 export const JEV_CONCURRENCY = 4;
 type Questions = JevChoiceInput["questions"];
 type Call = (request: JevChoiceInput) => Promise<unknown>;
 
-const bodyBytes = (request: JevChoiceInput) => Buffer.byteLength(JSON.stringify(request));
+const bodyBytes = (request: JevChoiceInput) => jevRequestSize(request).bodyBytes;
 
 /** One question cannot be split, and the state is shared by every part, so these two limits are checked as they are. */
 export function requestTooLarge(request: JevChoiceInput): boolean {
@@ -24,7 +25,7 @@ export function fitsOneCall(request: JevChoiceInput): boolean {
  */
 export function splitRequest(request: JevChoiceInput): JevChoiceInput[] {
   if (fitsOneCall(request)) return [request];
-  if (requestTooLarge(request)) throw new TypeError("v34_jev_request_too_large");
+  if (requestTooLarge(request)) assertJevLimits(request);
   const parts: JevChoiceInput[] = [];
   let current: Questions = {};
   for (const [name, question] of Object.entries(request.questions)) {
@@ -37,11 +38,13 @@ export function splitRequest(request: JevChoiceInput): JevChoiceInput[] {
     }
   }
   if (Object.keys(current).length) parts.push({ state: request.state, questions: current });
+  parts.forEach(assertJevLimits);
   return parts;
 }
 
 /** Run the calls with at most `limit` in flight. The results keep the order of the requests, whatever finishes first. */
 export async function callAll(requests: readonly JevChoiceInput[], call: Call, limit = JEV_CONCURRENCY): Promise<unknown[]> {
+  requests.forEach(assertJevLimits);
   const results = new Array<unknown>(requests.length);
   let next = 0;
   let failed = false;
