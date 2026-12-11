@@ -18,6 +18,60 @@ const defaultHistoryLimits = {
   maxChars: Math.floor((18 * 1024 * 1024 - 1024) / 6), // Longest JSON escape per UTF-16 code unit.
 } satisfies TerraHistoryLimits;
 
+const fixedMessageLimit = 20_000;
+
+/** Split only oversized fixed material. Each message is an independent JSON value with its location in the original material. */
+export function splitTerraFixedMaterial(material: object): RequestMessage[] {
+  const complete = JSON.stringify(material);
+  if (complete.length <= fixedMessageLimit) return [{ role: "user", content: complete }];
+  const messages: RequestMessage[] = [];
+  const emit = (entry: object) => {
+    const content = JSON.stringify(entry);
+    if (content.length > fixedMessageLimit) return false;
+    messages.push({ role: "system", content });
+    return true;
+  };
+  const split = (path: readonly (string | number)[], material: unknown): void => {
+    if (material === undefined || emit({ path, material })) return;
+    if (Array.isArray(material)) {
+      for (let start = 0; start < material.length;) {
+        let end = start + 1;
+        if (JSON.stringify({ path, startIndex: start, material: material.slice(start, end) }).length > fixedMessageLimit) {
+          split([...path, start], material[start]);
+        } else {
+          while (end < material.length && JSON.stringify({ path, startIndex: start, material: material.slice(start, end + 1) }).length <= fixedMessageLimit) end++;
+          emit({ path, startIndex: start, material: material.slice(start, end) });
+        }
+        start = end;
+      }
+    } else if (material !== null && typeof material === "object") {
+      for (const [key, value] of Object.entries(material)) split([...path, key], value);
+    } else if (typeof material === "string") {
+      let startOffset = 0;
+      let fragment = "";
+      const flush = () => {
+        if (fragment && !emit({ path, startOffset, material: fragment })) throw new TypeError("invalid_terra_material_path");
+        startOffset += fragment.length;
+        fragment = "";
+      };
+      for (const sentence of material.match(/[^。！？\n]*[。！？\n]|[^。！？\n]+$/gu) ?? []) {
+        if (JSON.stringify({ path, startOffset, material: fragment + sentence }).length <= fixedMessageLimit) fragment += sentence;
+        else {
+          flush();
+          if (JSON.stringify({ path, startOffset, material: sentence }).length <= fixedMessageLimit) fragment = sentence;
+          else for (const character of sentence) {
+            if (JSON.stringify({ path, startOffset, material: fragment + character }).length > fixedMessageLimit) flush();
+            fragment += character;
+          }
+        }
+      }
+      flush();
+    } else throw new TypeError("invalid_terra_material_path");
+  };
+  for (const [key, value] of Object.entries(material)) split([key], value);
+  return messages;
+}
+
 export type GenerationContext = Readonly<{
   task: string;
   publicTurns: readonly PublicTurn[];
@@ -220,7 +274,9 @@ export function captureGeneration(
     ]),
     ...execution.naming.flatMap(action => action.kind === "agree" ? [action.proposal.quoteId, action.evidenceQuoteId] : []),
   ];
-  const window = useWindow ? windowTerraHistory(context.publicTurns, limits, quoteIds.flatMap(id => {
+  const material = splitTerraFixedMaterial(makePayload(useWindow ? undefined : context.publicTurns));
+  const windowLimits = material.length > 1 ? { ...limits, maxMessages: Math.min(limits.maxMessages, Math.max(0, 253 - material.length)) } : limits;
+  const window = useWindow ? windowTerraHistory(context.publicTurns, windowLimits, quoteIds.flatMap(id => {
     const quote = evidence.quotes[id];
     // Some standalone callers provide evidence from a larger transcript than this request.
     return quote && context.publicTurns.some(turn => turn.turn === quote.turn) ? [quote] : [];
@@ -240,7 +296,7 @@ export function captureGeneration(
         { type: "image_url", image_url: { url: `data:${own.ownImage.mimeType};base64,${own.ownImage.base64}` } },
       ] },
       ...(window?.messages ?? []),
-      { role: "user", content: window ? JSON.stringify(makePayload(undefined)) : legacyPayload },
+      ...material,
       ...(permittedNameFigures.length ? [{ role: "system" as const, content:
         requiredNameFigures.length
           ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}`

@@ -20,7 +20,8 @@ import {
   readNewIssues, resolutionBases,
 } from "./options.ts";
 import type { IssueRelationAssessment, RecognizedNewIssue, ResolutionBasis } from "./options.ts";
-import { planQuoteReferences } from "./plan-paged.ts";
+import { anchorIssueProgress, planQuoteReferences, questionQuoteReferences, quoteTableForScope } from "./plan-paged.ts";
+import { jevLimitEvent } from "./jev-limit-guard.ts";
 import type { PlanStateMode } from "./plan.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
@@ -286,7 +287,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     ...progress.questions,
     ...((input.reobserveFigures?.length ?? 0) > 0 && { reobserve: reobservation.question }),
   };
-  const request: JevChoiceInput = { state: JSON.stringify({
+  const wireState = {
     task: input.task,
     evidence: { quotes: projected.quotes },
     currentHuman: evidence.currentHuman,
@@ -300,8 +301,75 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     comparison: input.comparison,
     previousAttention: input.previousAttention,
     progress: projected.progress,
-  }), questions };
+  };
+  const request: JevChoiceInput = { state: JSON.stringify(wireState), questions };
   const allowed = Object.fromEntries(Object.entries(questions).map(([key, value]) => [key, Object.keys(value.criteria)]));
+
+  const issueByField = new Map<string, string>();
+  for (const [field, row] of Object.entries(relations)) issueByField.set(field, row.issue.id);
+  for (const row of resolveRows) for (const field of Object.keys(row.questions)) issueByField.set(field, row.id);
+  for (const row of coverageRows) issueByField.set(row.field, row.id);
+  for (const [index, row] of askedIssues.entries()) {
+    for (const prefix of ["relink_saved", "progress", "outlook", "hold_binding", "practical_binding"]) issueByField.set(`${prefix}_${index}`, row.id);
+  }
+  const namingByField = new Map(namingQuestions.map(row => [row.name, row.figureId]));
+  const qaByField = new Map(qaQuestions.map(row => [row.name, row.id]));
+
+  function scope(fields: JevChoiceInput["questions"], summary = false) {
+    const keys = Object.keys(fields);
+    const cite = questionQuoteReferences(fields);
+    const issues = new Set(keys.flatMap(key => issueByField.get(key) ?? []));
+    const figures = new Set(keys.flatMap(key => namingByField.get(key) ?? []));
+    const qa = new Set(keys.flatMap(key => qaByField.get(key) ?? []));
+    const local = new Set(keys.flatMap(key => /^(?:new_gap|new_aspect|new_target)_(local_\d+)$/u.exec(key)?.[1] ?? []));
+    const mentions = new Set(keys.flatMap(key => key.startsWith("referent_") ? [key.slice(9)] : []));
+    // Direction and binding labels can name other issues, including a requested destination outside the current topic.
+    for (const [field, question] of Object.entries(fields)) if (Object.hasOwn(requests.questions, field)) {
+      const words = new Set([question.instructions, ...Object.values(question.criteria)].join(" ").match(/[A-Za-z0-9_-]+/gu));
+      for (const id of askedIssues.map(row => row.id)) if (words.has(id)) issues.add(id);
+      if (field === "request_direction") for (const row of wireState.localIssues) if (words.has(row.id)) local.add(row.id);
+    }
+    for (const row of coverageRows) if (Object.hasOwn(fields, row.field)) row.figures.forEach(id => figures.add(id));
+
+    const current = new Set<string>([...evidence.currentHuman, ...(evidence.latestAi ? [evidence.latestAi] : [])]);
+    const issueFacts = projected.progress.issueFacts.filter(row => issues.has(row.issue.id));
+    const naming = projected.progress.naming.filter(row => figures.has(row.figureId));
+    const existingIssues = evidence.existingIssues.filter(row => issues.has(row.id));
+    const localIssues = wireState.localIssues.filter(row => local.has(row.id));
+    const extras = projected.progress.qa.filter(row => qa.has(row.id) || issueFacts.some(fact => fact.questionIds.includes(row.id)));
+    const visualChoice = keys.some(field => /^(?:attention$|reobserve$|referent_|new_(?:gap|aspect|target)_|request_destination_)/u.test(field));
+    const relevantFigures = new Set([...figures, ...existingIssues.flatMap(row => row.figures), ...extras.flatMap(row => row.figures)]);
+    const makeState = (compact: boolean) => {
+      const scoped = {
+        task: input.task, currentHuman: wireState.currentHuman, semanticUnits: wireState.semanticUnits, latestAi: wireState.latestAi,
+        figures: wireState.figures, previousAttention: wireState.previousAttention,
+        comparison: compact && !visualChoice ? { ...wireState.comparison,
+          figures: Object.fromEntries(Object.entries(wireState.comparison.figures).filter(([id]) => relevantFigures.has(id))) } : wireState.comparison,
+        mentions: Object.fromEntries(Object.entries(wireState.mentions).filter(([id]) => mentions.has(id))),
+        existingIssues: compact ? existingIssues.map(row => ({ ...row, point: row.evidence.find(id =>
+          projected.quotes[id]?.text === row.point) ?? row.point, evidenceCount: row.evidence.length,
+          evidence: row.evidence.filter((id, index) => index === 0 || index === row.evidence.length - 1 || current.has(id)) })) : existingIssues,
+        localIssues,
+        extractions: wireState.extractions.filter(row => localIssues.some(issue => issue.quoteId === row.quoteId) || cite.has(row.quoteId)),
+        progress: {
+          ...projected.progress,
+          issueFacts: compact ? anchorIssueProgress(issueFacts) : issueFacts,
+          naming: compact ? naming.map(row => ({ ...row, proposals: row.proposals.map((proposal, index) =>
+            cite.has(proposal.quoteId) || (row.agreement && "proposalIndex" in row.agreement && row.agreement.proposalIndex === index) ||
+            (row.lastWithdrawal && "proposalIndex" in row.lastWithdrawal.agreement && row.lastWithdrawal.agreement.proposalIndex === index)
+              ? proposal : null) })) : naming,
+          qa: extras,
+          referents: projected.progress.referents.filter(row => mentions.has(row.id) || cite.has(row.quoteId)),
+        },
+      };
+      return JSON.stringify({ ...scoped, evidence: {
+        ...(compact && { quoteGuide: "引用IDは q_手番_開始位置_終了位置。本文と話者を示す。" }),
+        quotes: quoteTableForScope(projected.quotes, scoped, fields, summary, current, compact),
+      } });
+    };
+    const full = makeState(false);
+    return full.length <= JEV_WIRE.stateChars && !summary ? full : makeState(true);
+  }
 
   function decode(raw: unknown): RecognizedPrestage {
     if (!jevChoiceAnswersValid(raw, allowed)) throw new TypeError("invalid_v34_prestage_response");
@@ -393,7 +461,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       resolutions, naming: ordered, namingLedger, parentCoverage,
     };
   }
-  return { request, decode };
+  return { request, decode, scope };
 }
 
 
@@ -432,27 +500,43 @@ export function buildTriage(input: RecognitionInput): null | Readonly<{
   const instructions = (id: string) => `既存の論点 ${id} が今回の相手の発話に関係するかを選ぶ。明らかに関係しないときだけ unrelated にする。保留中・待機中でも、相手が今回触れ得る、または今扱う可能性があるなら active、判断できないなら uncertain。unrelated にしても論点は残り、後で呼び戻せる。`;
   const requests: JevChoiceInput[] = [];
   let chunk: typeof open = [];
-  const make = (rows: typeof open): JevChoiceInput => ({
-    state: JSON.stringify({ ...common, existingIssues: rows.map(row) }),
+  const retainedForPrestage = new Set<string>();
+  const make = (rows: typeof open, compact = false): JevChoiceInput => ({
+    state: JSON.stringify({ ...common, existingIssues: rows.map(row).map(item => {
+      if (!compact) return item;
+      const source = item.evidence.find(quote => quote?.text === item.point);
+      return { ...item, point: source?.id ?? item.point,
+        evidence: [...new Set([item.evidence[0], source, item.evidence.at(-1)].filter(Boolean))],
+        attempts: item.attempts.length ? [item.attempts.at(-1)] : [], attemptCount: item.attempts.length };
+    }) }),
     questions: Object.fromEntries(rows.map(({ id }) => [`triage_${id}`, { type: "choice", instructions: instructions(id), criteria: triageChoices } satisfies ChoiceQuestion])),
   });
+  function enqueue(rows: typeof open) {
+    const full = make(rows);
+    if (input.planStateMode !== "compact_with_evidence" || !jevLimitEvent(full)) requests.push(full);
+    else {
+      // A single unusually long issue still reaches detailed assessment even if triage sees only its anchors.
+      for (const item of rows) retainedForPrestage.add(item.id);
+      requests.push(make(rows, true));
+    }
+  }
   for (const issue of open) {
     const next = [...chunk, issue];
     if (chunk.length && (next.length > JEV_WIRE.questions || make(next).state.length > JEV_WIRE.stateChars - 2_000)) {
-      requests.push(make(chunk));
+      enqueue(chunk);
       chunk = [issue];
     } else {
       chunk = next;
     }
   }
-  if (chunk.length) requests.push(make(chunk));
+  if (chunk.length) enqueue(chunk);
   const allowed = Object.fromEntries(open.map(({ id }) => [`triage_${id}`, Object.keys(triageChoices)]));
   return {
     requests,
     decode(raw: unknown): ReadonlySet<string> {
       if (!jevChoiceAnswersValid(raw, allowed)) throw new TypeError("invalid_v34_triage_response");
       const answers = raw as Record<string, { choice: string }>;
-      return new Set(open.filter(({ id }) => answers[`triage_${id}`].choice === "unrelated").map(({ id }) => id));
+      return new Set(open.filter(({ id }) => !retainedForPrestage.has(id) && answers[`triage_${id}`].choice === "unrelated").map(({ id }) => id));
     },
   };
 }

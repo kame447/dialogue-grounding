@@ -25,7 +25,8 @@ import type { NamingAuthority } from "./naming.ts";
 import { preparePlan } from "./plan.ts";
 import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
 import { pagePlanDetails, pagePlanRoute } from "./plan-paged.ts";
-import { assertJevLimits, jevLimitEvent } from "./jev-limit-guard.ts";
+import { assertJevLimits, boundedJevAnswers, checkedJevAnswers, jevLimitEvent, jevRequestHash } from "./jev-limit-guard.ts";
+import type { JevCallCache } from "./jev-limit-guard.ts";
 import { callAll, mergeAnswers, sendJev } from "./jev-batch.ts";
 import { buildTriage, prepareJevRecognition } from "./prestage.ts";
 import type { PrestageResult } from "./prestage.ts";
@@ -101,7 +102,10 @@ type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "pr
 export type PreparedTrialCheckpoint = StageMemory & Readonly<{ observationMemo: ObservationMemo }>;
 type StagedTurn = StageMemory & Pick<PreparedTurn, "plan" | "generationContext">;
 
-type PlannedInputRecord = Readonly<{ planInputMode?: "compact_with_evidence" | "paged_full"; planPageCount?: number }>;
+type PlannedInputRecord = Readonly<{ planInputMode?: "compact_with_evidence" | "paged_full"; planPageCount?: number;
+  excludedWaitingIssues?: readonly { id: string; reason: "protected_or_non_destination" }[];
+  pagedEliminatedLabels?: Readonly<Record<string, readonly string[]>>; summaryFinalistComparison?: boolean;
+}>;
 export type PublishedTrialTurn = PlannedInputRecord & Readonly<{
   status: "published";
   runtimeVersion: typeof V34_RUNTIME_VERSION;
@@ -262,18 +266,30 @@ export function createTrialTurns(
   }, ports: TrialTurnPorts,
   {
     namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
-    disableAutoMerge = false, historyLimits, semanticOptions, comparisonFromMemo,
+    disableAutoMerge = false, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
   }: Readonly<{
     namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
     comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
+    jevCallCache?: JevCallCache;
   }> = {},
 ) {
   const { own, approval } = trial;
   const comparisonFor = (memo: ObservationMemo) => comparisonFromMemo?.(memo) ?? trial.comparisonIndex;
   const figures = own.ownAnchors.map(({ id }) => id);
 
-  const callJev = (stage: "prestage" | "plan" | "plan_details", options: CallOptions) => (request: JevChoiceInput) => ports.jev(request, stage, options);
+  const callJev = (stage: "prestage" | "plan" | "plan_details", options: CallOptions) => async (request: JevChoiceInput) => {
+    if (!jevCallCache) return ports.jev(request, stage, options);
+    options.signal?.throwIfAborted();
+    assertJevLimits(request);
+    const hash = jevRequestHash(request);
+    const saved = jevCallCache.get(hash);
+    if (saved !== undefined) return structuredClone(checkedJevAnswers(request, saved));
+    const answers = checkedJevAnswers(request, await ports.jev(structuredClone(request), stage, options));
+    await jevCallCache.set(hash, structuredClone(answers));
+    options.signal?.throwIfAborted();
+    return answers;
+  };
 
   async function prepareSemanticUnits(turns: readonly PublicTurn[], signal?: AbortSignal): Promise<SemanticUnit[]> {
     const first = turns.map(turn => turn.speaker).lastIndexOf("ai") + 1;
@@ -373,12 +389,15 @@ export function createTrialTurns(
       // ones that are not unrelated. Any failed or missing part makes the whole first stage unavailable.
       const sorting = buildTriage(recognitionInput);
       if (sorting) {
-        const answers = await callAll(sorting.requests, request => ports.jev(structuredClone(request), "prestage", prestageOptions));
+        const call = callJev("prestage", prestageOptions);
+        const answers = await callAll(sorting.requests, request => call(structuredClone(request)));
         const merged = mergeAnswers(sorting.requests, answers);
         front = prepareJevRecognition(recognitionInput, { background: sorting.decode(merged) });
         triage = { requests: sorting.requests, answers: merged };
       }
-      prestageAnswers = await sendJev(front.request, callJev("prestage", prestageOptions));
+      const call = callJev("prestage", prestageOptions);
+      prestageAnswers = planStateMode === "compact_with_evidence" && jevLimitEvent(front.request)
+        ? (await boundedJevAnswers(front.request, call, front.scope)).answers : await sendJev(front.request, call);
       recognition = front.decode(prestageAnswers);
     } catch (error) {
       if (strictPrestage) throw error;
@@ -428,7 +447,7 @@ export function createTrialTurns(
     };
   }
 
-  const shouldPage = (request: JevChoiceInput) => jevLimitEvent(request)?.exceeded.some(key => key === "stateChars" || key === "questions");
+  const shouldPage = (request: JevChoiceInput) => Boolean(jevLimitEvent(request));
   async function sendPlanRoute(plan: PreparedPlan, options: CallOptions) {
     const call = callJev("plan", options);
     if (plan.routePaging) {
@@ -501,8 +520,21 @@ export function createTrialTurns(
     let kind: "request_failed" | "invalid_response" = "request_failed";
     let selected: DecodedPlan;
     let planPageCount = 0;
+    let routeMetadata: Omit<PlannedInputRecord, "planInputMode" | "planPageCount"> = {};
+    const recordPages = (page: typeof routeMetadata & { pageCount: number }) => {
+      planPageCount += page.pageCount;
+      routeMetadata = {
+        ...(routeMetadata.excludedWaitingIssues || page.excludedWaitingIssues ? {
+          excludedWaitingIssues: page.excludedWaitingIssues ?? routeMetadata.excludedWaitingIssues,
+        } : {}),
+        ...(routeMetadata.pagedEliminatedLabels || page.pagedEliminatedLabels ? {
+          pagedEliminatedLabels: { ...routeMetadata.pagedEliminatedLabels, ...page.pagedEliminatedLabels },
+        } : {}),
+        ...((routeMetadata.summaryFinalistComparison || page.summaryFinalistComparison) && { summaryFinalistComparison: true }),
+      };
+    };
     const planningRecord = (): PlannedInputRecord => planStateMode === "compact_with_evidence"
-      ? { planInputMode: planPageCount ? "paged_full" : "compact_with_evidence", planPageCount } : {};
+      ? { planInputMode: planPageCount || Object.keys(routeMetadata).length ? "paged_full" : "compact_with_evidence", planPageCount, ...routeMetadata } : {};
     const { ordinary } = prepared.plan;
     if (ordinary) {
       // No open gap concerns this utterance: the plan is already determined and neither Jev stage is sent.
@@ -511,14 +543,14 @@ export function createTrialTurns(
       try {
         const route = await sendPlanRoute(prepared.plan, options);
         planAnswers.route = route.answers;
-        planPageCount += route.pageCount;
+        recordPages(route);
         kind = "invalid_response";
         const details = prepared.plan.prepareDetails(planAnswers.route);
         if (Object.keys(details.request.questions).length) {
           kind = "request_failed";
           const response = await sendPlanDetails(details, options);
           planAnswers.details = response.answers;
-          planPageCount += response.pageCount;
+          recordPages(response);
           kind = "invalid_response";
         }
         selected = details.decode(Object.hasOwn(planAnswers, "details") ? planAnswers.details : {});
