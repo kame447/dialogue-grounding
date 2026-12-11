@@ -1,11 +1,14 @@
 // Researcher-only admin authentication. Pure: no Cloudflare types, so it is
-// testable with node --test. The token never travels in a URL: only an
-// Authorization header (Bearer, or Basic with ADMIN_USER and the token as the
-// password, which lets a browser prompt for it).
+// testable with node --test. The token is accepted in the login POST body or
+// the Authorization header (Bearer or Basic with ADMIN_USER).
 
 export const ADMIN_USER = "researcher";
 /** Shorter secrets are treated as unconfigured: fail closed rather than accept a weak token. */
 export const MIN_TOKEN_LENGTH = 32;
+
+export function configuredAdminToken(secret: string | undefined): secret is string {
+  return typeof secret === "string" && secret.length >= MIN_TOKEN_LENGTH;
+}
 
 export type AdminAuth = "ok" | "unconfigured" | "missing" | "invalid";
 
@@ -37,7 +40,7 @@ export async function tokensMatch(presented: string, secret: string): Promise<bo
 }
 
 export async function checkAdmin(header: string | null, secret: string | undefined): Promise<AdminAuth> {
-  if (typeof secret !== "string" || secret.length < MIN_TOKEN_LENGTH) return "unconfigured";
+  if (!configuredAdminToken(secret)) return "unconfigured";
   const token = presentedToken(header);
   if (token === null) return "missing";
   return await tokensMatch(token, secret) ? "ok" : "invalid";
