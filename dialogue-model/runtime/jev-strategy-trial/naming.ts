@@ -4,6 +4,7 @@ import type { EvidenceTable, NamingGround, QuoteId, QuoteRef } from './evidence.
 
 export type NamingAuthority = "jev_permit" | "jev_command";
 export type NamingProposal = Readonly<NamingGround & { turn: number; proposedBy: 'ai' | 'human' }>;
+export type HumanAdoptionReport = Readonly<{ figure: FigureId; name: string; quoteId?: QuoteId }>;
 export type NamingAgreement = Readonly<{
   proposal: NamingProposal;
   evidenceQuoteId: QuoteId;
@@ -250,7 +251,7 @@ export function recordHumanProposalChoices(input: Readonly<{
   evidence: EvidenceTable;
   publishedTurn: number;
   figures: readonly FigureId[];
-  adoption?: Readonly<{ figure: FigureId; name: string }> | null;
+  adoption?: HumanAdoptionReport | null;
 }>): NamingLedger {
   const { prior, choices, evidence, publishedTurn, figures, adoption } = input;
   let { ledger } = input;
@@ -268,14 +269,15 @@ export function recordHumanProposalChoices(input: Readonly<{
   }
 
   if (adoption && availableHumanAdoptionFigures(figures, prior, ledger).includes(adoption.figure)) {
-    const { figure: figureId, name } = adoption;
+    const { figure: figureId, name, quoteId } = adoption;
     const withdrawals = ledger.withdrawals.filter(row => row.agreement.proposal.figureId === figureId);
     const previous = withdrawals.at(-1);
     const sameName = withdrawals.filter(row => nameKey(row.agreement.proposal.name) === nameKey(name)).at(-1);
     const withdrawnSource = sameName && evidence.quotes[sameName.evidenceQuoteId];
-    const source = selected.sort((a, b) => a.quote.turn - b.quote.turn || a.quote.start - b.quote.start).find(({ quote }) =>
-      quote.text.includes(name) && (!previous || quote.turn > previous.agreement.turn) &&
-      (!sameName || afterWithdrawal(quote, sameName, withdrawnSource)));
+    const candidates = selected.filter(({ quote }) =>
+      (quoteId === undefined || quote.id === quoteId) && quote.text.includes(name) &&
+      (!previous || quote.turn > previous.agreement.turn) && (!sameName || afterWithdrawal(quote, sameName, withdrawnSource)));
+    const source = candidates.length === 1 ? candidates[0] : undefined;
     const proposal = source && verifiedProposal(evidence, { figureId, name, quoteId: source.quote.id });
     if (source && proposal) {
       ledger = applyNamingChoices(ledger, [{ kind: 'agree', figureId, proposal, evidenceQuoteId: proposal.quoteId, mode: source.mode }], publishedTurn);

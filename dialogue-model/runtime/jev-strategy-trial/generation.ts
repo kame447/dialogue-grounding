@@ -7,7 +7,7 @@ import { targetLabel } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import type { ExecutedIssue, ExecutionPlan } from "./intervention.ts";
 import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreement } from "./naming.ts";
-import type { NamingAuthority, NamingLedger } from "./naming.ts";
+import type { HumanAdoptionReport, NamingAuthority, NamingLedger } from "./naming.ts";
 import type { PrestageResult } from "./prestage.ts";
 import { windowTerraHistory } from "./terra-history-window.ts";
 
@@ -98,7 +98,7 @@ export type TrialGenerationOutput = Readonly<{
   text: string;
   proposal: "not_requested" | "missing" | "malformed" | "none" | "named";
   recordedProposal: ProposedName | null;
-  recordedAdoption?: ProposedName | null;
+  recordedAdoption?: HumanAdoptionReport | null;
 }>;
 
 const common = [
@@ -128,7 +128,7 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 }
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
-  adoptionFigures: readonly FigureId[]) {
+  hasHumanAdoption: boolean) {
   let instruction: string;
   switch (action.kind) {
     case "in_progress":
@@ -168,9 +168,8 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
       const opening = action.origin.kind === "human" ? "相手が求めた折り合いを受け止め、" : "";
       instruction = name
         ? `${opening}細部に差が残ることを短く認め、今の名前「${name}」のままで作業に足りると伝えてください。`
-        : subject.figures.length === 1 && adoptionFigures.includes(subject.figures[0])
-          ? `${opening}細部に差が残ることを短く認め、呼び名の扱いは今回の命名指示に従ってください。`
-        : `${opening}細部に差が残ることを短く認めたうえで、作業に足りる実用的な呼び名をこの手番で提案してください。`;
+        : `${opening}細部に差が残ることを短く認めたうえで、作業に足りる実用的な呼び名をこの手番で提案してください。` +
+          (hasHumanAdoption ? "この図形に相手の案を採る場合は、その採用で代えてください。" : "");
       break;
     }
     case "confirm_request":
@@ -201,10 +200,11 @@ export function captureGeneration(
   });
   const nextNaming = applyNamingChoices(naming, execution.naming, evidence.throughTurn + 1);
   const adoptionChoices = context.agreedFixes ? execution.naming.filter(action => action.kind === "adopt_human_proposal") : [];
-  const adoptionFigures = adoptionChoices.length ? availableHumanAdoptionFigures(own.ownAnchors.map(({ id }) => id), naming, nextNaming) : [];
+  const hasHumanAdoption = adoptionChoices.length > 0;
+  const adoptionFigures = hasHumanAdoption ? availableHumanAdoptionFigures(own.ownAnchors.map(({ id }) => id), naming, nextNaming) : [];
   const practicalNameFigures = [...new Set(execution.issues.flatMap(({ subject, action }) =>
     action.kind === "practical" && subject.figures.length === 1 && !subject.targetUncertain &&
-      !adoptionFigures.includes(subject.figures[0]) && !currentNamingAgreement(nextNaming, subject.figures[0]) ? [subject.figures[0]] : []))];
+      !currentNamingAgreement(nextNaming, subject.figures[0]) ? [subject.figures[0]] : []))];
   const permittedNameFigures = [...new Set([
     ...practicalNameFigures,
     ...execution.naming.flatMap(action => action.kind === "may_propose" || action.kind === "propose_now" ? [action.figureId] : []),
@@ -257,17 +257,17 @@ export function captureGeneration(
       指示: kind === "answer" ? "先に分かる範囲で直接答える。" :
         kind === "clarify" ? "何を聞いているかを一つに絞って確認する。" : "実際の発話に沿って自然に応じる。",
     })),
-    論点への指示: activeIssues.flatMap(issue => issueDirective(issue, evidence, nextNaming, adoptionFigures)),
+    論点への指示: activeIssues.flatMap(issue => issueDirective(issue, evidence, nextNaming, hasHumanAdoption)),
     次の作業: approach ? { 指示: approach, 行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
       実際に着いた後の作業: arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
-    着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? issueDirective(arrival.issue, evidence, nextNaming, adoptionFigures) : undefined,
-    独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? issueDirective(arrival.issue, evidence, nextNaming, adoptionFigures) : undefined,
+    着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? issueDirective(arrival.issue, evidence, nextNaming, hasHumanAdoption) : undefined,
+    独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? issueDirective(arrival.issue, evidence, nextNaming, hasHumanAdoption) : undefined,
     進行の確認: execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
     名前への指示: namingActions,
     ...(adoptionFigures.length > 0 && { 相手の案の採用: {
       対象の候補: adoptionFigures,
       採用できる案: adoptionChoices.map(({ quoteId, mode }) => ({ 公開引用: evidence.quotes[quoteId], 指示: namingAgreementInstruction[mode] })),
-      申告: "採用できる案から一つ、その対象を候補の図形から一つ選んで自然に伝えてください。採った名前は公開引用の表記どおりにし、発話の後に私用行「##採用 図形ID 名前」を付けてください。採用した図形には別の新しい呼び名を提案しないでください。",
+      申告: "採用できる案から一つ、その対象を候補の図形から一つ選んで自然に伝えてください。採った名前は公開引用の表記どおりにし、発話の後に私用行「##採用 引用ID 図形ID 名前」を付けてください。引用IDには採った案の公開引用の id を使ってください。採用した図形には別の新しい呼び名を提案しないでください。",
     } }),
     終わり方: finishing,
   });
@@ -324,6 +324,12 @@ function reportedName(report: string): ProposedName | null {
   return fields && name && name.length <= 200 ? { figure: fields[1], name } : null;
 }
 
+function reportedAdoption(report: string): HumanAdoptionReport | null {
+  const source = /^\s+(q_\d+_\d+_\d+)(?=\s|$)/u.exec(report);
+  const name = reportedName(source ? report.slice(source[0].length) : report);
+  return name && source ? { ...name, quoteId: source[1] as QuoteId } : name;
+}
+
 /** Separate private reports from the public wording. Validating the reports affects only the naming ledger. */
 export function readTrialGeneration(raw: string, permitted: readonly FigureId[], required: readonly FigureId[] = [],
   agreedFixes = false): TrialGenerationOutput {
@@ -348,20 +354,22 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
     }
   }
   const text = removedPrivateRecord ? publicParts.join("").trimEnd() : raw;
-  const publication = { text, ...(agreedFixes && { recordedAdoption: adoptions.length && adoptions.every(report => report.trim() === adoptions[0].trim())
-    ? reportedName(adoptions[0]) : null }) };
+  const adoption = adoptions.length && adoptions.every(report => report.trim() === adoptions[0].trim())
+    ? reportedAdoption(adoptions[0]) : null;
+  const publication = { text, ...(agreedFixes && { recordedAdoption: adoption }) };
+  const requiredProposals = adoption ? required.filter(figure => figure !== adoption.figure) : required;
   if (!permitted.length) return { ...publication, proposal: "not_requested", recordedProposal: null };
-  if (!reports.length) return { ...publication, proposal: "missing", recordedProposal: null };
+  if (!reports.length) return { ...publication, proposal: required.length && !requiredProposals.length ? "not_requested" : "missing", recordedProposal: null };
   const proposal = reports[0].replace(/^[:：]/u, " ");
   if (reports.some(report => report.replace(/^[:：]/u, " ").trim() !== proposal.trim())) {
     return { ...publication, proposal: "malformed", recordedProposal: null };
   }
-  if (/^\s+なし\s*$/u.test(proposal)) return { ...publication, proposal: required.length ? "malformed" : "none", recordedProposal: null };
+  if (/^\s+なし\s*$/u.test(proposal)) return { ...publication, proposal: requiredProposals.length ? "malformed" : "none", recordedProposal: null };
   const report = reportedName(proposal);
   if (!report) return { ...publication, proposal: "malformed", recordedProposal: null };
   const { figure, name } = report;
   const recordedProposal = permitted.includes(figure) && text.includes(name) ? report : null;
-  if (required.length && (!required.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
+  if (requiredProposals.length && (!requiredProposals.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
     return { ...publication, proposal: "malformed", recordedProposal: null };
   }
   return { ...publication, proposal: "named", recordedProposal };
