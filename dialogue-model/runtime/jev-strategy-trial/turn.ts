@@ -20,7 +20,8 @@ import type { ExecutedIssue, ExecutionPlan, ProjectedExecution } from "./interve
 import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { applyTrialUpdates, createTrialMemory } from "./memory.ts";
 import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } from "./memory.ts";
-import { applyNamingChoices, namingSourceIds, recordNamingGrounds } from "./naming.ts";
+import { applyNamingChoices, currentNamingAgreement, namingSourceIds, recordHumanProposalChoices, recordNamingGrounds,
+  repeatsHumanProposal } from "./naming.ts";
 import type { NamingAuthority } from "./naming.ts";
 import { preparePlan } from "./plan.ts";
 import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
@@ -235,9 +236,16 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
 
   let naming = recordNamingGrounds(prior.naming, evidence, evidence.namingGrounds);
   naming = applyNamingChoices(naming, execution.naming, turn);
-  if (generated.recordedProposal) {
-    const { figure, name } = generated.recordedProposal;
-    const start = published.text.indexOf(name);
+  const { agreedFixes } = generationContext;
+  if (agreedFixes) {
+    naming = recordHumanProposalChoices({ prior: prior.naming, ledger: naming, choices: execution.naming, evidence, publishedTurn: turn,
+      figures: generationContext.own.ownAnchors.map(({ id }) => id), adoption: generated.recordedAdoption });
+  }
+  const report = generated.recordedProposal;
+  if (report && (!agreedFixes || !currentNamingAgreement(naming, report.figure) && !repeatsHumanProposal(naming, evidence, report.name))) {
+    const { figure, name } = report;
+    const quoted = agreedFixes ? published.text.indexOf(`「${name}」`) : -1;
+    const start = quoted >= 0 ? quoted + 1 : published.text.indexOf(name);
     const source = `q_${turn}_${start}_${start + name.length}` as const;
     const latest = buildEvidenceTable({ publicTurns: [published], namingGrounds: [{ figureId: figure, name, source }] });
     naming = recordNamingGrounds(naming, latest, latest.namingGrounds);
@@ -496,12 +504,16 @@ export function createTrialTurns(
     if (!ports.generate) throw new TypeError("v34_generation_unavailable");
     const raw = await ports.generate(request, { timeoutMs: approval.timeouts.generationMs, signal });
     if (typeof raw !== "string") throw new TypeError("invalid_v34_generation_response");
-    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures);
+    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes);
   }
 
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
     const published = { turn: prepared.recognition.evidence.throughTurn + 1, speaker: "ai", text: generation.text } as const;
-    return { published, state: recordedState(prepared, execution, published, generation) };
+    const state = recordedState(prepared, execution, published, generation);
+    const report = generation.recordedProposal;
+    const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
+      proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
+    return { generation: recorded ? generation : { ...generation, recordedProposal: null }, published, state };
   }
 
   async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal) {
@@ -510,8 +522,9 @@ export function createTrialTurns(
     const generation = await generateForRequest(request, signal);
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
     const { permittedNameFigures, requiredNameFigures, practicalNameFigures } = request;
-    return { projection, generation, historyWindow: request.historyWindow, permittedNameFigures, requiredNameFigures, practicalNameFigures,
-      ...recordPublication(prepared, projection.execution, generation) };
+    const publication = recordPublication(prepared, projection.execution, generation);
+    return { projection, generation: publication.generation, historyWindow: request.historyWindow, permittedNameFigures,
+      requiredNameFigures, practicalNameFigures, published: publication.published, state: publication.state };
   }
 
   async function runTurn(input: TrialTurnInput, strategy: Strategy): Promise<TrialTurnResult> {
@@ -576,7 +589,7 @@ export function createTrialTurns(
         own.ownImage.base64 && generation.text.includes(own.ownImage.base64)) {
       return { status: "failed", stage: "generation", kind: "invalid_response", ...trialPlan };
     }
-    return { status: "published", ...trialPlan, generation, ...recordPublication(prepared, projection.execution, generation) };
+    return { status: "published", ...trialPlan, ...recordPublication(prepared, projection.execution, generation) };
   }
 
   async function extractPublishedEvidence(task: string, publicTurns: readonly PublicTurn[], observationMemo: ObservationMemo, signal?: AbortSignal) {

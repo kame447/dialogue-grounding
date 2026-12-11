@@ -13,7 +13,7 @@ import type { RecognizedRequests } from "./human-requests.ts";
 import type { TrialProgressMode } from "./local-trial.ts";
 import { buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueResolution, ParentCoverage, TrialMemory } from "./memory.ts";
-import { applyNamingChoices, buildNamingMenu, currentNamingAgreement, decodeNamingChoice, namingSourceIds } from "./naming.ts";
+import { applyNamingChoices, buildHumanProposalMenu, buildNamingMenu, currentNamingAgreement, decodeNamingChoice, namingSourceIds } from "./naming.ts";
 import type { NamingAuthority, NamingChoice, NamingLedger } from "./naming.ts";
 import {
   buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
@@ -230,7 +230,8 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     };
   }) : [];
   const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
-    ...(input.agreedFixes && { agreedFixes: true }) });
+    ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }) });
+  const humanProposals = input.agreedFixes ? buildHumanProposalMenu(modelEvidence, memory.naming) : null;
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
     question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,
@@ -277,6 +278,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     ...relinks.questions,
     ...Object.fromEntries(resolveRows.flatMap(row => Object.entries(row.questions))),
     ...Object.fromEntries(namingQuestions.map(({ name, question }) => [name, question])),
+    ...humanProposals?.questions,
     ...Object.fromEntries(coverageRows.map(({ field, question }) => [field, question])),
     ...Object.fromEntries(evidence.localIssues.flatMap(({ id, quoteId }) => [
       [`new_gap_${id}`, { ...newGapChoices.question, instructions: `候補 ${id}（${quoteId}）。 ${newGapChoices.question.instructions}` }],
@@ -322,6 +324,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const cite = questionQuoteReferences(fields);
     const issues = new Set(keys.flatMap(key => issueByField.get(key) ?? []));
     const figures = new Set(keys.flatMap(key => namingByField.get(key) ?? []));
+    if (humanProposals && keys.some(key => Object.hasOwn(humanProposals.questions, key))) {
+      wireState.figures.forEach(figureId => figures.add(figureId));
+    }
     const qa = new Set(keys.flatMap(key => qaByField.get(key) ?? []));
     const local = new Set(keys.flatMap(key => /^(?:new_gap|new_aspect|new_target)_(local_\d+)$/u.exec(key)?.[1] ?? []));
     const mentions = new Set(keys.flatMap(key => key.startsWith("referent_") ? [key.slice(9)] : []));
@@ -422,7 +427,8 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       if (!choice) throw new TypeError("invalid_v34_naming_choice");
       return choice;
     });
-    const ordered = [...selectedNaming.filter(choice => choice.kind === "retract"), ...selectedNaming.filter(choice => choice.kind !== "retract")];
+    const ordered = [...selectedNaming.filter(choice => choice.kind === "retract"), ...selectedNaming.filter(choice => choice.kind !== "retract"),
+      ...humanProposals?.decode(field => choices[field]) ?? []];
     const namingLedger = applyNamingChoices(memory.naming, ordered, evidence.throughTurn + 1);
     const parentCoverage = coverageRows.flatMap(({ id, figures: issueFigures, field }) => {
       if (resolved.has(id) || choices[field] !== "covered") return [];

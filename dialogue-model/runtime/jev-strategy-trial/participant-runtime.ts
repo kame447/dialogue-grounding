@@ -48,8 +48,6 @@ export const v36ParticipantProfileHash = (profile: unknown, participantDialogueP
     stateVersion: V36_STATE_VERSION, ...runtimeMode(participantDialogueProfile) });
 
 // The naming implementation will read the optional v37 argument. Keep this call site ready independently of that change.
-const readParticipantGeneration: (raw: string, permitted: readonly FigureId[], required: readonly FigureId[],
-  agreedFixes?: boolean) => ReturnType<typeof readTrialGeneration> = readTrialGeneration;
 
 const invalid = (): never => { throw new JevTurnError('invalid_state'); };
 const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -370,7 +368,7 @@ export function createV36TurnRuntime(options: Options) {
       async generate(request, call) {
         const messages = generationMessages(request.messages);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
-        const { text: publication } = readParticipantGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes);
+        const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes);
         if (publication.length > 12_000 || text.includes(own.ownImage.base64) ||
             findLocalPublicationViolations(publication, messages).length ||
             /\b(?:q_\d+_\d+_\d+|gap_\d+|observation_\d+_\w+|privateState|currentNamingAgreement|planInputMode|s-[0-9a-f]{4})\b/u.test(publication) ||

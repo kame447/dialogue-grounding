@@ -4,7 +4,8 @@ import { registerHooks } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V37_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import type { V36FamilyParticipantProfile } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { JevLimitError, jevLimitEvent, jevRequestHash } from '../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import type { TrialTurnPorts } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
@@ -159,7 +160,7 @@ function choices(request: JevChoiceInput, firstFigure: string, nextFigure: strin
   }));
 }
 
-async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROFILE | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE) {
+async function fixture(figureCount: number, profile: V36FamilyParticipantProfile | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE) {
   const protocol = { schemaVersion: 'reception_protocol_v3', protocolId: '86858e4e-93d2-42f9-90ac-f47ccb8fc431', revision: 1,
     allowedOrders: [['repair-first', 'bypass-enabled']], seedPolicy: 'shared', referenceMemory: true,
     betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode: 'relative_pm90', figureSetPolicy: 'shared',
@@ -183,6 +184,7 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
   const status = { step: 1, rejectPublished: true, rejectGenerationOnce: false, blockGeneration: false, blockExtraction: false,
     freezeRecovery: false, omitProposal: false, proposalName: name, generationOutput: undefined as string | undefined,
     failGeneration: false, verboseProbabilities: false, reobserve: false,
+    selectChoice: undefined as ((request: JevChoiceInput, field: string, labels: readonly string[]) => string | undefined) | undefined,
     beforeJev: undefined as ((...input: Parameters<TrialTurnPorts['jev']>) => void) | undefined };
   const recoveryDelays: number[] = [];
   const recoveryCallbacks = new Map<ReturnType<typeof setTimeout>, () => void>();
@@ -204,6 +206,15 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
           const input = JSON.parse(String(init?.body));
           requests.jev.push(input);
           const result = choices(input, slots[0], slots[1], status.step);
+          if (status.selectChoice) for (const [field, answer] of Object.entries(result)) {
+            const labels = Object.keys(answer.probabilities);
+            const choice = status.selectChoice(input, field, labels);
+            if (choice !== undefined) {
+              assert.ok(labels.includes(choice), `${field} does not offer ${choice}`);
+              answer.choice = choice;
+              answer.probabilities = Object.fromEntries(labels.map(label => [label, Number(label === choice)]));
+            }
+          }
           if (status.reobserve && result.reobserve) {
             result.reobserve.choice = slots[0];
             result.reobserve.probabilities = Object.fromEntries(Object.keys(result.reobserve.probabilities).map(label => [label, Number(label === slots[0])]));
@@ -405,6 +416,136 @@ test('v36 initial Jev requests match byte-for-byte across the two conditions', a
     histories.push(JSON.stringify(h.requests.jev));
   }
   assert.equal(histories[0], histories[1]);
+});
+
+test('v37 keeps a human naming source across restore and submits the adopted name in both conditions', async t => {
+  const requests = [];
+  for (const condition of [0, 1]) {
+    const h = await fixture(3, V37_PARTICIPANT_PROFILE);
+    const { task, slots } = await h.start(condition);
+    t.after(() => task.stopForAdmin());
+    h.status.step = 9;
+    const name = '風見鶏';
+    h.status.selectChoice = (_request, field, labels) => field === 'partner_name_proposal' ? labels.find(label => label.startsWith('keep_'))
+      : field === 'naming_0' ? 'may_propose' : undefined;
+    // Exercise re-reporting a human's name through the AI's proposal channel, even when the model ignores the instruction.
+    h.status.generationOutput = `「${name}」という案だね。どちらかな？\n##提案 ${slots[0]} ${name}`;
+    task.message(`「${name}」にしよう。`, 'offer');
+    await task.whenIdle();
+    const before = h.record();
+    const namingBefore = before.queueState.privateState.trialState.memory.naming;
+    const [source] = namingBefore.unadoptedHumanProposalQuoteIds;
+    assert.ok(source);
+    assert.match(source, /^q_2_/u);
+    assert.deepEqual(namingBefore.proposals, []);
+    assert.deepEqual(namingBefore.agreements, []);
+    assert.equal(before.jevTraces.at(-1).recordedProposal, null);
+    assert.doesNotMatch(before.events.at(-1).text, /##/u);
+    assert.match(h.requests.terra.find(call => call.phase === 'generation')?.messages[0].content, /決定や採用を表明しない/u);
+    task.stopForAdmin();
+
+    const restored = (await h.start(condition, before)).task;
+    t.after(() => restored.stopForAdmin());
+    h.status.selectChoice = (_request, field) => field === `partner_proposal_${source}` ? 'adopt_full' : undefined;
+    h.status.generationOutput = `「${name}」で決まりだね。\n##採用 miss ${name}`;
+    restored.message('角が四つある方だよ。', 'invalid-report');
+    await restored.whenIdle();
+    const unbound = h.record();
+    assert.equal(unbound.events.at(-1).text, `「${name}」で決まりだね。`);
+    assert.deepEqual(unbound.queueState.privateState.trialState.memory.naming.agreements, []);
+    assert.deepEqual(unbound.queueState.privateState.trialState.memory.naming.unadoptedHumanProposalQuoteIds, [source]);
+
+    h.status.generationOutput = `角が四つの方を「${name}」にしよう。\n##採用 ${slots[0]} ${name}`;
+    restored.message(`そう、${name}の羽みたいな小さい角もある方。`, 'identify');
+    await restored.whenIdle();
+    const after = h.record();
+    const agreement = after.queueState.privateState.trialState.memory.naming.agreements.at(-1);
+    assert.deepEqual(agreement.proposal, { figureId: slots[0], name, quoteId: source, proposedBy: 'human', turn: 2 });
+    assert.equal(agreement.evidenceQuoteId, source);
+    assert.equal(agreement.turn, after.events.at(-1).seq);
+    assert.equal(after.queueState.privateState.trialState.memory.naming.unadoptedHumanProposalQuoteIds.length, 0);
+    assert.doesNotMatch(after.events.at(-1).text, /##|s-[0-9a-f]{4}/u);
+    await restored.submitHuman({ names: Object.fromEntries(restored.getState().scene.shapes.map((shape: { id: string }) => [shape.id, name])) });
+    assert.equal(h.record().aiSubmission[slots[0]], name);
+    requests.push(JSON.stringify(h.requests.jev));
+  }
+  assert.equal(requests[0], requests[1]);
+});
+
+test('v37 records the AI proposal at the naming phrase and keeps name responses local', async t => {
+  const h = await fixture(3, V37_PARTICIPANT_PROFILE);
+  const { task, slots } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  h.status.step = 9;
+  async function exchange(human: string, ai: string, choose: typeof h.status.selectChoice = undefined) {
+    h.status.selectChoice = choose;
+    h.status.generationOutput = ai;
+    const firstRequest = h.requests.jev.length;
+    const source = task.message(human).eventId;
+    await task.whenIdle();
+    assert.equal(h.record().jevTraces.at(-1).status, 'committed');
+    return { turn: Number(source?.split('-')[1]), requests: h.requests.jev.slice(firstRequest) };
+  }
+  const namingLabels = (requests: JevChoiceInput[], field: string, turn: number) => requests.flatMap(request =>
+    Object.keys(request.questions[field]?.criteria ?? {}).filter(label => label.startsWith('agree_') && label.includes(`_q_${turn}_`)));
+  const say = '帆みたいに見える。切り欠きはある？ 呼び名は「帆」でどう？';
+  await exchange('大きく広がっていて、帆みたい。', `${say}\n##提案 ${slots[0]} 帆`,
+    (_request, field) => field === 'naming_0' ? 'may_propose' : undefined);
+  const first = h.record();
+  const start = say.indexOf('「帆」') + 1;
+  assert.equal(first.queueState.privateState.trialState.memory.naming.proposals[0].quoteId, `q_${first.events.at(-1).seq}_${start}_${start + 1}`);
+  const partial = await exchange('形はそう。名前は考えたい。', 'じゃあ別の形を見よう。こちらは切り欠きが二つある？');
+  assert.ok(namingLabels(partial.requests, 'naming_0', partial.turn).length > 0);
+  assert.equal(h.record().queueState.privateState.ledger[slots[0]].status, 'unassigned');
+  const opposite = await exchange('そうだね。', 'これは何と呼ぼうか？');
+  assert.deepEqual(namingLabels(opposite.requests, 'naming_0', opposite.turn), []);
+  const solicit = await exchange('「小舟」はどう？', `いいね、「小舟」にしよう。\n##採用 ${slots[1]} 小舟`,
+    (_request, field, labels) => field === 'partner_name_proposal' ? labels.find(label => label.startsWith('adopt_full_')) : undefined);
+  assert.deepEqual(namingLabels(solicit.requests, 'naming_0', solicit.turn), []);
+  assert.deepEqual(h.record().queueState.privateState.ledger[slots[1]], { status: 'agreed', name: '小舟' });
+  await exchange('さっきの「帆」でいいよ。', 'うん、「帆」で決まり。', (_request, field, labels) =>
+    field === 'naming_0' ? labels.find(label => label.startsWith('agree_full_')) : undefined);
+  assert.deepEqual(h.record().queueState.privateState.ledger[slots[0]], { status: 'agreed', name: '帆' });
+  await exchange('最後の形は「灯台」にしよう。', `残りは「灯台」だね。\n##採用 ${slots[2]} 灯台`,
+    (_request, field, labels) => field === 'partner_name_proposal' ? labels.find(label => label.startsWith('adopt_elimination_')) : undefined);
+  const last = h.record().queueState.privateState.trialState.memory.naming.agreements.at(-1);
+  assert.equal(last.mode, 'elimination');
+  assert.deepEqual(last.eliminationDependencies.map((item: { figureId: string }) => item.figureId).sort(), [slots[0], slots[1]].sort());
+});
+
+test('v37 uses Jev’s separate decisions for a confirmation and naming proposal in the same reply', async t => {
+  const cases = [
+    { reply: '切り欠きは合ってるよ。名前はもう少し考えたい。', identify: true, agree: false },
+    { reply: '形はまだ自信がないけれど、呼び名はそれでいいよ。', identify: false, agree: true },
+    { reply: '切り欠きも同じだし、呼び名もそれでいいよ。', identify: true, agree: true },
+    { reply: 'うん。', identify: false, agree: false },
+  ];
+  for (const { reply, identify, agree } of cases) await t.test(reply, async scenario => {
+    const h = await fixture(3, V37_PARTICIPANT_PROFILE);
+    const { task, slots } = await h.start(0);
+    scenario.after(() => task.stopForAdmin());
+    h.status.selectChoice = (_request, field) => field === 'naming_0' ? 'may_propose' : undefined;
+    h.status.generationOutput = `上に切り欠きがある形かな？ 「やぐら」と呼ぶのはどう？\n##提案 ${slots[0]} やぐら`;
+    task.message('どの形のことを言っているか分からない。', 'open');
+    await task.whenIdle();
+    const before = h.record();
+    const issues = before.queueState.privateState.trialState.memory.issues;
+    assert.ok(issues.some((issue: { resolution: unknown }) => issue.resolution === null));
+
+    h.status.step = 9;
+    h.status.selectChoice = (request, field, labels) => {
+      if (field === 'naming_0' && agree) return labels.find(label => label.startsWith('agree_full_'));
+      if (/^resolve_\d+$/u.test(field) && identify) return labels.find(label => request.questions[field].criteria[label].includes('q_4_'));
+      return undefined;
+    };
+    h.status.generationOutput = '了解。';
+    task.message(reply, 'reply');
+    await task.whenIdle();
+    const after = h.record().queueState.privateState;
+    assert.equal(after.trialState.memory.issues.some((issue: { resolution: { evidence: string[] } | null }) =>
+      issue.resolution?.evidence.some(id => id.startsWith('q_4_'))), identify);
+    assert.equal(after.ledger[slots[0]].status === 'agreed', agree);
+  });
 });
 
 test('the same Worker still restores a pinned v30 trial and accepts a second message while a reply is pending', async t => {

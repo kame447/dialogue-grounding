@@ -9,7 +9,7 @@ import { buildUnavailableRequestChoices, issuePlanId, sameIssue, targetLabel } f
 import type { RecognizedRequests, TrialWorkTarget } from "./human-requests.ts";
 import { aiHoldUsed, buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueAspect, ParentCoverage, TrialAttempt, TrialIssue, TrialMemory, TrialOrigin } from "./memory.ts";
-import { buildNamingMenu, currentNamingAgreement } from "./naming.ts";
+import { buildHumanProposalMenu, buildNamingMenu, currentNamingAgreement } from "./naming.ts";
 import type { NamingAuthority, NamingChoice } from "./naming.ts";
 import { canLeaveBackgroundIssue, choiceSet } from "./options.ts";
 import { compactPlanWithEvidence, waitingPlanEvidence } from "./plan-paged.ts";
@@ -595,10 +595,12 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   // When the first stage failed, nobody has judged naming or coverage by an upper-level name yet. Keep both here so that
   // the chance to record an agreement ("はい、山でいいです") is not lost with the first stage.
   const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
-    ...(input.agreedFixes && { agreedFixes: true }) });
+    ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }) });
+  const humanProposals = !normal && input.agreedFixes ? buildHumanProposalMenu(evidence, memory.naming) : null;
   namingRows.forEach(({ figureId, criteria }, index) => {
     questions[`naming_${index}`] = { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria };
   });
+  Object.assign(questions, humanProposals?.questions);
   const coverageRows = normal ? [] : subjects.flatMap((subject, index) => {
     const parents = subject.ref.kind === "existing" && buildParentCoverageBasis(memory.naming, subject.figures);
     if (!parents) return [];
@@ -719,7 +721,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       requests,
       confirmDirection: requests.direction.kind === "uncertain" && take("confirm_direction") === "yes",
       replies: replies ? replies.decode(Object.fromEntries(Object.keys(replies.questions).map(field => [field, take(field)]))) : normal!.replies,
-      naming: normal?.naming ?? namingRows.map((entry, index) => entry.byLabel[take(`naming_${index}`)]),
+      naming: normal?.naming ?? [...namingRows.map((entry, index) => entry.byLabel[take(`naming_${index}`)]),
+        ...humanProposals?.decode(take) ?? []],
       parentCoverage: normal?.parentCoverage ?? coverageRows.map(({ subject, parents, field }) => ({
         issueId: subject.id,
         coverage: { turn: evidence.throughTurn, parents, decision: take(field) as ParentCoverage["decision"] },
