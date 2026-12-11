@@ -24,10 +24,14 @@ const relationCriteria: Readonly<Record<IssueRelation, string>> = {
   possible_resolution: "この論点の解消を検討できる公開の根拠である。",
   uncertain: "関連はあり得るが位置づけを判断できない。",
 };
+const { continues: _continues, ...otherRelations } = relationCriteria;
+const relationsWithoutContinuation = { ...otherRelations,
+  unrelated: "この欄で扱う追加の関係はない。補足・言い直し・応答としての継続は局所候補の欄で選ぶ。" };
 
 type RelationQuestion = Readonly<{ issue: IssueRef; quoteId: QuoteId; question: ChoiceQuestion }>;
 
-export function buildIssueRelationQuestions(evidence: EvidenceTable): Readonly<Record<string, RelationQuestion>> {
+export function buildIssueRelationQuestions(evidence: EvidenceTable,
+  routedQuotes?: ReadonlySet<QuoteId>): Readonly<Record<string, RelationQuestion>> {
   const currentHumanTurns = new Set(evidence.currentHuman.map(id => evidence.quotes[id]?.turn));
   const quoteIds = Object.values(evidence.quotes).flatMap(quote =>
     quote && (quote.id === evidence.latestAi || (quote.speaker === "human" && currentHumanTurns.has(quote.turn)))
@@ -40,7 +44,7 @@ export function buildIssueRelationQuestions(evidence: EvidenceTable): Readonly<R
       question: {
         type: "choice",
         instructions: `公開引用 ${quoteId} と既存論点 ${id}（${point}）との関係を選んでください。同じ引用を別の論点へも結べます。`,
-        criteria: relationCriteria,
+        criteria: routedQuotes?.has(quoteId) ? relationsWithoutContinuation : relationCriteria,
       },
     } satisfies RelationQuestion,
   ])));
@@ -135,6 +139,51 @@ export const newGapChoices = choiceSet<GapSource | null>(
     ["doubtful", "別の図形を指していそう、または前提の共有が怪しいが、まだ言われていない。", "suspected"],
   ],
 );
+
+/** A local point either continues a specific existing issue or opens a new one. */
+export function buildLocalGapQuestions(evidence: EvidenceTable) {
+  const routedQuotes = new Set(evidence.currentHuman.filter(quoteId => evidence.localIssues.some(row => row.quoteId === quoteId)));
+  const rows = evidence.localIssues.map(({ id, quoteId }) => {
+    const quote = evidence.quotes[quoteId];
+    const isGuard = evidence.semanticUnits?.some(unit => unit.id === quoteId && unit.kind === "whole_utterance_guard");
+    const children = isGuard ? evidence.semanticUnits!.filter(unit => unit.kind === "semantic_unit" &&
+      evidence.quotes[unit.id]?.turn === quote?.turn).map(unit => unit.id) : [];
+    const instructions = `候補 ${id}（${quoteId}）。同じ点の補足・言い直し・応答は既存の論点に結ぶ。別の未解決点を扱う場合だけ新しい論点を立てる。` +
+      (children.length ? ` 発話全体の候補。子の引用（${children.join("・")}）が拾った点と同じなら same_as_units。子が拾わなかった独立した点だけをここで扱う。` : "") +
+      ` ${newGapChoices.question.instructions}`;
+    const menu = choiceSet<string | IssueEvidenceLink>(instructions, [
+      ...Object.entries(newGapChoices.question.criteria).map(([label, text]) => [label, text, label] as const),
+      ...(children.length ? [["same_as_units", "子の引用ですでに扱う同じ点。全体からは起票しない。", "none"] as const] : []),
+      ...(routedQuotes.has(quoteId) ? evidence.existingIssues.map(({ id: issueId }, index) => [
+        `continues_${index}`, `既存の論点 ${issueId} の補足・言い直し・応答。この論点を継続する。`,
+        { issue: { kind: "existing", id: issueId }, quoteId, relation: "continues" },
+      ] as const) : []),
+    ]);
+    return { id, field: `new_gap_${id}`, menu };
+  });
+  const menus = new Map(rows.map(({ field, menu }) => [field, menu]));
+  return {
+    routedQuotes,
+    questions: Object.fromEntries(rows.map(({ field, menu }) => [field, menu.question])),
+    issueIds(field: string, criteria: ChoiceQuestion["criteria"]) {
+      const menu = menus.get(field);
+      return menu ? Object.keys(criteria).flatMap(label => {
+        const choice = menu.byLabel[label];
+        return typeof choice === "string" ? [] : [choice.issue.id];
+      }) : [];
+    },
+    decode(choices: Readonly<Record<string, string>>) {
+      const links: IssueEvidenceLink[] = [];
+      const gaps = Object.fromEntries(rows.map(({ id, field, menu }) => {
+        const choice = menu.byLabel[choices[field]];
+        if (typeof choice === "string") return [id, choice];
+        links.push(choice);
+        return [id, "none"];
+      }));
+      return { gaps, links };
+    },
+  };
+}
 
 export type RecognizedNewIssue = Readonly<{
   id: LocalIssueId;

@@ -418,9 +418,12 @@ export function createTrialTurns(
 
     let observation: OwnObservationFact = { status: recognition.status === "ok" ? "not_applicable" : "unavailable" };
     if (recognition.status === "ok" && recognition.reobserve && ports.reobserve) {
-      const figureId = recognition.reobserve;
-      const quoteIds = recognition.evidence.currentHuman;
-      const question = quoteIds.flatMap(id => recognition.evidence.quotes[id]?.text ?? []).join(" ").slice(0, 240);
+      const selection = recognition.reobserve;
+      const legacy = typeof selection === "string";
+      const figureId = legacy ? selection : selection.figureId;
+      const quoteIds = legacy ? recognition.evidence.currentHuman : [selection.quoteId];
+      const question = legacy ? quoteIds.flatMap(id => recognition.evidence.quotes[id]?.text ?? []).join(" ").slice(0, 240)
+        : recognition.evidence.quotes[selection.quoteId]!.text;
       const previous = observationMemo.figures.find(figure => figure.id === figureId)?.reobservations.at(-1);
       try {
         const refreshed = await ports.reobserve({
