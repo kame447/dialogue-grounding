@@ -164,6 +164,7 @@ const contact = document.querySelector?.('meta[name="participant-contact"]')?.co
 // server's private records, never on the page.
 const STOPPED = "進行を確認できません。実験担当者にお知らせください。";
 const errors = {
+  invalid_message: "メッセージが長すぎるか空のため送信できませんでした。2000文字以内で入力し直してください。",
   trial_unavailable: "試行を開始できませんでした。" + contact,
   reception_not_approved: "この画面を開いたまま、開始の案内があるまでお待ちください。",
   protocol_unconfigured: "この画面を開いたまま、開始の案内があるまでお待ちください。",

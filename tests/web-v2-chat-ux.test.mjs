@@ -604,3 +604,16 @@ test("a start is not sent again after the reception changes or is ended", async 
     assert.equal(startCalls(calls).length, 1);
   }
 });
+
+test("an invalid message prompts an edit and the participant can submit a shorter message", async () => {
+  const { e, calls } = await ui(trial(), ({ path, body }) =>
+    path === "/api/message" && body.text.length > 2000 ? { status: 400, body: { error: "invalid_message" } } : undefined);
+  send(e, "あ".repeat(2001));
+  await tick();
+  assert.equal(e.notice.textContent, "メッセージが長すぎるか空のため送信できませんでした。2000文字以内で入力し直してください。");
+  assert.equal(e.utterance.disabled, false);
+  send(e, "短い発話");
+  await tick();
+  assert.equal(messageCalls(calls).length, 2);
+  assert.ok(messageBodies(e).includes("短い発話"));
+});
