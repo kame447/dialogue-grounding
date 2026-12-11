@@ -279,6 +279,25 @@ test("人の保留とAIの追加の持ち越し、AIへの委任と人の選択�
   assert.equal(decodePlan(close, answers(close.request)).plan.close, "acknowledge_human");
 });
 
+test("同じ論点に人から保留と実用上の合意の求めがあるときは、詳細段でどちらも選べる", () => {
+  const text = "肩の幅の細かい違いは気にせずこの形の呼び名を決めませんか。";
+  const table = buildEvidenceTable({
+    publicTurns: [{ turn: 1, speaker: "ai", text: previous }, { turn: 2, speaker: "human", text }],
+    existingIssues: evidence.existingIssues,
+  });
+  const [quoteId] = table.currentHuman;
+  const row = "row_stay_1";
+  const chosen = plan(recognize({ hold_binding_1: "hold_0", practical_binding_1: "practical_0" }, table));
+  const details = chosen.prepareDetails(answers(chosen.routeRequest, { turn_plan: "stay" }));
+  assert.deepEqual(Object.keys(details.request.questions[row].criteria), ["keep_requested_hold", "practical"]);
+  for (const [choice, kind] of [["keep_requested_hold", "hold"], ["practical", "practical"]] as const) {
+    const selected = details.decode(answers(details.request, { [row]: choice })).plan.issues[1].action;
+    assert.deepEqual(selected, { kind, origin: { kind: "human", requestId: `${quoteId}:${kind}:j`, evidence: [quoteId] } });
+  }
+  const holdOnly = plan(recognize({ hold_binding_1: "hold_0" }, table));
+  assert.deepEqual(Object.keys(holdOnly.request.questions[row].criteria), ["keep_requested_hold"]);
+});
+
 test("前段の形式失敗では既存の保留依頼と直接応答を同じ計画で選ぶ", () => {
   const prepared = preparePlan({ task: "図形を呼び分ける", figures, recognition: { status: "unavailable", evidence },
     memory, comparison, progress: buildProgressFacts({ evidence, memory }) });

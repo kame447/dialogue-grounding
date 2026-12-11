@@ -114,7 +114,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
   assert.equal(repair.status, "published");
   assert.deepEqual(wire.slice(0, 3), wire.slice(3, 6));
   assert.equal(wire.length, 6);
-  assert.equal(sha256(wire[0]), "23836738f2f2dddc5758680091dcc2bf4e92afd2c6e1081c66bfd90948578c72");
+  assert.equal(sha256(wire[0]), "90e3b3fadf1c4ada97d5d93d2f2a09797c13b11ad5ac3ea79a377ae9ecd5cfc0");
   const route = JSON.parse(wire[1]) as JevChoiceInput;
   const detail = JSON.parse(wire[2]) as JevChoiceInput;
   assert.equal(route.state, bypass.prepared.planRequest.state);
@@ -133,7 +133,7 @@ test("the same Jev payloads enter both conditions and the planned destination su
     question.criteria = Object.fromEntries(Object.keys(question.criteria).map(label => [label, ""]));
   }
   // Compare the projected recognition body with the C3 fixture.
-  assert.equal(sha256(JSON.stringify(front)), "ae04edf3d1bdb3020889b9d27a5c1ffd8a5db0d08bae20dc3f5d68de94838755");
+  assert.equal(sha256(JSON.stringify(front)), "f959e016282e18f6999a35edabca8ac5df2336d8a9f8d5ed741fadfd0bf479ce");
   assert.equal(bypass.prepared.progress.qa[0].change, "updated");
   assert.equal(bypass.prepared.progress.qa[0].answer?.polarity, "yes");
   assert.match(wire[1], /後ろに長い台/);

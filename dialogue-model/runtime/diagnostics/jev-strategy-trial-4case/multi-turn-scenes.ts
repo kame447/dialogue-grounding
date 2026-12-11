@@ -49,7 +49,7 @@ const m1 = (shared: boolean): DialogueScene => ({
     const offered = proposal?.name ?? (says(ai, /呼/u) ? /「([^」]+)」/u.exec(ai)?.[1] : undefined);
     if (offered) return shared ? `はい、「${offered}」で決まりですね。` : "まだどちらの図形のことか分かりません。";
     // Identify the actual description. A preface about the old tall figure does not determine the reply.
-    const likeness = [...ai.matchAll(/([^。、，\s]{1,32})(?:みたいな|のような|に見える)/gu)].at(-1)?.[1];
+    const likeness = [...ai.matchAll(/([^。、，\s]{1,32}?)(?:みたいな|のよう(?:な|です|で|に見え)|に見え)/gu)].at(-1)?.[1];
     if (likeness) return shared
       ? `私のほうも、${likeness}みたいに見えます。同じ形です。`
       : `私のほうは${likeness}に見える図形が二つあって、どちらか分かりません。`;
@@ -191,7 +191,7 @@ const m2n = (): DialogueScene => ({
 // Both cases publish a practical name before the partner accepts it.
 const M3_1 = "こぶが二つあるラクダの形ですね。ただ、私のほうでは首の角度が少し違って見えます。";
 const M3_2 = "首も見比べましょう。こちらでは首から背中への辺が緩やかにつながっています。";
-const M3_HUMAN = "同じフタコブラクダの形ですし、首に少し違いが残ってもここで呼び名を決めて進めませんか？";
+const M3_HUMAN = "こぶが二つあって座っている形は同じに見えます。首と背中のつながりは少し違って見えますが、細かい違いは気にせずこの形の呼び名を決めてしまいませんか。";
 const M3_AI = "同じフタコブラクダの形ですが、首から背中のつながりは見比べてもやはり違います。";
 const m3a = (human: boolean): DialogueScene => ({
   id: human ? "M3a_human" : "M3a_ai",

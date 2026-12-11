@@ -3,10 +3,27 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { DEFAULT_BUNDLE_DIR, DEFAULT_POSITIONS } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/board.ts";
 import { blindTerraReport } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn-engine.ts";
+import { MULTI_TURN_SCENES } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn-scenes.ts";
 import { runOffline } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn.ts";
 
 // The prepared boards live in the researcher's private runs directory, so this runs only where they exist.
 const available = existsSync(DEFAULT_POSITIONS) && existsSync(DEFAULT_BUNDLE_DIR);
+
+test("M1 の応答器は実測の丁寧語と連用形から見立てを拾う", () => {
+  for (const [id, expected] of [
+    ["M1", "私のほうも、座ったラクダみたいに見えます。同じ形です。"],
+    ["M1_unshared", "私のほうは座ったラクダに見える図形が二つあって、どちらか分かりません。"],
+  ]) {
+    const scene = MULTI_TURN_SCENES.find(candidate => candidate.id === id)!;
+    for (const ai of [
+      "縦長の形はあとで確認しましょう。次は、座ったラクダに見えます。",
+      "縦長の形はあとで確認しましょう。次は、座ったラクダのようで、こぶが二つあります。",
+      "縦長の形はあとで確認しましょう。次は、座ったラクダのように見え、こぶが二つあります。",
+    ]) {
+      assert.equal(scene.respond({ ai, proposal: null, memory: scene.prior, aiTurns: 1, agreed: [], retracted: 0, history: scene.seed }), expected);
+    }
+  }
+});
 
 test("複数ターン通し対話（オフライン）：状態の引き継ぎ、相手応答器、命名の合意・撤回、20論点の分割統合、送信上限", { skip: !available }, async () => {
   const reports = await runOffline();

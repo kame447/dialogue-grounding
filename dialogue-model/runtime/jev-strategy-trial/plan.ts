@@ -101,7 +101,7 @@ function choiceLabels(raw: unknown, questions: JevChoiceInput["questions"]): Rec
 const AI = { kind: "ai" } as const;
 const STAY = { kind: "stay" } as const;
 const ROOT_CRITERIA: Readonly<Record<PlanRoot["kind"], string>> = {
-  stay: "今の作業先（または相手が今触れている候補・話題）にとどまり、通常の質問・回答・説明、そろえようとしている問いが同じならその場での修復、または応答が必要な具体の点の判断保留を選ぶ。別の図形を比較の物差しに使う場合や、まだ一度も応答していない相手の説明を受け止めて見比べる場合も含む。",
+  stay: "今の作業先（または相手が今触れている候補・話題）にとどまり、通常の質問・回答・説明、そろえようとしている問いが同じならその場での修復、または応答が必要な具体の点の判断保留を選ぶ。対象を一図形に絞って共有できているときの実用上の合意（practical）の提案も含む。別の図形を比較の物差しに使う場合や、まだ一度も応答していない相手の説明を受け止めて見比べる場合も含む。",
   advance: "すでに取り組んだ未決が行き詰まったときなどに（試した回数ではなく、state の progressJudgments の actual・continueHere・benefitElsewhere を照らし、実際の共有理解が進んでおらず（no_gain 等）、ここを続ける見込みも薄く、別の対象に進む利益がある、という総合判断で選ぶ。一つの no_gain だけでは選ばない）、一つ以上の未決を持ち越して別の作業へ実際に進む。他の未命名図形へ移る場合と、同じ図形の中で問いや観点が変わる場合がある。まだ一度も応答していない相手の今の手番の話題からいきなり別図形へ移る場合は通常選ばない。",
   revisit: "以前に扱い、いったん離れた論点に戻って作業する。",
   human: "相手の現在の進行の求めに応じる。",
@@ -133,6 +133,11 @@ function holdOrigin(requests: RecognizedRequests, subject: PlanSubject): HumanOr
     return humanOrigin(requests.direction.quoteId, "advance");
   }
   return null;
+}
+
+function practicalOrigin(requests: RecognizedRequests, subject: PlanSubject): HumanOrigin | null {
+  const request = requests.practical?.find(item => sameIssue(item.issue, subject.ref));
+  return request ? humanOrigin(request.quoteId, `practical:${subject.id}`) : null;
 }
 
 function carryOrigins(
@@ -370,17 +375,22 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     });
   }
 
-  const P1 = "この点のズレや迷いを解消するため、今ここで確認質問・訂正・言い換え・再説明を行う。そろえようとしている問いが同じならここにとどまる。会話上で食い違いが明示された場合や、一致するかの確認を求められている場合もここを選ぶ。";
+  const P1 = "この点のズレや迷いを解消するため、今ここで確認質問・訂正・言い換え・再説明を行う。そろえようとしている問いが同じならここにとどまる。食い違いが明示された場合も、双方で対象を一図形に絞って共有できており、残る細部の違いを許容して実用上の合意（practical）で進める場合を除き、ここを選ぶ。一致するかの確認を求められている場合もここを選ぶ。";
   const P3 = "対象を一図形に絞れていないか、上位の呼び名に進む確信がまだ持てないとき。会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
   const P5 = "双方が対象を1図形に絞って共有できており、残る細部の違いが呼び名を決める妨げにならないとき、その違いを認めて作業に足りる呼び名を提案する。すでに呼び名がある場合は、その名で作業を進めてよいか確かめる。先に判断保留を試す必要はない。";
 
   function issueRow(subject: PlanSubject, root: PlanRoot, requests: RecognizedRequests, field: string, instruction: string) {
     const hold = holdOrigin(requests, subject);
+    const canProposePractical = subject.figures.length === 1 && !subject.targetUncertain;
+    const requestedPractical = canProposePractical ? practicalOrigin(requests, subject) : null;
     const alternatives: [string, string, ConfiguredAction][] = [];
     const add = (label: string, text: string, action: ConfiguredAction["action"], basis?: ConfiguredAction["basis"]) =>
       alternatives.push([label, text, { subject, action, basis }]);
     if (hold) {
       add("keep_requested_hold", "この点は相手が求めた範囲で未決のまま保つ。", { kind: "hold", origin: hold });
+      if (requestedPractical) {
+        add("practical", P5, { kind: "practical", origin: requestedPractical });
+      }
     } else if (!involved(subject)) {
       add("unrelated_this_turn", "この手番と無関係の背景の論点。以前の状態を保つ。", { kind: "unrelated_this_turn" });
     } else {
@@ -390,10 +400,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         add("repair_now", P1, { kind: "repair_now" });
       }
       add("hold", P3, { kind: "hold", origin: AI, ifRefused: "repair_now" });
-      if (subject.figures.length === 1 && !subject.targetUncertain) {
-        const request = requests.practical?.find(item => sameIssue(item.issue, subject.ref));
-        const origin = request ? humanOrigin(request.quoteId, `practical:${subject.id}`) : AI;
-        add("practical", P5, { kind: "practical", origin });
+      if (canProposePractical) {
+        add("practical", P5, { kind: "practical", origin: requestedPractical ?? AI });
       }
       const uncertain = requests.holds.find(item => item.kind === "uncertain" && sameIssue(item.issue, subject.ref));
       if (uncertain) {
