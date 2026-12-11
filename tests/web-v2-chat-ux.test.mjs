@@ -135,6 +135,49 @@ const RECOVERING = "応答に時間がかかっています。自動で再試行
 const manualPaths = ["/api/retry", "/api/interrupt", "/api/ai-submit"];
 const gate = () => { let release; const wait = new Promise((resolve) => { release = resolve; }); return { wait, release }; };
 
+test("v36 transient pause offers a single manual retry, then restores normal conversation", async () => {
+  const initial = { ...trial(), turnTaking: true, aiStatus: "error", replyPending: true, recoveryPaused: "transient",
+    events: [...trial().events, { id: "event-2", speaker: "human", text: "続けましょう。" }] };
+  const retry = gate();
+  const { e, calls } = await ui(initial, async ({ path, body, state }) => {
+    if (path !== "/api/retry") return;
+    assert.deepEqual(body, { expectedRecordId: initial.sessionId });
+    await retry.wait;
+    state.trial = { ...initial, aiStatus: "idle", replyPending: false, recoveryPaused: undefined,
+      events: [...initial.events, { id: "event-3", speaker: "ai", text: "はい、続けましょう。" }] };
+    return { status: 200, body: state };
+  }, { tabSessionId: "mock-tab" });
+  assert.equal(e["chat-recovery-message"].textContent, "応答の自動再試行を一時停止しています。入力した内容は保持されています。");
+  assert.equal(e["retry-reply"].hidden, false);
+  assert.equal(e["finish-conversation"].disabled, false);
+  assert.equal(e.utterance.disabled, true);
+  e["retry-reply"].fire("click");
+  e["retry-reply"].fire("click");
+  assert.equal(e["retry-reply"].disabled, true);
+  assert.equal(calls.filter(call => call.path === "/api/retry").length, 1);
+  retry.release();
+  await tick();
+  assert.equal(e["retry-reply"].hidden, true);
+  assert.equal(e.utterance.disabled, false);
+  assert.equal(messageBodies(e).at(-1), "はい、続けましょう。");
+});
+
+test("v36 deterministic pause shows the experiment contact message and automatic retries stay manual-button free", async () => {
+  const base = { ...trial(), status: "dialogue", turnTaking: true, replyPending: true };
+  const { e, calls } = await ui({ ...base, aiStatus: "error", recoveryPaused: "paused", errorCode: "invalid_state", exceeded: ["stateChars"] });
+  assert.equal(e["chat-recovery-message"].textContent,
+    "応答を一時停止しています。入力した内容は保持されています。実験担当者にお知らせください。");
+  assert.doesNotMatch(e["chat-status"].textContent, /invalid_state|stateChars/u);
+  assert.equal(e["finish-conversation"].disabled, false);
+  assert.equal(e["retry-reply"].hidden, true);
+  e["retry-reply"].fire("click");
+  assert.equal(calls.some(call => call.path === "/api/retry"), false);
+  for (const state of [{ ...base, aiStatus: "thinking" }, { ...base, aiStatus: "thinking", recovering: true }]) {
+    const active = await ui(state);
+    assert.equal(active.e["retry-reply"].hidden, true);
+  }
+});
+
 test("opening is the first ordinary AI bubble; send immediately clears, refocuses and appends before acknowledgement", async () => {
   const held = gate();
   const { e, calls } = await ui(trial(), async ({ path }) => { if (path === "/api/message") await held.wait; });
@@ -214,7 +257,7 @@ test("old error states remain readable without manual recovery; only an explicit
     assert.equal(e["finish-conversation"].disabled, true);
     assert.equal(e["chat-recovery-message"].textContent, "応答を待っています。この画面のままお待ちください。");
   }
-  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
+  assert.equal(e["retry-reply"].hidden, true);
   assert.equal(calls.some(call => manualPaths.includes(call.path)), false);
 });
 
@@ -369,7 +412,7 @@ test("unchanged busy state reads do not renew the 60-second clock or block the n
   await advance(1);
   assert.equal(typingCount(e), 0);
   assert.equal(e["chat-recovery-message"].textContent, RECOVERING);
-  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
+  assert.equal(e["retry-reply"].hidden, true);
   assert.equal(messageNodes(e).length, initialCount);
   assert.equal(e["finish-conversation"].disabled, true);
   e["finish-conversation"].fire("click");

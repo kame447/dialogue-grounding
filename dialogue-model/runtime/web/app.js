@@ -233,13 +233,15 @@ const canEditComposer = () => chatOpen() && !reviewing &&
 const canSendInChat = () => chatOpen() && !reviewing && !working && !dialogueStopped() && !openingPending() && !awaitingOpening();
 const canSendMessage = () => canEditComposer() && canSendInChat();
 const aiThinking = () => current?.recovering === true || current?.aiStatus === "thinking" || serverBusy;
+const recoveryPause = () => current?.turnTaking === true && ["transient", "paused"].includes(current.recoveryPaused)
+  ? current.recoveryPaused : null;
 // The current naming task identifies its trial by sessionId and withholds
 // all events while its generated greeting is pending. A legacy trialId can
 // have an empty history while it is already processing dialogue.
 const awaitingOpening = () => dialogueOpen() && typeof current.sessionId === "string" &&
   events().length === 0 && (aiThinking() || current.aiStatus === "error");
 const unconfirmedMessage = () => pending.some((item) => item.status !== "rejected");
-const dialogueSettled = () => dialogueOpen() && !aiThinking() && current?.aiStatus !== "error" &&
+const dialogueSettled = () => dialogueOpen() && !aiThinking() && (current?.aiStatus !== "error" || recoveryPause()) &&
   !dialogueStopped() && !openingPending() && !sending && !unconfirmedMessage();
 const canFinishConversation = () => chatOpen() && dialogueSettled() && !working && Boolean(scene()?.shapes?.length);
 function svgNode(tag, attributes = {}) {
@@ -602,13 +604,18 @@ function renderProgress() {
     : current?.recovering === true
     ? "応答に時間がかかっています。自動で再試行しています。入力した内容は保持されています。"
     : "応答に時間がかかっています。入力した内容は保持されています。";
-  const message = reviewing ? "" : dialogueOpen() && dialogueStopped() ? "会話を中断しました。"
+  const pause = recoveryPause();
+  const message = reviewing ? "" : pause === "transient" ? "応答の自動再試行を一時停止しています。入力した内容は保持されています。"
+    : pause === "paused" ? "応答を一時停止しています。入力した内容は保持されています。実験担当者にお知らせください。"
+    : dialogueOpen() && dialogueStopped() ? "会話を中断しました。"
     : chatStalled && (chatWaiting() || submitted()) ? delayed
     : chatStalled && chatDisconnected ? "接続の回復を待っています。"
     : chatWaiting() && retryingMessage ? "送信を確認できなかったため、入力を保持して送り直しています。"
     : chatWaiting() && current?.aiStatus === "error" ? "応答を待っています。この画面のままお待ちください。" : "";
   $("chat-recovery").hidden = !message || !chatOpen();
   $("chat-recovery-message").textContent = chatOpen() ? message : "";
+  $("retry-reply").hidden = reviewing || !chatOpen() || pause !== "transient";
+  $("retry-reply").disabled = working || aiThinking();
   const status = $("chat-status");
   const statusMessage = chatOpen() ? message || (announceWait ? "相手の返答を待っています" : "") : "";
   if (status.textContent !== statusMessage) status.textContent = statusMessage;
@@ -1431,6 +1438,16 @@ $("utterance").addEventListener("keydown", (event) => {
   if (!event.repeat) $("chat").requestSubmit();
 });
 $("finish-conversation").addEventListener("click", () => changeStage("names"));
+$("retry-reply").addEventListener("click", () => {
+  if (reviewing || !chatOpen() || recoveryPause() !== "transient" || working || aiThinking()) return;
+  const epoch = generation;
+  const expectedRecordId = current.sessionId;
+  const session = requestSession();
+  void operate(async () => {
+    const state = await boundedRequest("/api/retry", { expectedRecordId }, MESSAGE_ACK_MS, session);
+    if (epoch === generation && current?.sessionId === expectedRecordId) return state;
+  });
+});
 $("back-to-chat").addEventListener("click", () => changeStage("chat"));
 $("name-form").addEventListener("submit", (event) => {
   event.preventDefault();

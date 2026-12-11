@@ -163,11 +163,15 @@ test('v36 shows retry class, wire axes and page decisions while escaping stored 
     version: 'dialogue_v36_jev_strategy_v1', turnIndex: 2, lastEventId: human.id, attemptNumber: 2,
     status: 'error', recoveryKind: 'limit_paused', recoveryStage: 'plan_details', limitEvent: { exceeded: ['stateChars', 'bodyBytes'], choiceFields: ['<field>'] },
     excludedWaitingIssues: [{ id: '<issue>', reason: 'protected_or_non_destination' }], pagedEliminatedLabels: { choice: ['a', 'b'] },
-    summaryFinalistComparison: true, jevCallCacheOverflow: true,
+    summaryFinalistComparison: true,
+  }, {
+    version: 'dialogue_v36_jev_strategy_v1', turnIndex: 2, lastEventId: human.id, attemptNumber: 4,
+    status: 'error', recoveryKind: 'transient_exhausted', recoveryStage: 'generation', recoveryAttempts: 9,
   }] };
   const html = renderTurnSheet(data, summarizeLatency(data), { escape: escapeHtml, time: String });
   for (const marker of ['一過性障害', '上限待機', '決定的失敗', '計画詳細', 'stateChars', 'bodyBytes', '&lt;field&gt;',
-    '&lt;issue&gt;', '勝ち抜き落選件数：</span>2', '要約での最終比較：</span>実施', '超過分はメモリに保持', '&lt;bad-code&gt;']) {
+    '&lt;issue&gt;', '勝ち抜き落選件数：</span>2', '要約での最終比較：</span>実施', '&lt;bad-code&gt;',
+    '一過性障害・自動再試行上限到達', '自動再試行上限までの試行回数：</span>9']) {
     assert.ok(html.includes(marker), marker);
   }
   assert.doesNotMatch(html, /<field>|<issue>|<bad-code>|cache-secret/u);

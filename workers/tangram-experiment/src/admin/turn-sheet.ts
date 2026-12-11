@@ -136,7 +136,7 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
     add(byId(inFlight.humanEventId), "AI応答試行（未公開・対応未確定）", { version: V36_RUNTIME_VERSION,
       attemptNumber: r.queueState?.requestSeq, status: "error", recoveryKind: fault.kind, recoveryStage: fault.stage,
       errorCode: fault.code, requestHash: fault.requestHash, limitEvent: { exceeded: fault.exceeded, choiceFields: fault.choiceFields },
-      jevCallCacheOverflow: inFlight.cacheOverflow });
+      recoveryAttempts: fault.attempts });
   }
   // The production usage ledger aggregates POSTs by phase and is not a per-turn
   // call list. Only real recorded per-turn evidence is shown here.
@@ -242,17 +242,18 @@ const V36_STAGE_LABELS: Readonly<Record<string, string>> = {
 function renderV36Decision(trace: Data, line: Line) {
   const destination = trace.destination;
   const recovery = trace.recoveryKind === "transient_fault" ? "一過性障害" : trace.recoveryKind === "limit_paused" ? "上限待機" :
-    trace.recoveryKind === "deterministic_fault" ? "決定的失敗" : "";
+    trace.recoveryKind === "deterministic_fault" ? "決定的失敗" :
+      trace.recoveryKind === "transient_exhausted" ? "一過性障害・自動再試行上限到達" : "";
   const stages: Record<string, string> = { extract_units: "意味単位抽出", triage: "論点の振り分け", prestage: "前段のJev判断", plan: "計画",
     plan_details: "計画詳細", generation: "生成" };
   const eliminated = obj(trace.pagedEliminatedLabels) ? Object.values(trace.pagedEliminatedLabels).reduce<number>((count, labels) =>
     count + (Array.isArray(labels) ? labels.length : 0), 0) : null;
   return '<div class="turn-block">' + line("試行", trace.attemptNumber) + line("状態", trace.status) +
     line("障害種別", recovery) + line("障害の段階", stages[trace.recoveryStage]) + line("エラーコード", trace.errorCode) +
+    line("自動再試行上限までの試行回数", trace.recoveryAttempts) +
     line("上限超過軸", list(trace.limitEvent?.exceeded)) + line("上限超過の設問", list(trace.limitEvent?.choiceFields)) +
     line("保護中・移行先外の待機論点", list(records(trace.excludedWaitingIssues).map(issue => issue.id))) +
     line("勝ち抜き落選件数", eliminated) + line("要約での最終比較", trace.summaryFinalistComparison === true ? "実施" : "") +
-    line("Jevキャッシュ保存上限", trace.jevCallCacheOverflow === true ? "超過分はメモリに保持" : "") +
     line("進行判断", trace.root) + line("移る先", values([destination?.kind, destination?.issueId ?? destination?.topicId ?? destination?.figureId])) +
     records(trace.planIssues).map(issue => line("論点の扱い", values([issue.id, issue.action, issue.origin]))).join("") +
     records(trace.naming).map(name => line("命名判断", values([name.figureId, name.kind, name.mode]))).join("") +

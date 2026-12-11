@@ -130,12 +130,12 @@ const manualPaths = ["/api/retry", "/api/interrupt", "/api/ai-submit"];
 const submittedTrial = (extra) => ({ ...trial(), submitted: true, closed: true, status: "submitting",
   humanSubmission: Object.fromEntries(trial().scene.shapes.map((shape, i) => [shape.id, "名前" + i])), ...extra });
 
-test("manual recovery buttons and request paths are gone from the participant UI", async () => {
+test("legacy unavailable trials keep passive recovery and send no manual recovery requests", async () => {
   const { e, calls, advance } = await ui({ ...trial(), aiStatus: "error", dialogueRecovery: "unavailable" });
   assert.doesNotMatch(html, /retry-chat|interrupt-chat|leave-incomplete-trial/u);
-  assert.doesNotMatch(script, /\/api\/(?:retry|interrupt|ai-submit)/u);
+  assert.doesNotMatch(script, /\/api\/(?:interrupt|ai-submit)/u);
   assert.equal(e["chat-recovery"].hidden, false);
-  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
+  assert.equal(e["retry-reply"].hidden, true);
   assert.equal(e["finish-conversation"].disabled, true);
   await advance(60000);
   assert.equal(e["chat-recovery-message"].textContent, DELAYED);

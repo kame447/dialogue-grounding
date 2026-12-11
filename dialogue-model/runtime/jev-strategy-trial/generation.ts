@@ -334,7 +334,7 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
   if (/^\s+なし\s*$/u.test(proposal)) return { text, proposal: required.length ? "malformed" : "none", recordedProposal: null };
   const fields = /^\s+(\S+)\s+(.+?)\s*$/u.exec(proposal);
   const name = fields?.[2].replace(/^「(.*)」$|^『(.*)』$/u, "$1$2").trim();
-  if (!fields || !name) return { text, proposal: "malformed", recordedProposal: null };
+  if (!fields || !name || name.length > 200) return { text, proposal: "malformed", recordedProposal: null };
   const figure = fields[1];
   const recordedProposal = permitted.includes(figure) && text.includes(name) ? { figure, name } : null;
   if (required.length && (!required.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {

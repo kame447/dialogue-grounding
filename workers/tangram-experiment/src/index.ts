@@ -46,6 +46,7 @@ import { BROWSER_SESSIONS_KEY, EMPTY_TAB_SESSION_MAX_AGE_MS, MAX_EMPTY_TAB_SESSI
   validateCreateTabSession, validateEventCount } from './tab-sessions.ts';
 import type { BrowserSession, BrowserSessionSummary, ReceptionMode } from './tab-sessions.ts';
 import { createTrialV2, modelView } from "../../../dialogue-model/runtime/stimuli/scatter-v2.mjs";
+import { V36_STATE_VERSION } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { resolveWorkerParticipantModelPin } from "../../../dialogue-model/runtime/v2/participant-model-pin.ts";
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../../../dialogue-model/runtime/web/participant-usage-policy.ts';
 import { ParticipantUsageLedger, type ParticipantUsageStore } from '../../../dialogue-model/runtime/web/participant-usage.ts';
@@ -74,7 +75,8 @@ type StoredTrial = {
   seed: number;
   strategy: Strategy;
   options: { referenceMemory: boolean; utteranceStyle?: UtteranceStyle; participantRuntimeProfile?: unknown };
-  queueState: { pendingHumanEventIds: string[]; errorCode: string | null; privateState?: { deferredAiExtraction?: unknown } };
+  queueState: { pendingHumanEventIds: string[]; errorCode: string | null;
+    privateState?: { schemaVersion?: unknown; deferredAiExtraction?: unknown; inFlightTurn?: { fault?: unknown } | null } };
   closed?: boolean;
   [field: string]: unknown;
 };
@@ -507,7 +509,11 @@ export class TangramSession extends DurableObject<Env> {
             const expected = trialTerminationExpectation(record);
             if (expected?.revision !== target.expected.revision || expected.status !== target.expected.status) return conflict;
           }
-          const next = { ...record, status: 'interrupted', updatedAt: termination.at, termination } as const;
+          const privateState = record.queueState.privateState;
+          const next = { ...record, status: 'interrupted', updatedAt: termination.at, termination,
+            ...(privateState?.schemaVersion === V36_STATE_VERSION && {
+              queueState: { ...record.queueState, privateState: { ...privateState, inFlightTurn: null } },
+            }) } as const;
           if (entry) {
             validateBoundBaseRecord(next, entry.assignment);
             entry.record = next as unknown as BaseRecord;
@@ -903,12 +909,14 @@ export class TangramSession extends DurableObject<Env> {
         (await storage.get<Reception>('reception:v1'))?.status === 'interrupted') return false;
     if (needsAssignmentPreparation(entry)) return true;
     const record = entry.record;
+    const privateState = record?.queueState.privateState as StoredTrial['queueState']['privateState'];
     return entry.status === 'active' && !!record && isIncompleteTrialStatus(record.status) &&
       record.dialogueInterruption !== 'participant_paused' &&
+      !(privateState?.schemaVersion === V36_STATE_VERSION && privateState.inFlightTurn?.fault) &&
       (record.dialogueInterruption !== 'budget_exhausted' || record.options.participantRuntimeProfile === PARTICIPANT_PRODUCTION_PROFILE ||
         Boolean(record.options.participantModelPin) && this.usesLegacyParticipantAccounting()) &&
       Boolean(record.status === 'submitting' || record.queueState.errorCode || record.queueState.pendingHumanEventIds.length ||
-        (record.queueState.privateState as { deferredAiExtraction?: unknown } | undefined)?.deferredAiExtraction ||
+        privateState?.deferredAiExtraction ||
         this.trial?.getState().sessionId === record.recordId && this.trial.hasRecoveryWork?.());
   }
 

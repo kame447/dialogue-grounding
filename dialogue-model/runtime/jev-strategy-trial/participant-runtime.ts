@@ -47,8 +47,7 @@ const label = /^[A-Za-z0-9_-]{1,128}$/u;
 const faultCode = /^[a-z][a-z0-9_]{0,63}$/u;
 const flightStages = ['extract_units', 'triage', 'prestage', 'plan', 'plan_details', 'generation'] as const;
 const axes = ['stateChars', 'questions', 'maxChoices', 'bodyBytes'] as const;
-const flightBytes = (value: InFlightTurn) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
-const cacheLimit = 96 * 1024;
+export const MAX_V36_TRANSIENT_AUTO_RETRIES = 8;
 const jevImageField = /data\s*:\s*image\/|"image_url"\s*:/iu;
 function exact(value: unknown, fields: readonly string[]) {
   if (!value || Object.getPrototypeOf(value) !== Object.prototype || Reflect.ownKeys(value).length !== fields.length) return false;
@@ -123,10 +122,11 @@ type DeferredJob = { eventId: string; humanEventId: string; requestSeq: number; 
 type PublishedEvidence = { status: 'assessed' | 'unassessed'; eventId: string; quotes: QuoteId[] };
 type V36Commit = { turnIndex: number; lastEventId: string; status: 'committed'; jevTurn: { version: typeof V36_RUNTIME_VERSION; attemptNumber: number };
   aiPublic: { aiSeq: number; textSha256: string }; extractionStatus: 'pending' | PublishedEvidence['status'] };
-type InFlightFault = { kind: 'limit_paused' | 'deterministic_fault'; stage: (typeof flightStages)[number]; code: string;
-  requestHash?: string; exceeded?: readonly (typeof axes)[number][]; choiceFields?: readonly string[] };
+type FaultLocation = { stage: (typeof flightStages)[number]; code: string; requestHash?: string };
+type InFlightFault = FaultLocation & ({ kind: 'limit_paused' | 'deterministic_fault';
+  exceeded?: readonly (typeof axes)[number][]; choiceFields?: readonly string[] } | { kind: 'transient_exhausted'; attempts: number });
 type SavedReobservation = { requestHash: string; result: ReobservationResult | null };
-type InFlightTurn = { humanEventId: string; calls: Record<string, unknown>; fault: InFlightFault | null; cacheOverflow?: true;
+type InFlightTurn = { humanEventId: string; calls: Record<string, unknown>; fault: InFlightFault | null; transientRetries: number;
   semanticUnits?: SemanticUnit[]; reobservation?: SavedReobservation };
 type PlanPageMetadata = { excludedWaitingIssues?: readonly { id: string; reason: 'protected_or_non_destination' }[];
   pagedEliminatedLabels?: Readonly<Record<string, readonly string[]>>; summaryFinalistComparison?: boolean };
@@ -148,8 +148,7 @@ function checkedInFlight(state: V36PrivateState, events?: ReturnType<typeof v26E
   if (flight === null) return null;
   const event = events?.at(-1);
   if (!flight || !exact(flight, ['humanEventId', 'calls', 'fault',
-    ...['cacheOverflow', 'semanticUnits', 'reobservation'].filter(key => Object.hasOwn(flight, key))]) ||
-      Object.hasOwn(flight, 'cacheOverflow') && flight.cacheOverflow !== true ||
+    ...['transientRetries', 'semanticUnits', 'reobservation'].filter(key => Object.hasOwn(flight, key))]) ||
       typeof flight.humanEventId !== 'string' || !/^event-[1-9]\d*$/u.test(flight.humanEventId) || state.deferredAiExtraction ||
       events && (event?.id !== flight.humanEventId || event?.speaker !== 'human') ||
       !flight.calls || !exact(flight.calls, Object.keys(flight.calls))) return invalid();
@@ -183,17 +182,20 @@ function checkedInFlight(state: V36PrivateState, events?: ReturnType<typeof v26E
         Object.keys(answer.probabilities).length > 256 || Object.keys(answer.probabilities).some(key => !label.test(key))) ||
         !jevChoiceAnswersValid(value, Object.fromEntries(fields.map(([field, answer]) => [field, Object.keys(answer.probabilities!)])))) return invalid();
   }
+  const transientRetries = Object.hasOwn(flight, 'transientRetries') ? flight.transientRetries : 0;
+  if (!Number.isSafeInteger(transientRetries) || transientRetries < 0) return invalid();
   const fault = flight.fault;
   if (fault !== null && (!fault || !exact(fault, ['kind', 'stage', 'code',
-    ...['requestHash', 'exceeded', 'choiceFields'].filter(key => Object.hasOwn(fault, key))]) ||
-      !['limit_paused', 'deterministic_fault'].includes(fault.kind) || !flightStages.includes(fault.stage) ||
+    ...['requestHash', 'exceeded', 'choiceFields', 'attempts'].filter(key => Object.hasOwn(fault, key))]) ||
+      !['limit_paused', 'deterministic_fault', 'transient_exhausted'].includes(fault.kind) || !flightStages.includes(fault.stage) ||
+      (fault.kind === 'transient_exhausted' ? transientRetries < MAX_V36_TRANSIENT_AUTO_RETRIES || fault.attempts !== transientRetries + 1
+        : Object.hasOwn(fault, 'attempts')) ||
       typeof fault.code !== 'string' || !faultCode.test(fault.code) || Object.hasOwn(fault, 'requestHash') && !hash(fault.requestHash) ||
       Object.hasOwn(fault, 'exceeded') && (fault.kind !== 'limit_paused' || !Array.isArray(fault.exceeded) || !fault.exceeded.length ||
         new Set(fault.exceeded).size !== fault.exceeded.length || !fault.exceeded.every(axis => axes.includes(axis))) ||
       Object.hasOwn(fault, 'choiceFields') && (fault.kind !== 'limit_paused' || !Array.isArray(fault.choiceFields) ||
         !fault.choiceFields.every(field => typeof field === 'string' && label.test(field))))) return invalid();
-  if (flightBytes(flight) > cacheLimit) return invalid();
-  return flight;
+  return { ...flight, transientRetries };
 }
 
 export type V36PrivateState = {
@@ -259,11 +261,7 @@ export function createV36TurnRuntime(options: Options) {
   }
 
   async function updateFlight(turn: ActiveTurn, patch: Partial<InFlightTurn>) {
-    const saved = turn.cache.journal;
-    const next = { ...saved, ...patch };
-    if (flightBytes(next) <= cacheLimit - 256) turn.cache.journal = next;
-    else if (!saved.cacheOverflow) turn.cache.journal = { ...saved, cacheOverflow: true };
-    else return;
+    turn.cache.journal = { ...turn.cache.journal, ...patch };
     await saveFlight(turn);
   }
 
@@ -339,9 +337,7 @@ export function createV36TurnRuntime(options: Options) {
       async generate(request, call) {
         const messages = generationMessages(request.messages);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
-        const { text: publication, recordedProposal } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures);
-        if ((recordedProposal?.name.length ?? 0) > 200)
-          throw new JevTurnError('generation_failed');
+        const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures);
         if (publication.length > 12_000 || text.includes(own.ownImage.base64) ||
             findLocalPublicationViolations(publication, messages).length ||
             /\b(?:q_\d+_\d+_\d+|gap_\d+|observation_\d+_\w+|privateState|currentNamingAgreement|planInputMode|s-[0-9a-f]{4})\b/u.test(publication) ||
@@ -449,16 +445,24 @@ export function createV36TurnRuntime(options: Options) {
     }
     const last = input.events.at(-1);
     let trace: object = {};
+    let traceRecorded = false;
+    function recordTrace() {
+      traceRecorded = true;
+      const saved = { ...trace, version: V36_RUNTIME_VERSION, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
+        attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started } };
+      attempts.push(saved);
+      options.onJevTurnTrace?.(saved);
+    }
     try {
       const state = validate(input.privateState, input.events);
       if (!runtime || state.deferredAiExtraction || !last || last.speaker !== 'human' || last.id !== input.lastEventId || !positive(input.requestSeq)) return invalid();
       input.signal?.throwIfAborted();
       const turns = v26PublicTurns(v26Events(input.events), last.seq);
       if (cache?.eventId !== last.id) {
-        const journal = state.inFlightTurn ?? { humanEventId: last.id, calls: {}, fault: null };
+        const journal = state.inFlightTurn ?? { humanEventId: last.id, calls: {}, fault: null, transientRetries: 0 };
         cache = { eventId: last.id, journal, answers: new Map(Object.entries(journal.calls)), reobservation: journal.reobservation };
       }
-      cache.journal = { ...cache.journal, fault: null };
+      cache.journal = { ...cache.journal, fault: null, transientRetries: state.inFlightTurn?.transientRetries ?? 0 };
       active = { state, cache, signal: input.signal, sendTail: Promise.resolve() };
       await saveFlight(active);
       const { stages } = runtime;
@@ -512,42 +516,32 @@ export function createV36TurnRuntime(options: Options) {
       const stage = sent?.stage ?? recoveryStage;
       trace = { ...trace, status: aborted ? 'superseded' : 'error', errorCode: code,
         ...(!aborted && { recoveryKind: 'transient_fault', recoveryStage: stage }) };
-      if (active && !aborted && classifyTurnError(error) === 'deterministic') {
+      const retries = active?.cache.journal.transientRetries ?? 0;
+      const deterministic = classifyTurnError(error) === 'deterministic';
+      if (active && !aborted && (deterministic || retries >= MAX_V36_TRANSIENT_AUTO_RETRIES)) {
         const limitEvent: JevLimitEvent | undefined = error instanceof JevLimitError ? error.event : undefined;
-        const fault: InFlightFault = { kind: limitEvent || code === 'v34_jev_request_too_large' ? 'limit_paused' : 'deterministic_fault', stage, code,
-          ...(sent && { requestHash: sent.hash }), ...(limitEvent && { exceeded: limitEvent.exceeded,
-            choiceFields: limitEvent.choiceFields.filter(field => label.test(field)).slice(0, 128) }) };
-        const journal = { ...active.cache.journal, fault };
-        if (flightBytes(journal) > cacheLimit) {
-          // Keep the fault even if an unusually large diagnostic uses the cache's remaining space.
-          journal.calls = { ...journal.calls };
-          journal.cacheOverflow = true;
-          for (const hash of Object.keys(journal.calls).reverse()) {
-            delete journal.calls[hash];
-            if (flightBytes(journal) <= cacheLimit) break;
-          }
-        }
-        active.cache.journal = journal;
+        const location: FaultLocation = { stage, code, ...(sent && { requestHash: sent.hash }) };
+        const fault: InFlightFault = deterministic ? {
+          ...location, kind: limitEvent || code === 'v34_jev_request_too_large' ? 'limit_paused' : 'deterministic_fault',
+          ...(limitEvent && { exceeded: limitEvent.exceeded, choiceFields: limitEvent.choiceFields.filter(field => label.test(field)).slice(0, 128) }),
+        } : { ...location, kind: 'transient_exhausted', attempts: retries + 1 };
         trace = { ...trace, recoveryKind: fault.kind, recoveryStage: stage,
+          ...(fault.kind === 'transient_exhausted' && { recoveryAttempts: fault.attempts }),
           ...(fault.requestHash && { requestHash: fault.requestHash }), ...(limitEvent && { limitEvent }) };
-        try { await saveFlight(active); }
-        catch { input.signal?.throwIfAborted(); /* The queue retains the paused checkpoint and retries its storage write. */ }
+        recordTrace();
+        await updateFlight(active, { fault });
         throw new V36TurnPaused(fault);
       }
       throw error;
     } finally {
-      const cacheOverflow = active?.cache.journal.cacheOverflow;
       active = undefined;
       executing = false;
-      const saved = { ...trace, version: V36_RUNTIME_VERSION, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
-        attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started }, ...(cacheOverflow && { jevCallCacheOverflow: true }) };
-      attempts.push(saved);
-      options.onJevTurnTrace?.(saved);
+      if (!traceRecorded) recordTrace();
     }
   }
 
   return {
-    slots, initialPrivateState, runAiTurn,
+    slots, initialPrivateState, runAiTurn, clearInFlight() { cache = undefined; },
     async initializePrivateState({ signal } = {}) { return { ...initialPrivateState(), observationMemo: await loadBaseline(signal) }; },
     restorePrivateState(state: unknown, events: readonly unknown[], memoSha256: unknown) {
       const memo = memoBase(validateObservationMemo((state as V36PrivateState)?.observationMemo, own));
@@ -590,5 +584,6 @@ export function createV36TurnRuntime(options: Options) {
       return { ...state, pendingEvidence: evidence, deferredAiExtraction: null,
         judgments: [...state.judgments.slice(0, -1), { ...last, extractionStatus: evidence.status }] } satisfies V36PrivateState;
     },
-  } satisfies V26Runtime & { restorePrivateState(state: unknown, events: readonly unknown[], memoSha256: unknown): V36PrivateState };
+  } satisfies V26Runtime & { clearInFlight(): void;
+    restorePrivateState(state: unknown, events: readonly unknown[], memoSha256: unknown): V36PrivateState };
 }
