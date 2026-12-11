@@ -227,12 +227,12 @@ test("rotated token, expiry, wrong digest, unregistered signed cookie and malfor
 
 test("explicit Authorization always takes priority, with Basic cookie bootstrap limited to HTML GET", async () => {
   const f = fixture(), a = await openSession(f);
-  for (const Authorization of ["Bearer wrong", "Basic malformed", ""]) {
+  for (const Authorization of ["Bearer wrong", "Basic malformed", "", "unsupported xyz"]) {
     const denied = await f.handle(request("/admin", { ...html, Authorization, Cookie: a }));
     assert.equal(denied.status, 401);
     assert.equal(denied.headers.get("Set-Cookie"), null);
   }
-  assert.equal(f.attempts.length, 4);
+  assert.equal(f.attempts.length, 2); // The login POST and the parseable Bearer attempt.
   for (const headers of [bearer, { ...bearer, ...html, Cookie: "tangram_admin_session=invalid" },
     auth, { ...auth, Accept: "text/html, application/json" }, { ...auth, ...html, Cookie: a }]) {
     const r = await f.handle(request("/admin", headers));

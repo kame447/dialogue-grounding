@@ -2,7 +2,7 @@
 // authentication, CSRF checks, headers and routing are testable without
 // Cloudflare. Fails closed: no token (or no rate limiter) means 404.
 // GET /admin/record/<recordId>.json downloads that one full record as JSON.
-import { ADMIN_USER, checkAdmin, configuredAdminToken, tokensMatch } from "./auth.ts";
+import { ADMIN_USER, checkAdmin, configuredAdminToken, presentedToken, tokensMatch } from "./auth.ts";
 import { CLEAR_ADMIN_SESSION, issueAdminSession, readAdminCookie, verifyAdminSession } from "./session.ts";
 import type { AdminSessionPort } from "./session.ts";
 import { RECEPTIONS_LIVE_JS } from './receptions-live.ts';
@@ -515,9 +515,10 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
   if (request.method === "POST" ? !isLogout && !deletePath && !forceEndPath && !nextPath && !receptionPath && !settingsPath && !observationsPath && !rolePath && !presetPath : request.method !== "GET" && request.method !== "HEAD") return notFound();
   const addBasicSession = header?.startsWith("Basic ") && !!sessions && adminPageNavigation(request, url) && !isLogin;
   if (header !== null) {
-    // All header attempts count, even malformed credentials.
+    const presented = presentedToken(header);
+    if (presented === null) return unauthorized();
     if (!(await consume()).success) return tooMany();
-    if (await checkAdmin(header, token) !== "ok" && !isLoginCss) return unauthorized();
+    if (!await tokensMatch(presented, token)) return unauthorized();
   }
   const sessionId = header === null || addBasicSession || isLogin || isLogout
     ? await authorizedSession(cookie, sessions, token) : null;

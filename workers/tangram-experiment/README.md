@@ -67,7 +67,7 @@ npm run deploy:tangram
 
 - 認証：Worker Secret `ADMIN_TOKEN`（32文字以上のランダム値）。`Authorization: Bearer <token>`、またはBasic認証（ユーザー名 `researcher`、パスワードにトークン）で送ります。ブラウザでは `/admin/login` に同じ資格情報を入力すると、管理画面専用の Cookie でログインから30日間利用できます。画面の「ログアウト」でその端末のセッションを失効させます。`ADMIN_TOKEN` を変更すると全端末の既存セッションが使えなくなります。URLのクエリに入れたトークンは無視します。
   - Secretが未設定、32文字未満、またはレート制限のbindingがない場合、`/admin` は404を返します（fail closed）。
-  - 認証情報を伴う要求は、正誤にかかわらず同じIPから30回／60秒まで（`ADMIN_RATE_LIMIT`）。超えると429です。
+  - Basic・Bearer から認証情報を読み取れた要求、ログインの送信、無効な管理者 Cookie の提示は、同じIPから30回／60秒まで（`ADMIN_RATE_LIMIT`）。超えると429です。有効な Cookie セッションでの通常閲覧や自動更新はこの枠を消費しません。
   - 応答には `Cache-Control: no-store`、`X-Robots-Tag: noindex`、スクリプトを一切許可しないCSPを付けます。CORSは許可しません。
 - 設定：`npx wrangler secret put ADMIN_TOKEN --config workers/tangram-experiment/wrangler.jsonc`（研究者が実行）。トークンはリポジトリ・ログ・URLに書かないでください。
 - 一覧は試行（recordId）ごとで、同じブラウザでの過去の試行も表示します。更新が新しい順に1ページ100件で、状態・エラー・参照メモリ・人間役の担当種別で絞り込めます（絞り込みは表示中のページ内に適用）。「仮アンケート」列は状態（なし・下書き・提出済み）だけを示します。回答と自由記述は一覧の索引に入れず、詳細ページだけに表示します。
