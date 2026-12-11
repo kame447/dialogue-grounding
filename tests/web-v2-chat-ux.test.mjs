@@ -135,6 +135,67 @@ const RECOVERING = "応答に時間がかかっています。自動で再試行
 const manualPaths = ["/api/retry", "/api/interrupt", "/api/ai-submit"];
 const gate = () => { let release; const wait = new Promise((resolve) => { release = resolve; }); return { wait, release }; };
 
+test("v36 transient pause offers a single manual retry, then restores normal conversation", async () => {
+  const initial = { ...trial(), turnTaking: true, aiStatus: "error", replyPending: true, recoveryPaused: "transient",
+    events: [...trial().events, { id: "event-2", speaker: "human", text: "続けましょう。" }] };
+  const retry = gate();
+  const { e, calls, poll } = await ui(initial, async ({ path, body, state }) => {
+    if (path !== "/api/retry") return;
+    assert.deepEqual(body, { expectedRecordId: initial.sessionId });
+    await retry.wait;
+    state.trial = { ...initial, aiStatus: "idle", replyPending: false, recoveryPaused: undefined,
+      events: [...initial.events, { id: "event-3", speaker: "ai", text: "はい、続けましょう。" }] };
+    return { status: 200, body: state };
+  }, { tabSessionId: "mock-tab" });
+  assert.equal(e["chat-recovery-message"].textContent, "応答の自動再試行を一時停止しています。入力した内容は保持されています。");
+  const buttons = () => e["chat-recovery"].querySelectorAll("button");
+  assert.equal(buttons().length, 1);
+  const [button] = buttons();
+  assert.equal(button.getAttribute("id"), "retry-reply");
+  assert.equal(button.getAttribute("type"), "button");
+  assert.equal(button.textContent, "再試行");
+  button.focus();
+  await poll();
+  assert.equal(buttons().length, 1);
+  assert.equal(buttons()[0], button);
+  assert.equal(button.focused, true);
+  assert.equal(e["finish-conversation"].disabled, false);
+  assert.equal(e.utterance.disabled, true);
+  button.fire("click");
+  button.fire("click");
+  assert.equal(button.disabled, true);
+  assert.equal(calls.filter(call => call.path === "/api/retry").length, 1);
+  retry.release();
+  await tick();
+  assert.equal(buttons().length, 0);
+  assert.equal(e.utterance.disabled, false);
+  assert.equal(messageBodies(e).at(-1), "はい、続けましょう。");
+});
+
+test("v36 deterministic pause shows the experiment contact message and automatic retries stay manual-button free", async () => {
+  const base = { ...trial(), status: "dialogue", turnTaking: true, replyPending: true };
+  const { e, calls } = await ui({ ...base, aiStatus: "error", recoveryPaused: "paused", errorCode: "invalid_state", exceeded: ["stateChars"] });
+  assert.equal(e["chat-recovery-message"].textContent,
+    "応答を一時停止しています。入力した内容は保持されています。実験担当者にお知らせください。");
+  assert.doesNotMatch(e["chat-status"].textContent, /invalid_state|stateChars/u);
+  assert.equal(e["finish-conversation"].disabled, false);
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
+  assert.equal(calls.some(call => call.path === "/api/retry"), false);
+  for (const state of [{ ...base, aiStatus: "thinking" }, { ...base, aiStatus: "thinking", recovering: true }]) {
+    const active = await ui(state);
+    assert.equal(active.e["chat-recovery"].querySelectorAll("button").length, 0);
+  }
+});
+
+test("switching trials removes a paused trial's retry button", async () => {
+  const initial = { ...trial(), turnTaking: true, aiStatus: "error", replyPending: true, recoveryPaused: "transient" };
+  const { e, getState, poll } = await ui(initial);
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 1);
+  getState().trial = trial("next-trial");
+  await poll();
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
+});
+
 test("opening is the first ordinary AI bubble; send immediately clears, refocuses and appends before acknowledgement", async () => {
   const held = gate();
   const { e, calls } = await ui(trial(), async ({ path }) => { if (path === "/api/message") await held.wait; });
@@ -603,4 +664,17 @@ test("a start is not sent again after the reception changes or is ended", async 
     await advance(65000);
     assert.equal(startCalls(calls).length, 1);
   }
+});
+
+test("an invalid message prompts an edit and the participant can submit a shorter message", async () => {
+  const { e, calls } = await ui(trial(), ({ path, body }) =>
+    path === "/api/message" && body.text.length > 2000 ? { status: 400, body: { error: "invalid_message" } } : undefined);
+  send(e, "あ".repeat(2001));
+  await tick();
+  assert.equal(e.notice.textContent, "メッセージが長すぎるか空のため送信できませんでした。2000文字以内で入力し直してください。");
+  assert.equal(e.utterance.disabled, false);
+  send(e, "短い発話");
+  await tick();
+  assert.equal(messageCalls(calls).length, 2);
+  assert.ok(messageBodies(e).includes("短い発話"));
 });

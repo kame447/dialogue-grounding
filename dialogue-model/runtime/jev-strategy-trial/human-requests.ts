@@ -1,0 +1,195 @@
+import type { ChoiceQuestion } from "../local-grounding/jev-local-test.ts";
+import type { FigureId } from "../v26/contract.ts";
+import type { WorkTarget } from "./attention.ts";
+import type { EvidenceTable, IssueRef, QuoteId } from "./evidence.ts";
+import { choiceSet } from "./options.ts";
+
+export type RequestedWork =
+  | Readonly<{ kind: "specified"; destination: TrialWorkTarget }>
+  | Readonly<{ kind: "delegate_to_ai" | "human_selects_next" | "unspecified" }>;
+
+export type TrialWorkTarget = WorkTarget |
+  Readonly<{ kind: "public_topic"; topicId: string; quoteId: QuoteId }>;
+
+export type DirectionChoice =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "uncertain"; quoteId?: QuoteId }>
+  | Readonly<{ kind: "assent"; quoteId: QuoteId }>
+  | Readonly<{ kind: "close"; quoteId: QuoteId; initiator: "human" }>
+  | Readonly<{ kind: "advance"; quoteId: QuoteId; initiator: "human"; requestedWork: RequestedWork }>;
+
+export type RecognizedRequests = Readonly<{
+  direction: DirectionChoice;
+  affectedScope: readonly IssueRef[];
+  holds: readonly Readonly<{ issue: IssueRef; quoteId: QuoteId; kind: "hold" | "uncertain" }>[];
+  practical?: readonly Readonly<{ issue: IssueRef; quoteId: QuoteId }>[];
+}>;
+
+const MAX_CHOICES = 256;
+export const noRequests: RecognizedRequests = { direction: { kind: "none" }, affectedScope: [], holds: [] };
+
+export const issuePlanId = (issue: IssueRef, turn: number): string =>
+  issue.kind === "existing" ? issue.id : `issue_${turn}_${issue.id}`;
+
+export function sameIssue(first: IssueRef, second: IssueRef): boolean {
+  return first.kind === second.kind && first.id === second.id;
+}
+
+const ASPECT_LABELS = { whole: "全体の見立て", contrast: "他の図形との違い", orientation: "位置・向き", naming: "呼び名" } as const;
+
+export function targetLabel(target: TrialWorkTarget): string {
+  if (target.kind === "figure") return `図形 ${target.figureId}`;
+  if (target.kind === "aspect") return `図形 ${target.figureId} の別の観点（${ASPECT_LABELS[target.aspect]}）`;
+  if (target.kind === "issue") return `論点 ${target.issueId}`;
+  if (target.kind === "public_topic") return `公開の主題 ${target.quoteId}`;
+  return "次の作業を相手自身が選ぶ";
+}
+
+export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: readonly FigureId[]) {
+  const subjects: IssueRef[] = [
+    ...evidence.existingIssues.map(({ id }) => ({ kind: "existing", id } as const)),
+    ...evidence.localIssues.map(({ id }) => ({ kind: "local", id } as const)),
+  ];
+  const destinations: TrialWorkTarget[] = [
+    ...figures.map(figureId => ({ kind: "figure", figureId } as const)),
+    ...evidence.existingIssues.map(({ id }) => ({ kind: "issue", issueId: id } as const)),
+    ...evidence.localIssues.map(({ id, quoteId }) => ({
+      kind: "public_topic", topicId: issuePlanId({ kind: "local", id }, evidence.throughTurn), quoteId,
+    } as const)),
+  ];
+  const workChoices: readonly Readonly<{ work: RequestedWork; description: string }>[] = [
+    ...destinations.map(destination => ({
+      work: { kind: "specified", destination } as const,
+      description: destination.kind === "issue"
+        ? `${targetLabel(destination)}へ移るか、以前のその論点へ戻るよう求めた`
+        : `${targetLabel(destination)}へ移るよう求めた`,
+    })),
+    { work: { kind: "delegate_to_ai" }, description: "次へ移るよう求め、行き先をAIに明示的に委任した" },
+    { work: { kind: "human_selects_next" }, description: "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
+    { work: { kind: "unspecified" }, description: "次へ移るよう求め、行き先やその選択者は指定しなかった" },
+  ];
+  const directionHelp = "相手自身が明示的に求めた今の進行（以前の論点へ戻る求めを含む）を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。同じ図形にとどまったまま、細部の違いを許容して実用上の合意や呼び名で折り合いたい求めは、進行の移行（advance）ではなく none とし、practical_binding 欄で扱います。";
+  const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
+    [`uncertain_${index}`, `${quoteId} に進行の求めがあるか不明。`, { kind: "uncertain", quoteId }],
+    [`assent_${index}`, `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
+    [`close_${index}`, `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
+  ];
+  // One question holds every destination for every quote. With many open issues that passes the choice limit of one
+  // question, so then the destination moves to its own question per quote; nothing is left out.
+  const single = 1 + evidence.currentHuman.length * (3 + workChoices.length) <= MAX_CHOICES;
+  const destinationMenus = single ? [] : evidence.currentHuman.map((quoteId, index) => ({
+    field: `request_destination_${index}`,
+    menu: choiceSet<TrialWorkTarget>(
+      `${quoteId} で相手自身が行き先を指定して移るよう求めた場合に、その行き先を選んでください。求めがなければどれを選んでも使われません。`,
+      destinations.map((destination, destinationIndex) => [`destination_${destinationIndex}`, targetLabel(destination), destination] as const),
+    ),
+  }));
+  const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
+  const directions = choiceSet<DirectionChoice>(
+    directionHelp,
+    [
+      ["none", "新しい移行・終了の求めはない。", { kind: "none" }],
+      ...evidence.currentHuman.flatMap((quoteId, index): [string, string, DirectionChoice][] => [
+        ...quoteChoices(quoteId, index),
+        ...(single ? workChoices : plainWork).map(({ work, description }, workIndex): [string, string, DirectionChoice] => [
+          `advance_${index}_${workIndex}`,
+          `${quoteId} で相手自身が${description}。`,
+          { kind: "advance", initiator: "human", quoteId, requestedWork: work },
+        ]),
+        ...(single ? [] : [[
+          `advance_${index}_specified`, `${quoteId} で相手自身が行き先を指定して移るよう求めた。行き先は ${destinationMenus[index].field} で選ぶ。`,
+          { kind: "advance", initiator: "human", quoteId, requestedWork: { kind: "unspecified" } },
+        ] as [string, string, DirectionChoice]]),
+      ]),
+    ],
+  );
+  const holds = subjects.map((issue, index) => {
+    const choices = choiceSet<RecognizedRequests["holds"][number] | null>(
+      `論点候補 ${issue.id} について、相手自身がこの点をいったん置くか後で扱うよう明示的に求めたかを、公開発話から判断してください。ここでは相手の求めの有無を選び、この点を保留するかどうかは計画で選びます。`,
+      [
+        ["none", "相手からこの点を置く明示の求めはない。未確定・確認中などの状態の報告や、質問・確認・説明だけならこれを選ぶ。", null],
+        ...evidence.currentHuman.flatMap((quoteId, quoteIndex) => [
+          [`hold_${quoteIndex}`, `${quoteId} で相手自身がこの点をいったん置くか後で扱うよう明示的に求めた。`, { kind: "hold" as const, issue, quoteId }],
+          [`uncertain_${quoteIndex}`, `${quoteId} で相手自身がこの点を置くか後で扱うよう明示的に求めたか、公開発話からは判断できない。`, { kind: "uncertain" as const, issue, quoteId }],
+        ] as const),
+      ],
+    );
+    const scope: ChoiceQuestion = {
+      type: "choice",
+      instructions: `方向の選択が人からの移行の求めで、${issue.id} 自体が行き先ではないと仮定してください。その求めに、この論点を未決のまま置くことも含まれますか。`,
+      criteria: { unspecified: "この論点を置くことは、その求めからは確定しない。", included: "この論点を置くことは、相手が求めた範囲に入る。" },
+    };
+    return { issue, field: `hold_binding_${index}`, scopeField: `affected_scope_${index}`, choices, scope };
+  });
+  const practical = subjects.flatMap((issue, index) => {
+    // A local candidate's target is decided in the same call. Existing multi-target issues cannot take P5.
+    if (!evidence.currentHuman.length || (issue.kind === "existing" &&
+        evidence.existingIssues.find(({ id }) => id === issue.id)?.figures.length !== 1)) return [];
+    const menu = choiceSet<NonNullable<RecognizedRequests["practical"]>[number] | null>(
+      `論点候補 ${issue.id} について、相手が細部のズレを認めたうえで、作業に足りる理解や呼び名で先に折り合うよう求めたかを選んでください。`,
+      [
+        ["none", "相手は先に妥協を求めていない。単なる一致の説明や、AIが先に示した妥協への受容もここに含む。", null],
+        ...evidence.currentHuman.map((quoteId, quoteIndex) => [
+          `practical_${quoteIndex}`, `${quoteId} で相手が残るズレを認め、作業に足りる理解や呼び名で進むことを自分から求めた。`, { issue, quoteId },
+        ] as const),
+      ],
+    );
+    return [{ field: `practical_binding_${index}`, menu }];
+  });
+  const questions: Record<string, ChoiceQuestion> = {
+    request_direction: directions.question,
+    ...Object.fromEntries(destinationMenus.map(({ field, menu }) => [field, menu.question])),
+    ...Object.fromEntries(holds.flatMap(row => [[row.field, row.choices.question], [row.scopeField, row.scope]])),
+    ...Object.fromEntries(practical.map(({ field, menu }) => [field, menu.question])),
+  };
+  function decode(answers: Readonly<Record<string, string>>): RecognizedRequests {
+    let direction = directions.byLabel[answers.request_direction];
+    const specified = /^advance_(\d+)_specified$/u.exec(answers.request_direction);
+    if (specified && direction.kind === "advance") {
+      const destination = destinationMenus[Number(specified[1])].menu.byLabel[answers[destinationMenus[Number(specified[1])].field]];
+      direction = { ...direction, requestedWork: { kind: "specified", destination } };
+    }
+    const compromises = practical.flatMap(({ field, menu }) => {
+      const value = menu.byLabel[answers[field]];
+      return value ? [value] : [];
+    });
+    return {
+      direction,
+      ...(compromises.length && { practical: compromises }),
+      holds: holds.flatMap(row => {
+        const value = row.choices.byLabel[answers[row.field]];
+        return value ? [value] : [];
+      }),
+      affectedScope: direction.kind === "advance" ? holds.flatMap(({ issue, scopeField }) => {
+        const work = direction.requestedWork;
+        const id = issuePlanId(issue, evidence.throughTurn);
+        const namesThisIssue = work.kind === "specified" && (
+          work.destination.kind === "issue" && work.destination.issueId === id ||
+          work.destination.kind === "public_topic" && work.destination.topicId === id
+        );
+        return !namesThisIssue && answers[scopeField] === "included" ? [issue] : [];
+      }) : [],
+    };
+  }
+  return { questions, decode };
+}
+
+/** The approved fallback only preserves a scoped, explicit hold on an existing issue. */
+export function buildUnavailableRequestChoices(evidence: EvidenceTable) {
+  const unbound: RecognizedRequests = {
+    ...noRequests,
+    direction: { kind: "uncertain" },
+  };
+  return choiceSet<RecognizedRequests>(
+    "前段の依頼判定が利用できません。既存論点の保留を相手自身が明示した場合は、その対象と公開根拠を選んでください。",
+    [
+      ["none", "既存論点を保留せよという明示の求めはない。", noRequests],
+      ["uncertain", "既存論点の保留の求めがあったか判断できない。", unbound],
+      ...evidence.existingIssues.flatMap(({ id }, issueIndex) => evidence.currentHuman.map((quoteId, quoteIndex) => [
+        `hold_${issueIndex}_${quoteIndex}`,
+        `${quoteId} で相手自身が既存論点 ${id} の保留を求めた。`,
+        { ...noRequests, holds: [{ issue: { kind: "existing", id }, quoteId, kind: "hold" }] },
+      ] as const)),
+    ],
+  );
+}

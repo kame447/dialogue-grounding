@@ -1,4 +1,6 @@
 import { ParticipantUsageLedger } from './participant-usage.ts';
+import { isV36ParticipantProfile, V36_PARTICIPANT_PROFILE } from '../jev-strategy-trial/contract.ts';
+import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record } from '../jev-strategy-trial/participant-runtime.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE, PARTICIPANT_USAGE_ONLY, type ParticipantUsageOnly } from './participant-usage-policy.ts';
 // Node loopback only. Explicit private configuration; never an assignment method.
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -74,10 +76,11 @@ export type JevResearchOptions<Ledger extends JevResearchLedger = RunBudget> = R
   jevDecision: JevDecisionClient; localGrounding: JevTurnLocalOptions; ledger: Ledger; technicalTrial?: AdaptiveRepairTrial;
   generationRetryVersion?: GenerationRetryVersion;
   v26?: Readonly<{ planTransport: PlanTransport; participantDialogueProfile?: V26ParticipantProfileId }>;
+  v36?: Readonly<{ jev: import('../jev-strategy-trial/turn.ts').TrialTurnPorts['jev']; participantDialogueProfile: typeof V36_PARTICIPANT_PROFILE }>;
   postGenerationCheck?: PostGenerationCheck;
   newTrialAgreeNameScopeVersion?: JevTurnOptions["newTrialAgreeNameScopeVersion"]; pinnedVersions?: ParticipantJevVersionPin }>;
 type SelectedJevResearchOptions = JevResearchOptions<JevResearchLedger> & {
-  namingRestoreVersion?: typeof AI_NAME_ACCEPTANCES_V1; participantPrompts?: true; v26ProfileSha256?: string };
+  namingRestoreVersion?: typeof AI_NAME_ACCEPTANCES_V1; participantPrompts?: true; v26ProfileSha256?: string; v36ProfileSha256?: string };
 export class ParticipantJevError extends Error {
   readonly code: string;
   constructor(code: 'invalid_config' | 'wrong_own_material' | 'initialization_failed' | 'model_mismatch') {
@@ -168,6 +171,22 @@ export function selectParticipantJev(restore: any, provided: unknown, context: {
 }): SelectedJevResearchOptions | null {
   try {
     const marker = restore?.options?.jevResearch;
+    if (provided !== null && typeof provided === 'object' && Object.hasOwn(provided, 'v36')) {
+      const v = data(provided, ['profile', 'observer', 'jevDecision', 'localGrounding', 'ledger', 'v36']);
+      const profile = checkedProfile(v.profile);
+      const { jev, participantDialogueProfile } = data(v.v36, ['jev', 'participantDialogueProfile']);
+      const observer = v.observer as ObservationObserver;
+      if (!isV36ParticipantProfile(participantDialogueProfile) || !context.referenceMemory ||
+          !STRATEGIES.includes(context.strategy) || context.legacy.some(value => value != null) ||
+          context.style !== profile.utteranceStyle || !(v.ledger instanceof ParticipantUsageLedger) ||
+          v.ledger.snapshot().pin.schemaVersion !== 'participant_model_pin_v3' ||
+          typeof observer?.observeAll !== 'function' || typeof observer.reobserve !== 'function' || typeof jev !== 'function') return invalid();
+      const v36ProfileSha256 = v36ParticipantProfileHash(profile);
+      if (restore) validateV36Record(restore, context.strategy, v36ProfileSha256);
+      return { profile, observer, jevDecision: v.jevDecision as JevDecisionClient, localGrounding: v.localGrounding as JevTurnLocalOptions,
+        ledger: v.ledger, v36: { jev: jev as NonNullable<JevResearchOptions['v36']>['jev'], participantDialogueProfile }, v36ProfileSha256 };
+    }
+    if (restore && hasV36RecordMarker(restore)) return invalid();
     // Only a v26 configuration is read before the old checks; every other path keeps its original order.
     if (provided !== null && typeof provided === 'object' && Object.hasOwn(provided, 'v26')) {
       const v = data(provided, ['profile', 'observer', 'jevDecision', 'localGrounding', 'ledger', 'v26']);

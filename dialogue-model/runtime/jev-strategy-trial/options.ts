@@ -1,0 +1,251 @@
+import type { ChoiceQuestion } from "../local-grounding/jev-local-test.ts";
+import type { FigureId } from "../v26/contract.ts";
+import type { EvidenceTable, IssueEvidenceLink, IssueRef, IssueRelation, LocalIssueId, QuoteId, QuoteRef } from "./evidence.ts";
+import type { IssueAspect } from "./memory.ts";
+import type { projectProgressInput } from "./progress.ts";
+
+export type ChoiceSet<T> = Readonly<{
+  question: ChoiceQuestion;
+  byLabel: Readonly<Record<string, T>>;
+}>;
+
+export function choiceSet<T>(instructions: string, options: Iterable<readonly [string, string, T]>): ChoiceSet<T> {
+  const rows = [...options];
+  return {
+    question: { type: "choice", instructions, criteria: Object.fromEntries(rows.map(([id, text]) => [id, text])) },
+    byLabel: Object.fromEntries(rows.map(([id, , value]) => [id, value])),
+  };
+}
+
+const relationCriteria: Readonly<Record<IssueRelation, string>> = {
+  unrelated: "この引用は論点に関係しない。",
+  continues: "この論点の説明・質問・回答の途中にある。",
+  raises_issue: "この論点に、いま扱いを考えるべき具体的な未解決点が表れた。",
+  possible_resolution: "この論点の解消を検討できる公開の根拠である。",
+  uncertain: "関連はあり得るが位置づけを判断できない。",
+};
+
+type RelationQuestion = Readonly<{ issue: IssueRef; quoteId: QuoteId; question: ChoiceQuestion }>;
+
+export function buildIssueRelationQuestions(evidence: EvidenceTable): Readonly<Record<string, RelationQuestion>> {
+  const currentHumanTurns = new Set(evidence.currentHuman.map(id => evidence.quotes[id]?.turn));
+  const quoteIds = Object.values(evidence.quotes).flatMap(quote =>
+    quote && (quote.id === evidence.latestAi || (quote.speaker === "human" && currentHumanTurns.has(quote.turn)))
+      ? [quote.id] : []);
+  return Object.fromEntries(evidence.existingIssues.flatMap(({ id, point }, index) => quoteIds.map(quoteId => [
+    `link_${index}_${quoteId}`,
+    {
+      issue: { kind: "existing", id },
+      quoteId,
+      question: {
+        type: "choice",
+        instructions: `公開引用 ${quoteId} と既存論点 ${id}（${point}）との関係を選んでください。同じ引用を別の論点へも結べます。`,
+        criteria: relationCriteria,
+      },
+    } satisfies RelationQuestion,
+  ])));
+}
+
+export function buildSavedRelinkQuestions(evidence: EvidenceTable, projected: ReturnType<typeof projectProgressInput>) {
+  const latestAi = evidence.latestAi && evidence.quotes[evidence.latestAi];
+  const projectedIds = projected.progress.issueFacts.flatMap(({ trial }) =>
+    (trial?.attempts ?? []).flatMap(({ attempt }) => [
+      ...attempt.evidence, ...("origin" in attempt && attempt.origin?.kind === "human" ? attempt.origin.evidence : []),
+    ]));
+  const cited = new Set([...evidence.existingIssues.flatMap(issue => issue.evidence), ...projectedIds]);
+  const older = [...cited].flatMap(id => {
+    const quote = projected.quotes[id];
+    return quote && latestAi && id !== latestAi.id && quote.turn <= latestAi.turn ? [quote] : [];
+  });
+  const rows = evidence.existingIssues.flatMap(({ id, point, evidence: saved }, index) => {
+    const alreadyLinked = new Set(saved);
+    const candidates = older.filter(quote => !alreadyLinked.has(quote.id));
+    if (!candidates.length) return [];
+    const field = `relink_saved_${index}`;
+    const menu = choiceSet<QuoteRef | null>(
+      `今の公開発話で指示対象などが訂正され、以前の公開引用を論点 ${id}（${point}）へ新たに結ぶ必要がある場合は1件選ぶ。`,
+      [["none", "旧引用を新たに結ばない。", null], ...candidates.map(quote => [quote.id, quote.id, quote] as const)],
+    );
+    return [{ id, field, menu }];
+  });
+  return {
+    questions: Object.fromEntries(rows.map(({ field, menu }) => [field, menu.question])),
+    decode: (choices: Readonly<Record<string, string>>) => rows.flatMap(({ id, field, menu }) => {
+      const quote = menu.byLabel[choices[field]];
+      return quote ? [{ quote, link: { issue: { kind: "existing", id }, quoteId: quote.id, relation: "continues" } as const }] : [];
+    }),
+  };
+}
+
+export type IssueRelationAssessment = Readonly<{
+  status: "ok";
+  assessed: readonly Readonly<Pick<IssueEvidenceLink, "issue" | "quoteId">>[];
+  quoteLinks: readonly IssueEvidenceLink[];
+} | { status: "unavailable" }>;
+
+export function readIssueRelations(
+  offered: Readonly<Record<string, RelationQuestion>>, choices: Readonly<Record<string, string>>,
+): IssueRelationAssessment {
+  const assessed: Pick<IssueEvidenceLink, "issue" | "quoteId">[] = [];
+  const quoteLinks: IssueEvidenceLink[] = [];
+  for (const [name, { issue, quoteId }] of Object.entries(offered)) {
+    const relation = choices[name] as IssueRelation;
+    if (!Object.hasOwn(relationCriteria, relation)) throw new TypeError("invalid_v34_issue_relation_choice");
+    assessed.push({ issue, quoteId });
+    if (relation !== "unrelated") quoteLinks.push({ issue, quoteId, relation });
+  }
+  return { status: "ok", assessed, quoteLinks };
+}
+
+export function canLeaveBackgroundIssue(
+  assessment: IssueRelationAssessment, issueId: string, currentHuman: readonly QuoteId[],
+): boolean {
+  if (assessment.status !== "ok" || !currentHuman.length) return false;
+  const forIssue = ({ issue }: Pick<IssueEvidenceLink, "issue">) => issue.kind === "existing" && issue.id === issueId;
+  const assessed = new Set(assessment.assessed.filter(forIssue).map(row => row.quoteId));
+  const related = new Set(assessment.quoteLinks.filter(forIssue).map(row => row.quoteId));
+  return currentHuman.every(id => assessed.has(id) && !related.has(id));
+}
+
+/** What the issue is about. It tells an in-figure advance which different question to move to. */
+export const ISSUE_ASPECTS = ["whole", "contrast", "orientation", "naming", "other"] as const satisfies readonly IssueAspect[];
+export const newIssueAspectChoices = choiceSet<IssueAspect>(
+  "この候補の論点が扱う観点を選んでください。",
+  [
+    ["whole", "図形全体の見立て。", "whole"],
+    ["contrast", "他の図形との違い。", "contrast"],
+    ["orientation", "位置や向き。", "orientation"],
+    ["naming", "呼び名。", "naming"],
+    ["other", "それ以外。", "other"],
+  ],
+);
+
+export type GapSource = "explicit" | "suspected";
+/**
+ * Unspoken gaps are the AI's own noticing against its own observations. A plain word search, small talk or a
+ * partner's single, matching description is not a gap.
+ */
+export const newGapChoices = choiceSet<GapSource | null>(
+  "相手の発話と自分側の観察・比較を照らし、まだそろっていないズレがあるかを選んでください。段取り・雑談・相づち、素直に一つへ噛み合うやりとり、単なる語探しや命名探索、個人的な確信不足だけならズレなしです。",
+  [
+    ["none", "ズレなし。この候補を論点にしない。", null],
+    ["explicit", "会話の中で、食い違いや疑問が明示されている。", "explicit"],
+    ["unnarrowed", "相手の説明が一区切りついたが、手元の候補が二つ以上あり一つに絞れない。", "suspected"],
+    ["mismatch", "相手の説明と自側の見え方・向きが食い違っていそうだが、まだ言われていない。", "suspected"],
+    ["doubtful", "別の図形を指していそう、または前提の共有が怪しいが、まだ言われていない。", "suspected"],
+  ],
+);
+
+export type RecognizedNewIssue = Readonly<{
+  id: LocalIssueId;
+  gap: GapSource;
+  aspect: IssueAspect;
+  quoteId: QuoteId;
+  /** Candidate quotes merged into this issue. The first is the one Jev picked as the trigger. */
+  evidence: readonly QuoteId[];
+  figures: readonly FigureId[] | null;
+}>;
+
+/**
+ * Keep only candidates Jev judged to be gaps. Fragments of one utterance that concern the same figures are one
+ * issue; the widest span leads and the others stay as evidence.
+ */
+export function readNewIssues(
+  evidence: EvidenceTable, gapLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
+  aspectLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
+  ownTargets: Readonly<Partial<Record<LocalIssueId, readonly FigureId[] | null>>>,
+): readonly RecognizedNewIssue[] {
+  const picked = evidence.localIssues.flatMap(({ id, quoteId }) => {
+    const gapLabel = gapLabels[id];
+    const aspectLabel = aspectLabels[id];
+    if (!gapLabel || !Object.hasOwn(newGapChoices.byLabel, gapLabel) ||
+        !aspectLabel || !Object.hasOwn(newIssueAspectChoices.byLabel, aspectLabel)) throw new TypeError("invalid_v34_issue_kind_choice");
+    const gap = newGapChoices.byLabel[gapLabel];
+    return gap ? [{ id, gap, aspect: newIssueAspectChoices.byLabel[aspectLabel], quoteId, figures: ownTargets[id] ?? null }] : [];
+  });
+  const groups = new Map<string, typeof picked>();
+  for (const row of picked) {
+    const quote = evidence.quotes[row.quoteId]!;
+    // Fragments of one utterance about the same candidates are one issue, however Jev labelled the aspect of each.
+    const key = JSON.stringify(row.figures === null
+      ? [quote.turn, row.gap, row.aspect, null]
+      : [quote.turn, row.gap, [...new Set(row.figures)].sort()]);
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const leads = [...groups.values()].map(rows => {
+    const widest = rows.reduce((best, row) => {
+      const a = evidence.quotes[best.quoteId]!;
+      const b = evidence.quotes[row.quoteId]!;
+      return b.end - b.start > a.end - a.start ? row : best;
+    });
+    // The widest span leads, but a concrete aspect beats "other" from a narrower fragment.
+    const aspect = widest.aspect === "other" ? rows.find(row => row.aspect !== "other")?.aspect ?? "other" : widest.aspect;
+    return { ...widest, aspect, evidence: [widest.quoteId, ...rows.filter(row => row !== widest).map(row => row.quoteId)] };
+  });
+  // A part of an utterance that a wider flagged span already covers is not a separate issue when it names no figures of
+  // its own, when the whole is an explicit mismatch, or when it is the same kind of gap about overlapping figures.
+  const spanOf = (row: RecognizedNewIssue) => evidence.quotes[row.quoteId]!;
+  const absorbedBy = (child: RecognizedNewIssue) => leads.find(parent => {
+    if (parent === child) return false;
+    const outer = spanOf(parent), inner = spanOf(child);
+    const contained = outer.turn === inner.turn && outer.start <= inner.start && inner.end <= outer.end &&
+      (outer.start < inner.start || inner.end < outer.end);
+    if (!contained) return false;
+    const overlap = !!parent.figures && !!child.figures && child.figures.some(id => parent.figures!.includes(id));
+    return child.figures === null || parent.gap === "explicit" || (parent.gap === child.gap && (parent.figures === null || overlap));
+  });
+  const parents = new Map<RecognizedNewIssue, RecognizedNewIssue>();
+  for (const child of leads) {
+    let top = absorbedBy(child);
+    while (top && absorbedBy(top)) top = absorbedBy(top);
+    if (top) parents.set(child, top);
+  }
+  // The one issue keeps the narrower candidate set of what it absorbed: a wide parent (or one without figures) does not
+  // blur parts that already singled out fewer candidates. Several parts name the union of their candidates.
+  return leads.filter(row => !parents.has(row)).map(row => {
+    const absorbed = leads.filter(child => parents.get(child) === row);
+    const inside = absorbed.flatMap(child => child.figures?.length && (row.figures === null || child.figures.every(id => row.figures!.includes(id))) ? [child.figures] : []);
+    const order = (id: FigureId) => row.figures?.indexOf(id) ?? 0;
+    const union = [...new Set(inside.flat())].sort((a, b) => order(a) - order(b));
+    const figures = union.length && (row.figures === null || union.length < row.figures.length) ? union : row.figures;
+    const evidenceIds = [...new Set([...row.evidence, ...absorbed.flatMap(child => child.evidence)])];
+    // A suspected gap that absorbs an explicit mismatch is no longer only the AI's own noticing: the partner said it.
+    const explicit = row.gap === "suspected" ? absorbed.find(child => child.gap === "explicit") : undefined;
+    if (explicit) {
+      return { ...row, gap: "explicit" as const, quoteId: explicit.quoteId, aspect: explicit.aspect === "other" ? row.aspect : explicit.aspect, figures,
+        evidence: [explicit.quoteId, ...evidenceIds.filter(id => id !== explicit.quoteId)] };
+    }
+    return { ...row, figures, evidence: evidenceIds };
+  });
+}
+
+export type ResolutionBasis = readonly [QuoteId, ...QuoteId[]];
+
+export function resolutionBases(evidence: EvidenceTable): Readonly<Record<string, ResolutionBasis>> {
+  const bases = new Map<string, ResolutionBasis>();
+  const add = (ids: readonly QuoteId[], onlyNew = false) => {
+    const [first, ...rest] = [...new Set(ids)].filter(id => Object.hasOwn(evidence.quotes, id));
+    if (!first) return;
+    const key = [first, ...rest].sort().join("_");
+    if (!onlyNew || !bases.has(key)) bases.set(key, [first, ...rest]);
+  };
+  for (const quote of Object.values(evidence.quotes)) {
+    if (quote) add([quote.id]);
+  }
+  for (const issue of evidence.existingIssues) add(issue.evidence);
+  const combined: QuoteId[][] = [];
+  for (const issue of evidence.existingIssues) {
+    const resolvingQuotes = evidence.links.filter(link =>
+      link.issue.kind === "existing" && link.issue.id === issue.id && link.relation === "possible_resolution",
+    ).map(({ quoteId }) => quoteId);
+    add(resolvingQuotes);
+    if (issue.evidence.length && resolvingQuotes.length) combined.push([...issue.evidence, ...resolvingQuotes]);
+  }
+  for (const pair of evidence.qa) {
+    for (const answer of [...(pair.previousAnswers ?? []), ...(pair.answer ? [pair.answer] : [])]) {
+      add([pair.questionQuoteId, ...(answer.polarity === "mixed" ? [answer.yesQuoteId, answer.noQuoteId] : [answer.quoteId])]);
+    }
+  }
+  for (const ids of combined) add(ids, true);
+  return Object.fromEntries([...bases.values()].map((value, index) => [`basis_${index}`, value]));
+}

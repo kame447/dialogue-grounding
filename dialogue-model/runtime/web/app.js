@@ -164,6 +164,7 @@ const contact = document.querySelector?.('meta[name="participant-contact"]')?.co
 // server's private records, never on the page.
 const STOPPED = "進行を確認できません。実験担当者にお知らせください。";
 const errors = {
+  invalid_message: "メッセージが長すぎるか空のため送信できませんでした。2000文字以内で入力し直してください。",
   trial_unavailable: "試行を開始できませんでした。" + contact,
   reception_not_approved: "この画面を開いたまま、開始の案内があるまでお待ちください。",
   protocol_unconfigured: "この画面を開いたまま、開始の案内があるまでお待ちください。",
@@ -227,16 +228,20 @@ const trialCompleted = () => resultsReady() || Boolean(submitted() && (current?.
 const resultsUnlocked = () => resultsReady() && current?.resultLocked !== true && ["submitted", "unavailable"].includes(surveyAvailability());
 const participantStage = () => resolveStage({ localStage, reviewStage, submitted: submitted(), completed: trialCompleted(), survey: surveyAvailability() });
 const chatOpen = () => dialogueOpen() && participantStage() === "chat";
-const canEditComposer = () => chatOpen() && !reviewing;
-const canSendMessage = () => canEditComposer() && !working && !dialogueStopped() && !openingPending() && !awaitingOpening();
+const canEditComposer = () => chatOpen() && !reviewing &&
+  !(current?.turnTaking === true && (current?.replyPending === true || unconfirmedMessage()));
+const canSendInChat = () => chatOpen() && !reviewing && !working && !dialogueStopped() && !openingPending() && !awaitingOpening();
+const canSendMessage = () => canEditComposer() && canSendInChat();
 const aiThinking = () => current?.recovering === true || current?.aiStatus === "thinking" || serverBusy;
+const recoveryPause = () => current?.turnTaking === true && ["transient", "paused"].includes(current.recoveryPaused)
+  ? current.recoveryPaused : null;
 // The current naming task identifies its trial by sessionId and withholds
 // all events while its generated greeting is pending. A legacy trialId can
 // have an empty history while it is already processing dialogue.
 const awaitingOpening = () => dialogueOpen() && typeof current.sessionId === "string" &&
   events().length === 0 && (aiThinking() || current.aiStatus === "error");
 const unconfirmedMessage = () => pending.some((item) => item.status !== "rejected");
-const dialogueSettled = () => dialogueOpen() && !aiThinking() && current?.aiStatus !== "error" &&
+const dialogueSettled = () => dialogueOpen() && !aiThinking() && (current?.aiStatus !== "error" || recoveryPause()) &&
   !dialogueStopped() && !openingPending() && !sending && !unconfirmedMessage();
 const canFinishConversation = () => chatOpen() && dialogueSettled() && !working && Boolean(scene()?.shapes?.length);
 function svgNode(tag, attributes = {}) {
@@ -252,6 +257,7 @@ function closeDialog(id, restore = true) {
 }
 function resetLocal() {
   clearOpeningDisplay();
+  renderRetryButton(false);
   closeDialog("name-dialog", false);
   closeDialog("confirm-dialog", false);
   localStage = "chat"; reviewStage = null; resetSurvey();
@@ -546,6 +552,25 @@ const chatWaiting = () => dialogueOpen() && !dialogueStopped() &&
 // Polling and retry attempts may report activity without adding a public event.
 const progressSignature = () => JSON.stringify([trialIdentity(current), events().findLast((event) => event.speaker === "ai")?.id,
   submitted(), current?.aiSubmitted, trialCompleted()]);
+let retryButton = null;
+function renderRetryButton(showRetry) {
+  if (!showRetry) {
+    if (!retryButton) return;
+    if (typeof retryButton.remove === "function") retryButton.remove();
+    else $("chat-recovery").replaceChildren($("chat-recovery-message"));
+    retryButton = null;
+    return;
+  }
+  if (!retryButton) {
+    retryButton = document.createElement("button");
+    retryButton.setAttribute("id", "retry-reply");
+    retryButton.setAttribute("type", "button");
+    retryButton.textContent = "再試行";
+    retryButton.addEventListener("click", retryReply);
+    $("chat-recovery").append(retryButton);
+  }
+  retryButton.disabled = working || aiThinking();
+}
 function renderProgress() {
   const starting = Boolean(openingStart || serverStarting);
   const awaited = !reviewing && (starting || pendingSubmission || chatDisconnected ||
@@ -599,13 +624,17 @@ function renderProgress() {
     : current?.recovering === true
     ? "応答に時間がかかっています。自動で再試行しています。入力した内容は保持されています。"
     : "応答に時間がかかっています。入力した内容は保持されています。";
-  const message = reviewing ? "" : dialogueOpen() && dialogueStopped() ? "会話を中断しました。"
+  const pause = recoveryPause();
+  const message = reviewing ? "" : pause === "transient" ? "応答の自動再試行を一時停止しています。入力した内容は保持されています。"
+    : pause === "paused" ? "応答を一時停止しています。入力した内容は保持されています。実験担当者にお知らせください。"
+    : dialogueOpen() && dialogueStopped() ? "会話を中断しました。"
     : chatStalled && (chatWaiting() || submitted()) ? delayed
     : chatStalled && chatDisconnected ? "接続の回復を待っています。"
     : chatWaiting() && retryingMessage ? "送信を確認できなかったため、入力を保持して送り直しています。"
     : chatWaiting() && current?.aiStatus === "error" ? "応答を待っています。この画面のままお待ちください。" : "";
   $("chat-recovery").hidden = !message || !chatOpen();
   $("chat-recovery-message").textContent = chatOpen() ? message : "";
+  renderRetryButton(!reviewing && chatOpen() && pause === "transient");
   const status = $("chat-status");
   const statusMessage = chatOpen() ? message || (announceWait ? "相手の返答を待っています" : "") : "";
   if (status.textContent !== statusMessage) status.textContent = statusMessage;
@@ -820,7 +849,7 @@ async function boundedRequest(path, body, timeoutMs = MESSAGE_ACK_MS, sessionId)
 }
 const nextMessage = () => pending.find((item) => item.status === "queued");
 const messageScopeIsCurrent = (item) => item.recordId === current?.sessionId && item.sessionId === (requestSession() ?? null);
-const canDrainMessages = () => canSendMessage() && document.visibilityState !== "hidden";
+const canDrainMessages = () => canSendInChat() && document.visibilityState !== "hidden";
 function scheduleMessageDrain() {
   clearTimeout(messageRetryTimer);
   const item = nextMessage();
@@ -1428,6 +1457,16 @@ $("utterance").addEventListener("keydown", (event) => {
   if (!event.repeat) $("chat").requestSubmit();
 });
 $("finish-conversation").addEventListener("click", () => changeStage("names"));
+function retryReply() {
+  if (reviewing || !chatOpen() || recoveryPause() !== "transient" || working || aiThinking()) return;
+  const epoch = generation;
+  const expectedRecordId = current.sessionId;
+  const session = requestSession();
+  void operate(async () => {
+    const state = await boundedRequest("/api/retry", { expectedRecordId }, MESSAGE_ACK_MS, session);
+    if (epoch === generation && current?.sessionId === expectedRecordId) return state;
+  });
+}
 $("back-to-chat").addEventListener("click", () => changeStage("chat"));
 $("name-form").addEventListener("submit", (event) => {
   event.preventDefault();

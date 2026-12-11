@@ -54,7 +54,7 @@ type AdapterOptions = Readonly<{ memo?: ObservationMemo; chat?: Chat; observer?:
 
 /** The same scripted dependencies as the 2.0 adapter, with the v27 (or v28 / v29) runtime and its per-question Q classification. Every
  * claim comes from the production path: no AI claim is added by the adapter (v28 records the AI's name proposal itself). */
-const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION |
+export const roleHistoryAdapterFor = (runtimeVersion: typeof V27_RUNTIME_VERSION | typeof V28_RUNTIME_VERSION | typeof V29_RUNTIME_VERSION |
   typeof V30_RUNTIME_VERSION,
   { memo = observationMemo, chat = scriptedChat, observer: observerFor }: AdapterOptions = {}): ReplayAdapter => ({
   createRuntime({ strategy, transport }) {

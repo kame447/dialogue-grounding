@@ -30,6 +30,7 @@ import { hasUnifiedJudgment, isV26ParticipantProfile, isV27Runtime, v26FinalInst
 import { v26FailedDeferredExtraction } from "../v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
+import { createV36TurnRuntime, MAX_V36_TRANSIENT_AUTO_RETRIES, V36TurnPaused, v36RecordOptions } from "../jev-strategy-trial/participant-runtime.ts";
 
 export const VERSION = 2;
 const SCRIPTED_OPENING = "まず、どの図形から話しましょうか？";
@@ -162,7 +163,7 @@ export async function createNamingTaskV2({
     ? (restore?.queueState?.events?.[0]?.text === LEGACY_SCRIPTED_OPENING_TEXT ? LEGACY_SCRIPTED_OPENING_TEXT : SCRIPTED_OPENING_TEXT)
     : SCRIPTED_OPENING;
   const generatedOpening = openingMode === undefined && isGenerationV17(jev?.generationRetryVersion);
-  const dialogueRecoveryEnabled = !!jev && !allowsOrientationFallback(jev.generationRetryVersion);
+  const dialogueRecoveryEnabled = !!jev && (Boolean(jev.v36) || !allowsOrientationFallback(jev.generationRetryVersion));
   let dialogueInterruption = restore?.dialogueInterruption;
   if (restore && Object.hasOwn(restore, "dialogueInterruption") &&
       ((!dialogueRecoveryEnabled && !(legacyMeter && dialogueInterruption === "budget_exhausted")) ||
@@ -206,14 +207,19 @@ export async function createNamingTaskV2({
   const usage = jev?.ledger instanceof ParticipantUsageLedger ? jev.ledger : null;
   const v26Profile = jev?.v26?.participantDialogueProfile;
   const v26 = isV26ParticipantProfile(v26Profile) ? jev.v26 : null;
+  const v36 = jev?.v36;
   const v26Versions = v26 ? v26RecordOptions(v26Profile) : null;
-  const roleHistory = isV27Runtime(v26Versions?.runtimeVersion) || hasUnifiedJudgment(v26Versions?.runtimeVersion);
-  const deferredExtraction = Boolean(v26) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
+  const roleHistory = Boolean(v36) || isV27Runtime(v26Versions?.runtimeVersion) || hasUnifiedJudgment(v26Versions?.runtimeVersion);
+  const deferredExtraction = Boolean(v26 || v36) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
   const deferredTimings = deferredExtraction && Array.isArray(restore?.deferredAiExtractionTimings)
     ? clone(restore.deferredAiExtractionTimings) : [];
   let administrativelyInterrupted = false;
   let pendingPublicationId = null, publicationAtMs = null, deferredSaveFailed = false;
   let deferredCompletion = null;
+  let v36InFlight = v36 && !restore?.queueState?.closed ? restore?.queueState?.privateState?.inFlightTurn ?? null : null;
+  const v36Paused = () => Boolean(v36InFlight?.fault);
+  // Older v36 checkpoints used this marker for a system fault. Drop that marker on their next write.
+  if (v36Paused() && dialogueInterruption === "participant_paused") dialogueInterruption = undefined;
   if (jev && restore && !usage) restoreParticipantJevLedger(jev.ledger, restore.jevLedger);
   if (dialogueInterruption === "budget_exhausted") {
     if (legacyMeter) dialogueInterruption = undefined;
@@ -254,7 +260,19 @@ export async function createNamingTaskV2({
   };
   // v26 builds its own runtime here; createDialogueV2 (dialogue-v2.mjs) is left byte-identical for the old S4 prompt-source manifest.
   if (v26 && (!referenceMemory || activeDecision || decisionShadowClient || grounding || !jev.localGrounding)) throw new NamingTaskError("invalid_options");
-  const dialogue = v26 ? createV26TurnRuntime({
+  const dialogue = v36 ? createV36TurnRuntime({
+    own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
+      ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })) },
+    strategy, client: trackingClient, observer: jev.observer, jev: v36.jev,
+    profileSha256: jev.v36ProfileSha256, timeouts: jev.profile.timeouts,
+    async onPersistInFlight(state) {
+      checkAdminInterruption();
+      if (closed || queue.getSnapshot().lastEventId !== state.inFlightTurn?.humanEventId) throw new NamingTaskError("invalid_options");
+      v36InFlight = state.inFlightTurn;
+      await persist();
+    },
+    onJevTurnTrace: (record) => { jevTraces.push(clone(record)); },
+  }) : v26 ? createV26TurnRuntime({
     own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
       ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })),
       ...(model.parts ? { ownParts: model.parts } : {}) },
@@ -290,9 +308,15 @@ export async function createNamingTaskV2({
   // The queue must never see an uninitialized Jev state, even on a zero-turn submission.
   let initialPrivateState;
   if (jev && restore) {
-    try { dialogue.snapshotGraph(restore.queueState.privateState, restore.queueState.events); }
+    try {
+      if (v36) {
+        initialPrivateState = dialogue.restorePrivateState(restore.queueState.privateState, restore.queueState.events, restore.initialObservation?.memoSha256);
+        v36InFlight = restore.queueState.closed ? null : initialPrivateState.inFlightTurn;
+      }
+      else dialogue.snapshotGraph(restore.queueState.privateState, restore.queueState.events);
+    }
     catch { throw new NamingTaskError("invalid_options"); }
-    initialPrivateState = restore.queueState.privateState;
+    if (!v36) initialPrivateState = restore.queueState.privateState;
   } else if (jev) {
     initialPrivateState = await dialogue.initializePrivateState();
     initialObservation = participantInitialObservation(jev.observer) ?? {
@@ -319,6 +343,7 @@ export async function createNamingTaskV2({
       if (usage || legacyMeter) await persist(); // Ensure the accepted input and clientId are durable before any RPC.
       // v26 consumes the separate Q result with the next turn, while the queue retains it on a failed attempt.
       if (v26) input = { ...input, privateState: consumeV26DeferredQaAnswer(input.privateState, input.events) };
+      if (v36 && v36InFlight?.humanEventId === input.lastEventId) input.privateState = { ...input.privateState, inFlightTurn: v36InFlight };
       const result = await (usage ? usage.runTurn(input.lastEventId, input.signal, () => dialogue.runAiTurn(input)) : jev ? withParticipantJevTurn(jev.ledger, input.requestSeq, () => dialogue.runAiTurn(input)) : dialogue.runAiTurn(input));
       if (jev?.ledger.halted) throw new NamingTaskError("ai_unavailable");
       if (jev?.namingRestoreVersion) {
@@ -336,7 +361,15 @@ export async function createNamingTaskV2({
       return result;
     } catch (error) {
       timing.outcome = error?.name === "AbortError" ? "superseded" : "error";
-      if (timing.outcome === "error") timing.errorCode = errorCode(error);
+      if (timing.outcome === "error") {
+        timing.errorCode = errorCode(error);
+        if (v36 && error instanceof V36TurnPaused) timing.recoveryKind = error.fault.kind;
+        else if (v36 && !input.signal.aborted && !v36Paused() && v36InFlight?.transientRetries >= MAX_V36_TRANSIENT_AUTO_RETRIES) {
+          // Accounting and storage can fail before the runtime has entered its first stage.
+          await pauseExhaustedV36Turn();
+          timing.recoveryKind = "transient_exhausted";
+        }
+      }
       throw error;
     } finally {
       timing.endedAtMs = now();
@@ -352,6 +385,12 @@ export async function createNamingTaskV2({
     }
   }
   let initialQueue = restore?.queueState;
+  const savedClosedV36Pending = v36 && initialQueue?.closed ? initialQueue.pendingHumanEventIds : null;
+  if (v36 && initialQueue) {
+    initialQueue = { ...initialQueue, privateState: initialPrivateState,
+      // A closed v36 trial retains its unanswered event in the record, but the restored queue cannot dispatch it.
+      ...(initialQueue.closed && { pendingHumanEventIds: [] }) };
+  }
   function traceIndexForExtraction(job, privateState) {
     const prior = privateState.judgments.at(-1);
     return jevTraces.findLastIndex(record => record.turnIndex === prior?.turnIndex &&
@@ -361,7 +400,8 @@ export async function createNamingTaskV2({
     initialQueue = clone(initialQueue);
     const job = initialQueue.privateState.deferredAiExtraction;
     if (initialQueue.closed || initialQueue.requestSeq !== job.requestSeq ||
-        !jevTraces[traceIndexForExtraction(job, initialQueue.privateState)]?.aiPublic) throw new NamingTaskError("invalid_options");
+        (v36 ? traceIndexForExtraction(job, initialQueue.privateState) < 0 :
+          !jevTraces[traceIndexForExtraction(job, initialQueue.privateState)]?.aiPublic)) throw new NamingTaskError("invalid_options");
     if (job.state === "running") {
       job.state = "failed"; job.error = "delivery_unknown";
       const timing = deferredTimings.findLast(entry => entry.eventId === job.eventId && entry.status === "running");
@@ -391,7 +431,13 @@ export async function createNamingTaskV2({
   }
   async function afterPublication(event) {
     pendingPublicationId = event.id;
+    clearV36Flight();
     return saveDeferredState();
+  }
+  function clearV36Flight() {
+    if (!v36) return;
+    v36InFlight = null;
+    dialogue.clearInFlight();
   }
   async function finalizeDeferredExtraction(replacePrivateState) {
     // The queue holds the running job until the record has the result.
@@ -406,6 +452,7 @@ export async function createNamingTaskV2({
   }
   async function beforeRequest({ state, replacePrivateState, signal, retry }) {
     if (administrativelyInterrupted || signal.aborted) return false;
+    if (v36Paused()) return false;
     if (deferredCompletion) return retry && finalizeDeferredExtraction(replacePrivateState);
     if (deferredSaveFailed && (!retry || !await saveDeferredState())) return false;
     const privateState = state.privateState;
@@ -414,13 +461,33 @@ export async function createNamingTaskV2({
     if ((!roleHistory && job.state === "failed" && !retry) || usage?.halted) return false;
     const traceIndex = traceIndexForExtraction(job, privateState);
     const trace = jevTraces[traceIndex];
-    if (!trace?.aiPublic || !dialogue.completeDeferredAiExtraction) return false;
+    if ((!v36 ? !trace?.aiPublic : !trace) || !dialogue.completeDeferredAiExtraction) return false;
     const priorFailure = roleHistory && job.state === "failed" ? job.error : null;
     const recordedTiming = priorFailure && deferredTimings.findLast(entry => entry.eventId === job.eventId && entry.status === priorFailure);
     const timing = recordedTiming || { eventId: job.eventId, requestSeq: job.requestSeq, publishedAtMs: publicationAtMs,
       startedAtMs: now(), finishedAtMs: null, durableAtMs: null, status: "running",
       nextHumanAcceptedAtMs: null, nextHumanProcessingAtMs: null };
     if (!recordedTiming) deferredTimings.push(timing);
+    if (v36) {
+      if (!priorFailure) {
+        job.state = "running";
+        if (!replacePrivateState(privateState) || !await saveDeferredState() || signal.aborted) return false;
+      }
+      let assessed;
+      try {
+        currentRequestSeq = job.requestSeq;
+        assessed = await usage.runTurn(job.humanEventId, signal,
+          () => dialogue.completeDeferredAiExtraction(privateState, state.events, null, signal));
+      } finally {
+        if (currentRequestSeq === job.requestSeq) currentRequestSeq = null;
+      }
+      if (signal.aborted || administrativelyInterrupted) return false;
+      timing.finishedAtMs ??= now();
+      const extractionStatus = assessed.pendingEvidence.status;
+      timing.status = extractionStatus === "assessed" ? "complete" : priorFailure ?? "unassessed";
+      deferredCompletion = { privateState: assessed, traceIndex, trace: { ...trace, extractionStatus }, timing, failed: false };
+      return finalizeDeferredExtraction(replacePrivateState);
+    }
     let pending;
     const research = clone(trace.aiPublic);
     if (!priorFailure) {
@@ -606,6 +673,12 @@ export async function createNamingTaskV2({
     const durableQueue = queue.getDurableState();
     const completion = deferredCompletion;
     if (completion) durableQueue.privateState = clone(completion.privateState);
+    if (v36) {
+      durableQueue.privateState.inFlightTurn = !durableQueue.closed && durableQueue.events.at(-1)?.id === v36InFlight?.humanEventId
+        ? clone(v36InFlight) : null;
+      if (durableQueue.privateState.inFlightTurn?.fault) durableQueue.errorCode = "ai_unavailable";
+      if (durableQueue.closed && savedClosedV36Pending) durableQueue.pendingHumanEventIds = [...savedClosedV36Pending];
+    }
     const privateState = durableQueue.privateState;
     const savedTraces = completion ? jevTraces.map((trace, index) => index === completion.traceIndex ? completion.trace : trace) : jevTraces;
     const record = {
@@ -618,7 +691,9 @@ export async function createNamingTaskV2({
         // Present only when on, so default-off records keep their previous shape.
         ...(grounding ? { groundingShadow: true } : {}), ...(local ? { localGrounding: true } : {}),
         ...(!jev && restore?.options?.jevResearch === false ? { jevResearch: false } : {}),
-        ...(v26 ? { jevResearch: true, participantDialogueProfile: v26Profile,
+        ...(v36 ? { jevResearch: true, participantDialogueProfile: v36.participantDialogueProfile,
+          profileSha256: jev.v36ProfileSha256, ...v36RecordOptions(),
+        } : v26 ? { jevResearch: true, participantDialogueProfile: v26Profile,
           profileSha256: jev.v26ProfileSha256, ...v26RecordOptions(v26Profile),
         } : jev ? { jevResearch: true, profileSha256: researchHash(jev.profile), interventionPolicy: clone(jev.profile.interventionPolicy), ...(jev.technicalTrial ? { technicalTrial: clone(jev.technicalTrial) } : {}),
           // two_stage_v2 records name their layout; two_stage_v1 records keep their previous shape.
@@ -672,14 +747,15 @@ export async function createNamingTaskV2({
     result = clone(await scoreTrial({ key: clone(trial.key), humanSubmission: toScore(humanSubmission), aiSubmission: toScore(aiSubmission) }));
   }
 
-  // A submission never closes an unanswered dialogue.
+  // A paused v36 reply can be left unanswered when the participant submits.
   function assertSettled() {
     const snapshot = queue.getSnapshot();
-    if (snapshot.status !== "idle" || openingPending() || persistencePending || pendingPublicationId !== null ||
+    const canEndPaused = v36Paused() && !queue.isRunning() && !recoveryInFlight;
+    if (snapshot.status !== "idle" && !canEndPaused || openingPending() || persistencePending || pendingPublicationId !== null ||
         deferredCompletion || deferredExtraction && queue.getPrivateState().deferredAiExtraction) throw new NamingTaskError("ai_busy");
   }
   let aiSubmitting = null;
-  let submissionRequested = humanSubmission !== null || Boolean(closed && finalError);
+  let submissionRequested = humanSubmission !== null || Boolean(closed && (finalError || v36));
   let settlementPromise = null;
   function settlePublicOnce() {
     if (!jev || aiPublicSettlement !== null) return Promise.resolve();
@@ -691,6 +767,7 @@ export async function createNamingTaskV2({
 
   const recoveryDelays = [2000, 4000, 8000, 16000, 30000, 60000];
   let recoveryInFlight = null, recoveryTimer = null, retryIndex = 0;
+  let explicitV36Recovery = null;
   const stoppedForBudget = () => dialogueInterruption === "budget_exhausted" ||
     Boolean(!usage && !legacyMeter && queue.getSnapshot().status === "error" && jev?.ledger.stopReason());
   const recoveryAllowed = () => !administrativelyInterrupted && dialogueInterruption !== "participant_paused" && !stoppedForBudget();
@@ -699,7 +776,7 @@ export async function createNamingTaskV2({
     if (!recoveryAllowed()) return false;
     const snapshot = queue.getSnapshot();
     const submitted = humanSubmission === null || humanSubmissionDurable;
-    return Boolean(persistencePending || submitted && submissionPending() || !closed && (openingPending() ||
+    return Boolean(persistencePending || submitted && submissionPending() || !closed && !v36Paused() && (openingPending() ||
       pendingPublicationId !== null || snapshot.pendingHumanEventIds.length ||
       deferredExtraction && queue.getPrivateState().deferredAiExtraction));
   }
@@ -722,17 +799,17 @@ export async function createNamingTaskV2({
       recoveryTimer = null;
       startRecovery();
       resolve();
-    }, recoveryDelays[retryIndex]);
+    }, recoveryDelays[v36InFlight ? Math.min(v36InFlight.transientRetries ?? 0, recoveryDelays.length - 1) : retryIndex]);
     recoveryTimer = { handle, done, resolve };
   }
-  function startRecovery() {
-    if (recoveryInFlight || !hasRecoveryWork()) return recoveryInFlight;
+  function startRecovery(explicitV36Retry = false) {
+    if (recoveryInFlight || !hasRecoveryWork() && !(explicitV36Retry && !closed && recoveryAllowed())) return recoveryInFlight;
     recoveryInFlight = Promise.resolve().then(async () => {
       checkAdminInterruption();
-      if (usage) await usage.resumeAfterModelMismatch();
+      if (usage && (!v36Paused() || explicitV36Retry)) await usage.resumeAfterModelMismatch();
       if (legacyMeter?.halted) legacyMeter.resumeAfterModelMismatch();
       if (persistencePending) await persist();
-      if (!closed) await resumePendingDialogue();
+      if (!closed && (!v36Paused() || explicitV36Retry)) await resumePendingDialogue(explicitV36Retry);
       if (submissionPending()) await submitAI();
     }).catch(() => { /* Inputs and candidates remain in the task for the next scheduled attempt. */ }).finally(() => {
       recoveryInFlight = null;
@@ -744,7 +821,20 @@ export async function createNamingTaskV2({
   function followQueue() {
     queue.whenIdle().then(() => persist()).catch(() => {}).finally(scheduleRecovery);
   }
-  async function resumePendingDialogue() {
+  async function pauseExhaustedV36Turn() {
+    const snapshot = queue.getDurableState();
+    const latest = jevTraces.findLast(trace => trace.lastEventId === v36InFlight.humanEventId && trace.recoveryStage);
+    const fault = { kind: "transient_exhausted", stage: latest?.recoveryStage ?? "extract_units", code: latest?.errorCode ?? "request_failed",
+      attempts: v36InFlight.transientRetries + 1 };
+    const diagnostic = { recoveryKind: fault.kind, recoveryAttempts: fault.attempts, recoveryStage: fault.stage, errorCode: fault.code };
+    const current = jevTraces.find(trace => trace.attemptNumber === snapshot.requestSeq);
+    if (current) Object.assign(current, diagnostic);
+    else jevTraces.push({ ...diagnostic, status: "error", version: v36RecordOptions().runtimeVersion, attemptNumber: snapshot.requestSeq,
+      turnIndex: snapshot.events.at(-1).seq, lastEventId: v36InFlight.humanEventId });
+    v36InFlight = { ...v36InFlight, fault };
+    await persist();
+  }
+  async function resumePendingDialogue(explicitV36Retry) {
     if (openingPending()) {
       if (!openingWritePending) {
         const text = await openingText();
@@ -763,7 +853,18 @@ export async function createNamingTaskV2({
       await persist();
       return;
     }
-    if (queue.getSnapshot().pendingHumanEventIds.length) {
+    const pending = queue.getSnapshot().pendingHumanEventIds;
+    if (pending.length) {
+      if (v36) {
+        const saved = v36InFlight ?? { humanEventId: pending.at(-1), calls: {}, fault: null, transientRetries: 0 };
+        if (!explicitV36Retry && saved.transientRetries >= MAX_V36_TRANSIENT_AUTO_RETRIES) {
+          await pauseExhaustedV36Turn(); // The prior process may have stopped after reserving its last retry.
+          return;
+        }
+        v36InFlight = { ...saved, fault: null, transientRetries: explicitV36Retry ? 0 : saved.transientRetries + 1 };
+        // Reserve the retry durably before it can make any paid calls.
+        await persist();
+      }
       await queue.retry();
       checkAdminInterruption();
       await persist();
@@ -783,7 +884,10 @@ export async function createNamingTaskV2({
 
   await persist();
   recoveryReady = true;
-  if (recoveryAllowed() && !closed && !usage?.halted && !legacyMeter?.halted && initialQueue && !initialQueue.errorCode &&
+  if (v36InFlight?.transientRetries >= MAX_V36_TRANSIENT_AUTO_RETRIES && !v36Paused()) {
+    await pauseExhaustedV36Turn();
+  }
+  if (recoveryAllowed() && !closed && !v36InFlight && !usage?.halted && !legacyMeter?.halted && initialQueue && !initialQueue.errorCode &&
       (queue.getSnapshot().status === "pending" || initialQueue.privateState.deferredAiExtraction?.state === "queued" ||
         roleHistory && initialQueue.privateState.deferredAiExtraction)) {
     queue.startPublishedWork();
@@ -791,12 +895,18 @@ export async function createNamingTaskV2({
   } else scheduleRecovery();
   return {
     version: VERSION,
-    /** Accept a human message immediately, even while the AI is thinking. */
+    /** Legacy trials can queue human messages during a reply. */
     message(text, clientId) {
       checkAdminInterruption();
       if (closed) throw new NamingTaskError("dialogue_closed");
       if (openingPending() || !recoveryAllowed()) throw new NamingTaskError("ai_busy");
       if (typeof text !== "string" || !text.trim() || text.length > 2000) throw new NamingTaskError("invalid_message");
+      if (v36) {
+        const snapshot = queue.getSnapshot();
+        if ((pendingPublicationId !== null || snapshot.pendingHumanEventIds.length) &&
+            !snapshot.events.some(event => event.speaker === "human" && event.clientId !== undefined && event.clientId === clientId))
+          throw new NamingTaskError("ai_busy");
+      }
       scheduleRecovery();
       const startWork = !recoveryTimer && !recoveryInFlight && !usage?.halted;
       const receipt = queue.enqueue({ clientId, text: text.trim() }, { startWork });
@@ -806,6 +916,7 @@ export async function createNamingTaskV2({
     },
     hasRecoveryWork,
     async whenIdle({ signal } = {}) {
+      if (v36) signal ??= AbortSignal.timeout(600_000);
       if (!signal) {
         await queue.whenIdle();
         await recoveryInFlight;
@@ -821,12 +932,23 @@ export async function createNamingTaskV2({
           const work = recoveryInFlight ?? aiSubmitting ?? recoveryTimer?.done ?? queue.whenIdle();
           await Promise.race([work.catch(() => {}), stopped]);
         }
+        if (v36Paused() && !signal.aborted) {
+          await Promise.race([queue.whenIdle(), stopped]);
+          if (!signal.aborted) await persist();
+        }
       } finally { signal.removeEventListener("abort", stop); }
     },
     async persistNow() { await persist(); },
     async retry() {
       checkAdminInterruption();
-      if (dialogueInterruption === "participant_paused") {
+      if (v36Paused() && !closed) {
+        explicitV36Recovery ??= (async () => {
+          cancelRecoveryTimer();
+          if (recoveryInFlight) await recoveryInFlight;
+          if (v36Paused() && !closed) await startRecovery(true);
+        })().finally(() => { explicitV36Recovery = null; });
+        await explicitV36Recovery;
+      } else if (dialogueInterruption === "participant_paused") {
         dialogueInterruption = undefined;
         await startRecovery();
       } else scheduleRecovery();
@@ -834,6 +956,7 @@ export async function createNamingTaskV2({
     async interruptDialogue() {
       checkAdminInterruption();
       const snapshot = queue.getSnapshot();
+      if (v36Paused()) return;
       if (!dialogueRecoveryEnabled || snapshot.status !== "error" || recoveryInFlight || openingPending()) throw new NamingTaskError("ai_busy");
       markBudgetInterruption(snapshot);
       dialogueInterruption ??= "participant_paused";
@@ -844,8 +967,9 @@ export async function createNamingTaskV2({
       scheduleRecovery();
       const snapshot = queue.getSnapshot();
       const openingUnavailable = openingPending();
-      const recovery = dialogueInterruption === "participant_paused" ? "paused" : stoppedForBudget() ? "unavailable" : "active";
-      const recovering = recoveryAllowed() && Boolean(recoveryTimer || recoveryInFlight);
+      const pausedByFault = v36Paused();
+      const recovery = dialogueInterruption === "participant_paused" ? "paused" : stoppedForBudget() || pausedByFault ? "unavailable" : "active";
+      const recovering = recoveryAllowed() && !pausedByFault && Boolean(recoveryTimer || recoveryInFlight);
       const visibleEvents = publicEvents().slice(0, durableEventCount);
       const cutoff = pendingPublicationId === null ? -1 : visibleEvents.findIndex(event => event.id === pendingPublicationId);
       const savingSubmission = humanSubmission !== null && !humanSubmissionDurable;
@@ -858,11 +982,12 @@ export async function createNamingTaskV2({
         version: VERSION, sessionId: recordId, scene, ...(openingMode ? { openingMode } : {}),
         events: openingUnavailable ? [] : cutoff < 0 ? visibleEvents : visibleEvents.slice(0, cutoff),
         aiStatus: recovery !== "active" ? "error" : thinking ? "thinking" : "idle",
+        ...(pausedByFault ? { recoveryPaused: v36InFlight.fault.kind === "transient_exhausted" ? "transient" : "paused" } : {}),
         submitted: humanSubmissionDurable, aiSubmitted: aiSubmissionDurable, closed: closedDurable,
         ...(dialogueRecoveryEnabled || recovering ? { dialogueRecovery: recovery } : {}),
         ...(recovering ? { recovering: true } : {}),
         status: visibleResult ? "completed" : closedDurable ? "submitting" : "dialogue",
-        busy: thinking, replyPending,
+        busy: thinking, replyPending, ...(v36 ? { turnTaking: true } : {}),
         // Participant-facing result: own slots and names only, never figure ids.
         ...(visibleResult ? { result: { provisional: visibleResult.provisional, success: visibleResult.success, matchedCount: visibleResult.matchedCount, total: visibleResult.total,
           figures: visibleResult.figures.map(({ human, ai, matched }) => ({ human: { slot: human.slot, rawName: human.rawName }, ai: { rawName: ai.rawName }, matched })) } } : {}),
@@ -873,10 +998,15 @@ export async function createNamingTaskV2({
       checkAdminInterruption();
       if (humanSubmission) throw new NamingTaskError("already_submitted");
       const valid = validateNamesV2(names, humanSlots);
-      // Never close over unanswered messages: the participant waits for the reply.
+      if (v36 && queue.getPrivateState().deferredAiExtraction && !queue.getSnapshot().pendingHumanEventIds.length) {
+        await queue.whenIdle();
+        checkAdminInterruption();
+        if (humanSubmission) throw new NamingTaskError("already_submitted");
+      }
       if (!closed) assertSettled();
       closed = true;
       queue.close();
+      clearV36Flight();
       humanSubmission = valid;
       submissionRequested = true;
       await settlePublicOnce();
@@ -891,9 +1021,10 @@ export async function createNamingTaskV2({
       administrativelyInterrupted = true;
       cancelRecoveryTimer();
       queue.close();
+      clearV36Flight();
     },
     // Researcher-only; never returned over the participant API.
-    researcherView() { return { key: clone(trial.key), privateState: queue.getPrivateState(), attempts: allAttempts(),
+    researcherView() { return { key: clone(trial.key), privateState: v36 ? { ...queue.getPrivateState(), inFlightTurn: clone(v36InFlight) } : queue.getPrivateState(), attempts: allAttempts(),
       groundingShadow: clone(groundingRecords) }; },
   };
 
@@ -911,9 +1042,14 @@ export async function createNamingTaskV2({
     submissionRequested = true;
     closed = true;
     queue.close();
+    clearV36Flight();
     // v26 checks its committed turns against the durable events (the scripted opening keeps its nonReferential mark there).
-    const snapshot = v26 ? queue.getDurableState() : { events: queue.getSnapshot().events, privateState: queue.getPrivateState() };
-    const agreed = v26 || jev?.profile.questionLayout === "two_stage_v3"
+    const snapshot = v26 || v36 ? queue.getDurableState() : { events: queue.getSnapshot().events, privateState: queue.getPrivateState() };
+    if (v36) {
+      snapshot.privateState.inFlightTurn = null;
+      await persist();
+    }
+    const agreed = v26 || v36 || jev?.profile.questionLayout === "two_stage_v3"
       ? Object.entries(agreedNamesFromLedger(snapshot.privateState.ledger)) : [];
     for (let attempt = 0; attempt < 2 && !aiSubmission; attempt++) {
       let response;
@@ -928,7 +1064,7 @@ export async function createNamingTaskV2({
       const names = parseAiNamesV2(response.text, dialogue.slots);
       // v26 submits only the committed ledger: an unagreed figure must come back empty, or the existing retry asks again.
       if (names && agreed.every(([slot, name]) => normalizeAgreedName(names[slot]) === normalizeAgreedName(name)) &&
-          (!v26 || dialogue.slots.every(slot => snapshot.privateState.ledger[slot].status === "agreed" || names[slot] === null))) {
+          (!(v26 || v36) || dialogue.slots.every(slot => snapshot.privateState.ledger[slot].status === "agreed" || names[slot] === null))) {
         aiSubmission = names;
       }
     }
