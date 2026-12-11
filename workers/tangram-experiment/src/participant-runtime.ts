@@ -8,7 +8,7 @@ import { createChatClient } from '../../../dialogue-model/runtime/client.mjs';
 import { NamingTaskError } from '../../../dialogue-model/runtime/naming-error.mjs';
 import { createJevDecisionClient, type JevDecisionClientOptions } from '../../../dialogue-model/runtime/decision/jev-decision.ts';
 import { JEV_REPAIR_QUALITY_VERSION } from '../../../dialogue-model/runtime/decision/repair-quality.ts';
-import { createJevLocalTestClassifier } from '../../../dialogue-model/runtime/local-grounding/jev-local-test.ts';
+import { createJevChoiceTransport, createJevLocalTestClassifier } from '../../../dialogue-model/runtime/local-grounding/jev-local-test.ts';
 import { createWorkerTerraObserver, type WorkerTerraCache } from '../../../dialogue-model/runtime/observation/worker-terra-observer.ts';
 import { INITIAL_OBSERVATION_STRUCTURED_V1, INITIAL_OBSERVATION_STRUCTURED_V2,
   type InitialObservationGeneration } from '../../../dialogue-model/runtime/observation/initial-observation-generation.ts';
@@ -28,6 +28,9 @@ import { V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, V2
 import { hasV26RecordOptions, isV26ParticipantProfile, v26ParticipantProfile, v26ProfileVersions, v26RecordOptions } from '../../../dialogue-model/runtime/v26/profile.ts';
 import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
 import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
+import { isV36ParticipantProfile, V36_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record } from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { assertJevLimits } from '../../../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import { hasPostGenerationCheckProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion, PILOT012_PARTICIPANT_PROFILE,
   PILOT012_V18_PARTICIPANT_PROFILE, PILOT012_V19_PARTICIPANT_PROFILE, PILOT012_V20_PARTICIPANT_PROFILE, PILOT012_V21_PARTICIPANT_PROFILE,
   PILOT012_V22_PARTICIPANT_PROFILE, PILOT012_V23_PARTICIPANT_PROFILE, PILOT012_V24_PARTICIPANT_PROFILE, PILOT012_V25_PARTICIPANT_PROFILE,
@@ -150,10 +153,18 @@ const workerDialogue = {
   [V28_PARTICIPANT_PROFILE]: { profile },
   [V29_PARTICIPANT_PROFILE]: { profile },
   [V30_PARTICIPANT_PROFILE]: { profile },
+  [V36_PARTICIPANT_PROFILE]: { profile },
 } as const;
 
 export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord) {
   const { options, queueState } = record;
+  if (isV36ParticipantProfile(key)) {
+    try {
+      validateV36Record(record, record.strategy, v36ParticipantProfileHash(workerDialogue[key].profile));
+      return true;
+    } catch { return false; }
+  }
+  if (hasV36RecordMarker(record)) return false;
   if (isV26ParticipantProfile(key)) {
     const state = queueState.privateState as { schemaVersion?: unknown; strategyPolicy?: unknown; graph?: { memoryPruneVersion?: unknown } } | undefined;
     const memoryPruneVersion = participantMemoryPruneVersion(key);
@@ -299,8 +310,9 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
   }
   const runtimeProfile = dialogue?.profile ?? profile;
   const v26 = isV26ParticipantProfile(participantDialogueProfile);
+  const v36 = isV36ParticipantProfile(participantDialogueProfile);
   // A tier policy exists only on new v26-family receptions with the all-Terra pin and usage metering.
-  if (terraServiceTier && (!v26 || pin.schemaVersion !== 'participant_model_pin_v3' || !usage)) throw new NamingTaskError('invalid_options');
+  if (terraServiceTier && (!(v26 || v36) || pin.schemaVersion !== 'participant_model_pin_v3' || !usage)) throw new NamingTaskError('invalid_options');
   const usageOnly = Boolean(usage) || historicalLimits !== undefined;
   const ledger = usage ?? (historicalLimits === undefined ? new RunBudget(limits!) : new LegacyParticipantUsageLedger(historicalLimits));
   const chat = participantChat(proxy, usageOnly);
@@ -369,6 +381,15 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
   const jevResearch: JevResearchOptions<JevResearchLedger> = {
     ...(dialogue ?? {}), profile: runtimeProfile, ledger,
     ...(v26 ? { v26: { planTransport: createV26PlanTransport(transport), participantDialogueProfile } } : {}),
+    ...(v36 && usage ? { v36: { participantDialogueProfile, jev: (request, stage, options) => {
+      assertJevLimits(request);
+      const label = /^[A-Za-z0-9_-]{1,128}$/u;
+      if (Object.entries(request.questions).some(([name, question]) => !label.test(name) ||
+          Object.keys(question.criteria).some(choice => !label.test(choice)))) throw new NamingTaskError('invalid_options');
+      const phase = { prestage: 'local', plan: 'action_target', plan_details: 'detail' }[stage];
+      // Each bounded batch may run independently; the choice transport itself allows one active request.
+      return usage.runPhase(phase, () => createJevChoiceTransport(transport).request(request, options));
+    } } } : {}),
     ...(postGenerationCheck === undefined ? {} : { postGenerationCheck }),
     observer: createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation, terraServiceTier }),
     jevDecision: createJevDecisionClient({ ...transport, enabled: true, questionLayout: runtimeProfile.questionLayout,

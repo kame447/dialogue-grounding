@@ -30,6 +30,7 @@ import { hasUnifiedJudgment, isV26ParticipantProfile, isV27Runtime, v26FinalInst
 import { v26FailedDeferredExtraction } from "../v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
+import { createV36TurnRuntime, v36RecordOptions } from "../jev-strategy-trial/participant-runtime.ts";
 
 export const VERSION = 2;
 const SCRIPTED_OPENING = "まず、どの図形から話しましょうか？";
@@ -206,9 +207,10 @@ export async function createNamingTaskV2({
   const usage = jev?.ledger instanceof ParticipantUsageLedger ? jev.ledger : null;
   const v26Profile = jev?.v26?.participantDialogueProfile;
   const v26 = isV26ParticipantProfile(v26Profile) ? jev.v26 : null;
+  const v36 = jev?.v36;
   const v26Versions = v26 ? v26RecordOptions(v26Profile) : null;
-  const roleHistory = isV27Runtime(v26Versions?.runtimeVersion) || hasUnifiedJudgment(v26Versions?.runtimeVersion);
-  const deferredExtraction = Boolean(v26) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
+  const roleHistory = Boolean(v36) || isV27Runtime(v26Versions?.runtimeVersion) || hasUnifiedJudgment(v26Versions?.runtimeVersion);
+  const deferredExtraction = Boolean(v26 || v36) || isDeferredAiExtractionGeneration(jev?.generationRetryVersion);
   const deferredTimings = deferredExtraction && Array.isArray(restore?.deferredAiExtractionTimings)
     ? clone(restore.deferredAiExtractionTimings) : [];
   let administrativelyInterrupted = false;
@@ -254,7 +256,13 @@ export async function createNamingTaskV2({
   };
   // v26 builds its own runtime here; createDialogueV2 (dialogue-v2.mjs) is left byte-identical for the old S4 prompt-source manifest.
   if (v26 && (!referenceMemory || activeDecision || decisionShadowClient || grounding || !jev.localGrounding)) throw new NamingTaskError("invalid_options");
-  const dialogue = v26 ? createV26TurnRuntime({
+  const dialogue = v36 ? createV36TurnRuntime({
+    own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
+      ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })) },
+    strategy, client: trackingClient, observer: jev.observer, jev: v36.jev,
+    profileSha256: jev.v36ProfileSha256, timeouts: jev.profile.timeouts,
+    onJevTurnTrace: (record) => { jevTraces.push(clone(record)); },
+  }) : v26 ? createV26TurnRuntime({
     own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
       ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })),
       ...(model.parts ? { ownParts: model.parts } : {}) },
@@ -290,7 +298,10 @@ export async function createNamingTaskV2({
   // The queue must never see an uninitialized Jev state, even on a zero-turn submission.
   let initialPrivateState;
   if (jev && restore) {
-    try { dialogue.snapshotGraph(restore.queueState.privateState, restore.queueState.events); }
+    try {
+      if (v36) dialogue.restorePrivateState(restore.queueState.privateState, restore.queueState.events, restore.initialObservation?.memoSha256);
+      else dialogue.snapshotGraph(restore.queueState.privateState, restore.queueState.events);
+    }
     catch { throw new NamingTaskError("invalid_options"); }
     initialPrivateState = restore.queueState.privateState;
   } else if (jev) {
@@ -361,7 +372,8 @@ export async function createNamingTaskV2({
     initialQueue = clone(initialQueue);
     const job = initialQueue.privateState.deferredAiExtraction;
     if (initialQueue.closed || initialQueue.requestSeq !== job.requestSeq ||
-        !jevTraces[traceIndexForExtraction(job, initialQueue.privateState)]?.aiPublic) throw new NamingTaskError("invalid_options");
+        (v36 ? traceIndexForExtraction(job, initialQueue.privateState) < 0 :
+          !jevTraces[traceIndexForExtraction(job, initialQueue.privateState)]?.aiPublic)) throw new NamingTaskError("invalid_options");
     if (job.state === "running") {
       job.state = "failed"; job.error = "delivery_unknown";
       const timing = deferredTimings.findLast(entry => entry.eventId === job.eventId && entry.status === "running");
@@ -414,13 +426,33 @@ export async function createNamingTaskV2({
     if ((!roleHistory && job.state === "failed" && !retry) || usage?.halted) return false;
     const traceIndex = traceIndexForExtraction(job, privateState);
     const trace = jevTraces[traceIndex];
-    if (!trace?.aiPublic || !dialogue.completeDeferredAiExtraction) return false;
+    if ((!v36 ? !trace?.aiPublic : !trace) || !dialogue.completeDeferredAiExtraction) return false;
     const priorFailure = roleHistory && job.state === "failed" ? job.error : null;
     const recordedTiming = priorFailure && deferredTimings.findLast(entry => entry.eventId === job.eventId && entry.status === priorFailure);
     const timing = recordedTiming || { eventId: job.eventId, requestSeq: job.requestSeq, publishedAtMs: publicationAtMs,
       startedAtMs: now(), finishedAtMs: null, durableAtMs: null, status: "running",
       nextHumanAcceptedAtMs: null, nextHumanProcessingAtMs: null };
     if (!recordedTiming) deferredTimings.push(timing);
+    if (v36) {
+      if (!priorFailure) {
+        job.state = "running";
+        if (!replacePrivateState(privateState) || !await saveDeferredState() || signal.aborted) return false;
+      }
+      let assessed;
+      try {
+        currentRequestSeq = job.requestSeq;
+        assessed = await usage.runTurn(job.humanEventId, signal,
+          () => dialogue.completeDeferredAiExtraction(privateState, state.events, null, signal));
+      } finally {
+        if (currentRequestSeq === job.requestSeq) currentRequestSeq = null;
+      }
+      if (signal.aborted || administrativelyInterrupted) return false;
+      timing.finishedAtMs ??= now();
+      const extractionStatus = assessed.pendingEvidence.status;
+      timing.status = extractionStatus === "assessed" ? "complete" : priorFailure ?? "unassessed";
+      deferredCompletion = { privateState: assessed, traceIndex, trace: { ...trace, extractionStatus }, timing, failed: false };
+      return finalizeDeferredExtraction(replacePrivateState);
+    }
     let pending;
     const research = clone(trace.aiPublic);
     if (!priorFailure) {
@@ -618,7 +650,9 @@ export async function createNamingTaskV2({
         // Present only when on, so default-off records keep their previous shape.
         ...(grounding ? { groundingShadow: true } : {}), ...(local ? { localGrounding: true } : {}),
         ...(!jev && restore?.options?.jevResearch === false ? { jevResearch: false } : {}),
-        ...(v26 ? { jevResearch: true, participantDialogueProfile: v26Profile,
+        ...(v36 ? { jevResearch: true, participantDialogueProfile: v36.participantDialogueProfile,
+          profileSha256: jev.v36ProfileSha256, ...v36RecordOptions(),
+        } : v26 ? { jevResearch: true, participantDialogueProfile: v26Profile,
           profileSha256: jev.v26ProfileSha256, ...v26RecordOptions(v26Profile),
         } : jev ? { jevResearch: true, profileSha256: researchHash(jev.profile), interventionPolicy: clone(jev.profile.interventionPolicy), ...(jev.technicalTrial ? { technicalTrial: clone(jev.technicalTrial) } : {}),
           // two_stage_v2 records name their layout; two_stage_v1 records keep their previous shape.
@@ -791,12 +825,18 @@ export async function createNamingTaskV2({
   } else scheduleRecovery();
   return {
     version: VERSION,
-    /** Accept a human message immediately, even while the AI is thinking. */
+    /** Legacy trials can queue human messages during a reply. */
     message(text, clientId) {
       checkAdminInterruption();
       if (closed) throw new NamingTaskError("dialogue_closed");
       if (openingPending() || !recoveryAllowed()) throw new NamingTaskError("ai_busy");
       if (typeof text !== "string" || !text.trim() || text.length > 2000) throw new NamingTaskError("invalid_message");
+      if (v36) {
+        const snapshot = queue.getSnapshot();
+        if ((pendingPublicationId !== null || snapshot.pendingHumanEventIds.length) &&
+            !snapshot.events.some(event => event.speaker === "human" && event.clientId !== undefined && event.clientId === clientId))
+          throw new NamingTaskError("ai_busy");
+      }
       scheduleRecovery();
       const startWork = !recoveryTimer && !recoveryInFlight && !usage?.halted;
       const receipt = queue.enqueue({ clientId, text: text.trim() }, { startWork });
@@ -806,6 +846,7 @@ export async function createNamingTaskV2({
     },
     hasRecoveryWork,
     async whenIdle({ signal } = {}) {
+      if (v36) signal ??= AbortSignal.timeout(600_000);
       if (!signal) {
         await queue.whenIdle();
         await recoveryInFlight;
@@ -862,7 +903,7 @@ export async function createNamingTaskV2({
         ...(dialogueRecoveryEnabled || recovering ? { dialogueRecovery: recovery } : {}),
         ...(recovering ? { recovering: true } : {}),
         status: visibleResult ? "completed" : closedDurable ? "submitting" : "dialogue",
-        busy: thinking, replyPending,
+        busy: thinking, replyPending, ...(v36 ? { turnTaking: true } : {}),
         // Participant-facing result: own slots and names only, never figure ids.
         ...(visibleResult ? { result: { provisional: visibleResult.provisional, success: visibleResult.success, matchedCount: visibleResult.matchedCount, total: visibleResult.total,
           figures: visibleResult.figures.map(({ human, ai, matched }) => ({ human: { slot: human.slot, rawName: human.rawName }, ai: { rawName: ai.rawName }, matched })) } } : {}),
@@ -874,6 +915,11 @@ export async function createNamingTaskV2({
       if (humanSubmission) throw new NamingTaskError("already_submitted");
       const valid = validateNamesV2(names, humanSlots);
       // Never close over unanswered messages: the participant waits for the reply.
+      if (v36 && queue.getPrivateState().deferredAiExtraction && !queue.getSnapshot().pendingHumanEventIds.length) {
+        await queue.whenIdle();
+        checkAdminInterruption();
+        if (humanSubmission) throw new NamingTaskError("already_submitted");
+      }
       if (!closed) assertSettled();
       closed = true;
       queue.close();
@@ -912,8 +958,8 @@ export async function createNamingTaskV2({
     closed = true;
     queue.close();
     // v26 checks its committed turns against the durable events (the scripted opening keeps its nonReferential mark there).
-    const snapshot = v26 ? queue.getDurableState() : { events: queue.getSnapshot().events, privateState: queue.getPrivateState() };
-    const agreed = v26 || jev?.profile.questionLayout === "two_stage_v3"
+    const snapshot = v26 || v36 ? queue.getDurableState() : { events: queue.getSnapshot().events, privateState: queue.getPrivateState() };
+    const agreed = v26 || v36 || jev?.profile.questionLayout === "two_stage_v3"
       ? Object.entries(agreedNamesFromLedger(snapshot.privateState.ledger)) : [];
     for (let attempt = 0; attempt < 2 && !aiSubmission; attempt++) {
       let response;
@@ -928,7 +974,7 @@ export async function createNamingTaskV2({
       const names = parseAiNamesV2(response.text, dialogue.slots);
       // v26 submits only the committed ledger: an unagreed figure must come back empty, or the existing retry asks again.
       if (names && agreed.every(([slot, name]) => normalizeAgreedName(names[slot]) === normalizeAgreedName(name)) &&
-          (!v26 || dialogue.slots.every(slot => snapshot.privateState.ledger[slot].status === "agreed" || names[slot] === null))) {
+          (!(v26 || v36) || dialogue.slots.every(slot => snapshot.privateState.ledger[slot].status === "agreed" || names[slot] === null))) {
         aiSubmission = names;
       }
     }

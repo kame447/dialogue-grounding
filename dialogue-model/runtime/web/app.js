@@ -227,8 +227,10 @@ const trialCompleted = () => resultsReady() || Boolean(submitted() && (current?.
 const resultsUnlocked = () => resultsReady() && current?.resultLocked !== true && ["submitted", "unavailable"].includes(surveyAvailability());
 const participantStage = () => resolveStage({ localStage, reviewStage, submitted: submitted(), completed: trialCompleted(), survey: surveyAvailability() });
 const chatOpen = () => dialogueOpen() && participantStage() === "chat";
-const canEditComposer = () => chatOpen() && !reviewing;
-const canSendMessage = () => canEditComposer() && !working && !dialogueStopped() && !openingPending() && !awaitingOpening();
+const canEditComposer = () => chatOpen() && !reviewing &&
+  !(current?.turnTaking === true && (current?.replyPending === true || unconfirmedMessage()));
+const canSendInChat = () => chatOpen() && !reviewing && !working && !dialogueStopped() && !openingPending() && !awaitingOpening();
+const canSendMessage = () => canEditComposer() && canSendInChat();
 const aiThinking = () => current?.recovering === true || current?.aiStatus === "thinking" || serverBusy;
 // The current naming task identifies its trial by sessionId and withholds
 // all events while its generated greeting is pending. A legacy trialId can
@@ -820,7 +822,7 @@ async function boundedRequest(path, body, timeoutMs = MESSAGE_ACK_MS, sessionId)
 }
 const nextMessage = () => pending.find((item) => item.status === "queued");
 const messageScopeIsCurrent = (item) => item.recordId === current?.sessionId && item.sessionId === (requestSession() ?? null);
-const canDrainMessages = () => canSendMessage() && document.visibilityState !== "hidden";
+const canDrainMessages = () => canSendInChat() && document.visibilityState !== "hidden";
 function scheduleMessageDrain() {
   clearTimeout(messageRetryTimer);
   const item = nextMessage();

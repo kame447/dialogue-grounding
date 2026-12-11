@@ -257,17 +257,20 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
 }
 
 export function createTrialTurns(
-  trial: PreparedLocalJevStrategyTrial, ports: TrialTurnPorts,
+  trial: Omit<PreparedLocalJevStrategyTrial, "approval"> & {
+    approval: Pick<PreparedLocalJevStrategyTrial["approval"], "sha256" | "timeouts" | "progressMode" | "planStateMode" | "namingAuthority">;
+  }, ports: TrialTurnPorts,
   {
     namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
-    disableAutoMerge = false, historyLimits, semanticOptions,
+    disableAutoMerge = false, historyLimits, semanticOptions, comparisonFromMemo,
   }: Readonly<{
     namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
+    comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
   }> = {},
 ) {
-  const { own, comparisonIndex, approval } = trial;
-  const recognitionComparison = projectComparisonForRecognition(comparisonIndex);
+  const { own, approval } = trial;
+  const comparisonFor = (memo: ObservationMemo) => comparisonFromMemo?.(memo) ?? trial.comparisonIndex;
   const figures = own.ownAnchors.map(({ id }) => id);
 
   const callJev = (stage: "prestage" | "plan" | "plan_details", options: CallOptions) => (request: JevChoiceInput) => ports.jev(request, stage, options);
@@ -295,6 +298,7 @@ export function createTrialTurns(
     }
     const { recognition, progress, prior, priorPublicTopics, observationMemo } = saved;
     const referents = recognition.status === "ok" ? Object.values(recognition.referents.values).flatMap(values => values ?? []) : [];
+    const comparisonIndex = comparisonFor(observationMemo);
     const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
     const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode });
     return { ...saved, plan,
@@ -324,6 +328,7 @@ export function createTrialTurns(
         throw new TypeError("invalid_v34_trial_state");
       }
     }
+    const recognitionComparison = projectComparisonForRecognition(comparisonFor(observationMemo));
     const localMaterial: TrialRecognitionMaterial = { publicTurns, task, own, observationMemo, comparison: recognitionComparison };
     const semanticUnits = input.semanticUnits ?? (ports.extractSemanticUnits
       ? await prepareSemanticUnits(publicTurns, signal) : undefined);
@@ -481,7 +486,9 @@ export function createTrialTurns(
     const request = captureGeneration(prepared.generationContext, projection.execution);
     const generation = await generateForRequest(request, signal);
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
-    return { projection, generation, historyWindow: request.historyWindow, ...recordPublication(prepared, projection.execution, generation) };
+    const { permittedNameFigures, requiredNameFigures, practicalNameFigures } = request;
+    return { projection, generation, historyWindow: request.historyWindow, permittedNameFigures, requiredNameFigures, practicalNameFigures,
+      ...recordPublication(prepared, projection.execution, generation) };
   }
 
   async function runTurn(input: TrialTurnInput, strategy: Strategy): Promise<TrialTurnResult> {
@@ -539,7 +546,7 @@ export function createTrialTurns(
   async function extractPublishedEvidence(task: string, publicTurns: readonly PublicTurn[], observationMemo: ObservationMemo, signal?: AbortSignal) {
     const published = publicTurns.at(-1);
     if (!ports.extractPublished || published?.speaker !== "ai") throw new TypeError("trial_extraction_unavailable");
-    return ports.extractPublished({ task, publicTurns, own, observationMemo, comparison: recognitionComparison },
+    return ports.extractPublished({ task, publicTurns, own, observationMemo, comparison: projectComparisonForRecognition(comparisonFor(observationMemo)) },
       published, { timeoutMs: approval.timeouts.localMs, signal });
   }
 

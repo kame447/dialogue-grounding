@@ -3997,3 +3997,89 @@ test('a deploy that changes the bundle after approval stops nothing: the start r
   await h.idle();
   assert.equal((await h.storage.get(key)).queueState.errorCode, null);
 });
+
+test('v36 Durable Object freezes its approval, enforces one outstanding reply, restores and starts condition two', { timeout: 12000 }, async t => {
+  const h = harness(true, threeFigureProtocol, true, true);
+  const proxy = new InternalParticipantProxy({}, { ...settings, VISION_MODEL: pin.terraModelId });
+  const v36 = 'participant_dialogue_v36_jev_strategy';
+  const v30 = 'participant_dialogue_v30_own_image_naming';
+  const fast = 'terra_tier_pre_publication_fast_v1';
+  Object.assign(h.env, { PARTICIPANT_TERRA_SERVICE_TIER_POLICY: fast, PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on', PARTICIPANT_DIALOGUE_PROFILE: v36 });
+  h.env.PARTICIPANT_AI_PROXY.participantUsagePolicyV3 = () => proxy.participantUsagePolicyV3();
+  h.env.PARTICIPANT_AI_PROXY.participantInitialObservationPolicy = () => proxy.participantInitialObservationPolicy(INITIAL_OBSERVATION_STRUCTURED_V2);
+  Object.assign(h.env.PARTICIPANT_AI_PROXY, { participantUsageGeneration: (body: unknown, expected: string, tier: unknown) =>
+    proxy.participantUsageGeneration(body, expected, tier) });
+  const firstGeneration = gate(), releaseGeneration = gate();
+  t.after(releaseGeneration.resolve);
+  const phases: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const { model, messages } = JSON.parse(String(init.body));
+    assert.equal(model, pin.terraModelId);
+    let content: string;
+    if (messages[0].content.includes('公開済みの自分の発話')) {
+      phases.push('ai_extraction');
+      return new Response(null, { status: 502 });
+    }
+    if (messages[0].content.includes('独立した意味のまとまり')) {
+      phases.push('local_extraction');
+      const quote = messages.at(-1).content;
+      content = JSON.stringify({ units: [{ start: 0, end: quote.length, text: quote }] });
+    } else if (String(messages[1].content).includes('ownLedger')) {
+      phases.push('final_submission');
+      const { ownLedger } = JSON.parse(messages[1].content);
+      content = JSON.stringify(Object.fromEntries(Object.keys(ownLedger).map(slot => [slot, null])));
+    } else {
+      phases.push('generation');
+      assert.ok(messages.some((message: { content: unknown }) => Array.isArray(message.content)));
+      firstGeneration.resolve();
+      await releaseGeneration.promise;
+      content = 'こちらでも細い部分がつながっています。';
+    }
+    return Response.json({ model, choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 3 } });
+  });
+  await h.receive();
+  const { plan } = await h.approve();
+  assert.equal(plan.participantDialogueProfile, v36);
+  assert.deepEqual(plan.rotationMemory, rotationMemoryPin());
+  assert.equal(plan.terraServiceTierPolicy, fast);
+  const { trial } = await jsonOk(await h.start());
+  const recordId = trial.sessionId;
+  assert.equal(trial.turnTaking, true);
+  assert.deepEqual(phases, []);
+  const input = { expectedRecordId: recordId, clientId: 'v36-durable-object-first', text: '細い部分の形を見ています。' };
+  const first = await jsonOk(await h.request('message', input));
+  await firstGeneration.promise;
+  assert.equal((await jsonOk(await h.request('state'))).trial.replyPending, true);
+  const refused = await h.request('message', { ...input, clientId: 'different', text: '別の説明です。' });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await refused.json(), { error: 'ai_busy' });
+  assert.equal((await jsonOk(await h.request('message', input))).eventId, first.eventId);
+  releaseGeneration.resolve();
+  await h.idle();
+  const spoken = (await jsonOk(await h.request('state'))).trial;
+  assert.equal(spoken.replyPending, false);
+  assert.equal(spoken.events.at(-1).text, 'こちらでも細い部分がつながっています。');
+  assert.doesNotMatch(JSON.stringify(spoken), /planInputMode|rotationMemory|shapeName|unassessed|ownLedger|base64/u);
+  const saved = await h.storage.get('record:' + recordId);
+  validateBoundBaseRecord(saved, saved.assignment);
+  assert.equal(saved.queueState.privateState.pendingEvidence.status, 'unassessed');
+  const beforeRestore = phases.slice();
+  h.env.PARTICIPANT_DIALOGUE_PROFILE = v30;
+  h.evict();
+  const restored = (await jsonOk(await h.request('state'))).trial;
+  assert.equal(restored.turnTaking, true);
+  assert.deepEqual(restored.events, spoken.events);
+  assert.deepEqual(phases, beforeRestore);
+  await h.complete(recordId, restored);
+  await h.idle();
+  const completed = await h.storage.get('record:' + recordId);
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.scoring.result.total, 3);
+  const second = (await jsonOk(await h.start(recordId))).trial;
+  const secondRecord = await h.storage.get('record:' + second.sessionId);
+  assert.equal(second.turnTaking, true);
+  assert.equal(secondRecord.options.participantDialogueProfile, v36);
+  assert.notEqual(secondRecord.strategy, completed.strategy);
+  assert.deepEqual(rotationOf(secondRecord), rotationOf(completed));
+});

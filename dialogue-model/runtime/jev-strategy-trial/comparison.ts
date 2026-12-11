@@ -580,7 +580,7 @@ export function narrowComparisonForIssue(comparison: ComparisonProjection, selec
   for (const group of relations) for (const figure of group.figures) shown.add(figure);
   const basis = new Set(relations.flatMap(group => Object.values(group.claims).flatMap(claim => [...claim[3]])));
   const figures = Object.fromEntries(Object.entries(comparison.figures).filter(([figureId]) => shown.has(figureId)).flatMap(([figureId, byAspect]): [string, typeof byAspect][] => {
-    if (!single) return [[figureId, byAspect]];
+    if (!single || comparison.relations.length === 0) return [[figureId, byAspect]];
     const aspects = Object.entries(byAspect).flatMap(([aspect, notes]) => {
       const used = (notes as readonly (readonly [string, ...unknown[]])[]).filter(note => basis.has(note[0]));
       return used.length ? [[aspect, used]] : [];

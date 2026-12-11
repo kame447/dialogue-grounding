@@ -1,4 +1,5 @@
 import type { LatencySummary } from "./latency.ts";
+import { V36_RUNTIME_VERSION, V36_STATE_VERSION } from "../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION,
   V26_STATE_VERSION, V28_RUNTIME_VERSION, V28_STATE_VERSION, V29_RUNTIME_VERSION, V30_RUNTIME_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
 
@@ -11,6 +12,7 @@ const number = (value: unknown): value is number => Number.isSafeInteger(value) 
 const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION ||
   value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || value?.version === V27_RUNTIME_VERSION ||
   value?.version === V28_RUNTIME_VERSION || value?.version === V29_RUNTIME_VERSION || value?.version === V30_RUNTIME_VERSION;
+const isV36Trace = (value: Data): boolean => value.version === V36_RUNTIME_VERSION;
 function v26PrivateState(record: Data): Data | undefined {
   const state = record.queueState?.privateState;
   return obj(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V27_STATE_VERSION ||
@@ -53,7 +55,8 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
   };
   const timings = records(r.turnTimings);
   const sourceEntries = [["judgments", "確定判断"], ["attempts", "実行試行"], ["jevTraces", "Jev処理"], ["groundingShadow", "影判定"]] as const;
-  const judgmentSource = r.judgments ?? v26PrivateState(r)?.judgments;
+  const privateState = r.queueState?.privateState;
+  const judgmentSource = r.judgments ?? (privateState?.schemaVersion === V36_STATE_VERSION ? privateState.judgments : v26PrivateState(r)?.judgments);
   const valuesFor = (key: typeof sourceEntries[number][0]) => records(key === "judgments" ? judgmentSource : r[key]);
   const attemptId = (value: Data) => value.attemptNumber ?? value.jevTurn?.attemptNumber;
   const groupAttempts = (values: unknown) => {
@@ -100,6 +103,10 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
     for (const value of valuesFor(key)) {
       const human = humanFor(value), reply = replyFor(attemptId(value));
       if (key === "jevTraces") {
+        if (isV36Trace(value)) {
+          add(reply ?? human, reply ? "Jev処理" : "AI応答試行（未公開・対応未確定）", value);
+          continue;
+        }
         const { local, humanReferent, aiPublic, ...action } = value;
         const identity = { turnIndex: value.turnIndex, lastEventId: value.lastEventId, attemptNumber: value.attemptNumber, status: value.status };
         add(human, "人間発話の解釈", isV26Trace(value) ? {
@@ -219,6 +226,22 @@ function renderV26Decision(t: Data, line: Line, unpublished: boolean) {
 const V26_STAGE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   local: "局所処理", uptake: "再解釈", prestage: "前段のJev判断", reobservation: "再観察", plan: "計画", generation: "生成", total: "合計",
 });
+const V36_STAGE_LABELS: Readonly<Record<string, string>> = {
+  semanticUnits: "意味単位抽出", prestage: "前段のJev判断", plan: "計画", planDetails: "計画詳細", generation: "生成", total: "合計",
+};
+
+function renderV36Decision(trace: Data, line: Line) {
+  const destination = trace.destination;
+  return '<div class="turn-block">' + line("試行", trace.attemptNumber) + line("状態", trace.status) +
+    line("進行判断", trace.root) + line("移る先", values([destination?.kind, destination?.issueId ?? destination?.topicId ?? destination?.figureId])) +
+    records(trace.planIssues).map(issue => line("論点の扱い", values([issue.id, issue.action, issue.origin]))).join("") +
+    records(trace.naming).map(name => line("命名判断", values([name.figureId, name.kind, name.mode]))).join("") +
+    line("発話上の命名提案", values([trace.proposalStatus, trace.nameProposal?.name])) +
+    line("計画入力方式", trace.planInputMode) + line("計画ページ数", trace.planPageCount) +
+    line("待機論点数", trace.waitingIssueCount) +
+    line("再訪機会", typeof trace.revisitOpportunity === "boolean" ? trace.revisitOpportunity ? "あり" : "なし" : "") +
+    line("公開後の抽出", trace.extractionStatus) + '</div>';
+}
 
 export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, time}: Format): string {
   const { rows, unmatched } = buildTurnSheet(record, latency);
@@ -266,6 +289,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
         records(pending?.candidates).map(v => line("公開発話の論点", values([v.quote, v.act, v.aspect]))).join("");
     }).join("");
     const decision = (traces.map(t => {
+      if (isV36Trace(t)) return renderV36Decision(t, line);
       if (isV26Trace(t)) return renderV26Decision(t, line, e.speaker === "human");
       if (v26State) return "";
       const publication = t.generatedPublication;
@@ -336,7 +360,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       '<div>' + escape(values([v.kind ?? v.phase, v.status, v.model, typeof v.latencyMs === "number" ? Math.round(v.latencyMs) + " ms" : "", v.errorCode])) + '</div>').join("");
     const timing = row.entries.filter(x => x.label === "実行時刻").map(({value:v}) => line("要求", values([v.requestSeq, v.outcome,
       typeof v.startedAtMs === "number" && typeof v.endedAtMs === "number" ? Math.round(v.endedAtMs-v.startedAtMs) + " ms" : "", v.errorCode])) + line("入力発話", Array.isArray(v.pendingEventIds) ? v.pendingEventIds.map((id:unknown) => rows.find(r => r.event.id === id && r.event.speaker === "human")?.event.seq).filter(number).join(", ") : "")).join("");
-    const v26Timing = traces.filter(isV26Trace).map(t => Object.entries(V26_STAGE_LABELS).map(([stage, label]) => {
+    const decisionTiming = traces.filter(t => isV26Trace(t) || isV36Trace(t)).map(t => Object.entries(isV36Trace(t) ? V36_STAGE_LABELS : V26_STAGE_LABELS).map(([stage, label]) => {
       const ms = t.timings?.[stage];
       return typeof ms === "number" && Number.isFinite(ms) ? line(label + "の時間", Math.round(ms) + " ms") : "";
     }).join("")).join("");
@@ -351,7 +375,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
       escape(e.text) + (e.origin ? line("由来", e.origin) : "") + '</td><td>' + (candidate || empty) + '</td><td>' + (humanClassification + decision || empty) +
       '</td><td>' + (humanExecution + execution + postStatus + applicationStatus + link || empty) + (row.responseMs === null ? "" : line("応答", Math.round(row.responseMs) + " ms")) +
-      '</td><td>' + (timing + v26Timing + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';
+      '</td><td>' + (timing + decisionTiming + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';
   };
   if (!rows.length && !unmatched.length) return '<p class="muted">なし</p>';
   return (rows.length ? '<div class="turn-sheet"><table><thead><tr>' + ["No.", "話者", "時刻（JST）", "公開発話", "参照先・再観察", "発話分類・判断・方略", "処理結果・検証", "モデル呼び出し・時間", "保存された詳細"].map(h => '<th scope="col">' + escape(h) + '</th>').join("") +
