@@ -50,7 +50,7 @@ select,.fields label,.figure-source,.ops,.ops label{min-width:0;max-width:100%;o
 .ops form+form{padding-top:10px;border-top:1px solid #eee}
 .row-action{margin-top:6px}.row-action>summary{cursor:pointer}.row-action p{margin:6px 0}.row-action code{overflow-wrap:anywhere}
 .row-action form{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin:6px 0}.row-action label{display:grid;gap:2px;margin:0;min-width:0}
-.reception-trials a{overflow-wrap:anywhere}.reception-trials>div+div{margin-top:4px}.participant-group td{background:#eee;font-weight:600}
+.reception-trials a{overflow-wrap:anywhere}.reception-trials>div+div{margin-top:4px}.participant-group td{background:#eee;font-weight:600}.participant-records+.participant-records .participant-group td{border-top:3px solid #b7b7b0}
 #reception-new{margin:12px 0;padding:8px 12px;border-left:3px solid var(--accent);background:var(--tint);font-weight:600}
 #reception-new:empty,#reception-sync:empty{display:none}tr.new>td{background:var(--tint)}
 #reception-bulk{margin:12px 0}#reception-bulk [hidden],#reception-bulk[hidden],#reception-bulk p:empty{display:none!important}#reception-bulk .actions{align-items:center}
@@ -64,7 +64,7 @@ button.danger{border-color:#9b2c1f;color:#9b2c1f;font-weight:600}#reception-list
 .cards table,.cards tbody,.cards tr,.cards td{display:block;width:100%}.cards table{background:none}.cards thead{display:none}
 .cards tr{margin:0 0 12px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff}.cards tr.new{border-color:var(--accent)}
 .cards td{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;padding:4px 0;border:0;font-size:.9rem;background:none!important;overflow-wrap:anywhere}
-.cards td::before{content:attr(data-label);color:#666}.cards td:empty{display:none}.cards td.ops{display:block;padding:8px 0 4px}.cards td.ops::before{content:none}.cards .participant-group td{display:block}.cards .participant-group td::before{content:none}
+.cards td::before{content:attr(data-label);color:#666}.cards td:empty{display:none}.cards td.ops{display:block;padding:8px 0 4px}.cards td.ops::before{content:none}.cards .participant-group td{display:block}.cards .participant-group td::before{content:none}.cards .participant-records{border:1px solid var(--line);border-radius:6px;background:#fff;padding:6px;margin-bottom:16px}.cards .participant-records tr{border:0;margin:0}.cards .participant-records tr+tr{border-top:1px solid var(--line);border-radius:0}.cards .participant-records+.participant-records .participant-group td{border-top:0}
 .ops form{max-width:none}}
 .badge{display:inline-block;padding:1px 8px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:.78rem;white-space:nowrap}
 .badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
@@ -199,31 +199,39 @@ export function renderList(summaries: AdminRecordSummary[], filter: ListFilter, 
   // The current page can contain both conditions interleaved with other participants.
   // Group only by the authoritative reception ID; never infer identity from browser or time.
   const groups = new Map<string, AdminRecordSummary[]>();
+  const unlinked: AdminRecordSummary[] = [];
   for (const summary of summaries) {
-    const key = summary.reception && RECORD_ID.test(summary.reception.receptionId)
-      ? 'reception:' + summary.reception.receptionId : 'record:' + summary.recordId;
-    const group = groups.get(key);
-    if (group) group.push(summary); else groups.set(key, [summary]);
+    const receptionId = summary.reception?.receptionId;
+    if (!receptionId || !RECORD_ID.test(receptionId)) {
+      unlinked.push(summary);
+      continue;
+    }
+    const group = groups.get(receptionId);
+    if (group) group.push(summary); else groups.set(receptionId, [summary]);
   }
-  const rows = [...groups.values()].flatMap(group => group.sort((a, b) =>
-    (a.reception?.trialIndex ?? 0) - (b.reception?.trialIndex ?? 0)).map((s, i) => {
-    const reception = s.reception;
-    const participant = i === 0 && reception && RECORD_ID.test(reception.receptionId)
-      ? `<tr class="participant-group"><td colspan="5"><div class="cell">参加者 ${escapeHtml(reception.number ?? reception.receptionId.slice(0, 8))} · <a href="/admin/reception/${reception.receptionId}/records.json">参加者の全試行をJSONで保存</a></div></td></tr>` : '';
+  const recordRow = (s: AdminRecordSummary, linked = false) => {
+    const reception = linked ? s.reception : undefined;
     const id = escapeHtml(s.recordId);
     const actions = RECORD_ID.test(s.recordId) ? `${forceEnd && isIncompleteTrialStatus(s.status) ? `<div><a href="/admin/record/${id}#force-end">試行を強制終了</a></div>` : ""}
 <details class="row-action"><summary>担当者種別を変更</summary>
 ${participantRoleForm(`/admin/record/${s.recordId}/participant-role?from=log`)}</details>
 <details class="row-action danger"><summary>記録を削除</summary>
 <p>仮アンケートも削除されます。削除は取り消せません。</p>${deleteRecordForm(s.recordId)}</details>` : "";
-    return participant + `<tr>${td("記録", `<div>${reception ? escapeHtml(reception.trialIndex + 1) + "回目 · " : ""}<a href="/admin/record/${id}">${escapeHtml(s.recordId.slice(0, 8))}</a></div><div class="muted">${timeTag(s.updatedAt)}</div>
+    return `<tr>${td("記録", `<div>${reception ? escapeHtml(reception.trialIndex + 1) + "回目 · " : ""}<a href="/admin/record/${id}">${escapeHtml(s.recordId.slice(0, 8))}</a></div><div class="muted">${timeTag(s.updatedAt)}</div>
 <div>担当者種別 ${PARTICIPANT_ROLE_LABELS[participantRole(s)]}</div>${actions}`, "id")}
 ${td("状態", `<div class="badges">${statusBadge(s.status)}${aiBadge(s.aiStatus)}${surveyBadge(s.questionnaire)}</div>`)}
 ${td("条件", `<div>${escapeHtml(s.strategy)}</div><div class="muted">メモリ ${s.referenceMemory ? "ON" : "OFF"} · ${escapeHtml(s.utteranceStyle)}</div>`)}
 ${td("発話・確定", `<div>人/AI ${s.counts.humanMessages}/${s.counts.aiMessages}</div><div class="muted">確定/試行 ${s.counts.committedTurns}/${s.counts.attempts}</div>`)}
 ${td("応答・エラー", `<div>p50/p95 ${ms(s.latency.turn.p50Ms)} / ${ms(s.latency.turn.p95Ms)} ms${s.latency.slowestPhase ? ` · 最遅 ${escapeHtml(s.latency.slowestPhase.phase)}` : ""}</div>
 <div class="muted">要求エラー ${s.counts.requestErrors}</div>${s.errorCodes.length ? `<div class="bad">${escapeHtml(s.errorCodes.join(", "))}</div>` : ""}`)}</tr>`;
-  })).join("");
+  };
+  const recordTable = (bodies: string) => `<div class="wrap cards log"><table><thead>${head(["記録", "状態", "条件", "発話・確定", "応答・エラー"])}</thead>${bodies}</table></div>`;
+  const participantRows = [...groups.values()].map(group => {
+    group.sort((a, b) => a.reception!.trialIndex - b.reception!.trialIndex);
+    const reception = group[0].reception!;
+    return `<tbody class="participant-records"><tr class="participant-group"><td colspan="5"><div class="cell">参加者 ${escapeHtml(reception.number ?? reception.receptionId.slice(0, 8))}（${group.length}件表示） · <a href="/admin/reception/${reception.receptionId}/records.json">参加者の全試行をJSONで保存</a></div></td></tr>${group.map(s => recordRow(s, true)).join("")}</tbody>`;
+  }).join("");
+
   return page("実験ログ（研究者用）", `${receptions ? adminNav('/admin') : ''}<h1>実験ログ（研究者用）</h1>
 <form method="get" action="/admin" class="filters"><label>状態 <select name="status">${STATUS_FILTERS.map((v) => option(v, filter.status, STATUS_FILTER_LABELS[v])).join("")}</select></label>
 <label>エラー <select name="error">${option("any", filter.error, "すべて")}${option("with", filter.error, "あり")}${option("without", filter.error, "なし")}</select></label>
@@ -232,7 +240,9 @@ ${td("応答・エラー", `<div>p50/p95 ${ms(s.latency.turn.p50Ms)} / ${ms(s.la
 <button>絞り込み</button></form>
 ${deleted ? `<p class="bad">記録を削除しました。</p>` : ""}
 <p class="muted">更新が新しい試行から ${PAGE_LIMIT_NOTE}。同じ受付の試行をまとめて表示します（絞り込みはこのページ内）。参加者の全試行JSONには別ページの試行も含まれます。記録は自動では削除されません（手動での削除のみ）。</p>
-${summaries.length ? `<div class="wrap cards log"><table><thead>${head(["記録", "状態", "条件", "発話・確定", "応答・エラー"])}</thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">該当なし</p>`}
+${groups.size ? `<section aria-labelledby="linked-records-heading"><h2 id="linked-records-heading">参加者別の記録</h2>${recordTable(participantRows)}</section>` : ""}
+${unlinked.length ? `<section aria-labelledby="unlinked-records-heading"><h2 id="unlinked-records-heading">受付に紐づかない記録</h2>${recordTable(`<tbody>${unlinked.map(s => recordRow(s)).join("")}</tbody>`)}</section>` : ""}
+${summaries.length ? "" : `<p class="muted">該当なし</p>`}
 ${next ? `<p><a href="/admin${escapeHtml(query({ after: next }))}">次のページ →</a></p>` : ""}
 <h2>削除の記録（内容なし）</h2>${table(["削除日時", "理由", "記録IDのハッシュ"], audit.map((a) => [a.deletedAt, a.reason, a.recordHash]))}`, false, live ? "list" : null);
 }
