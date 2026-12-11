@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createTurnExecutor, newTurnSession, openLocalTurnStore, TurnLimitExceeded } from "../dialogue-model/runtime/jev-strategy-trial/turn-session.ts";
+import { createTurnExecutor, DeterministicTurnError, migrateLegacyLimitExceededSession, newTurnSession, openLocalTurnStore, TurnLimitExceeded } from "../dialogue-model/runtime/jev-strategy-trial/turn-session.ts";
+import { createAutoRecoveryRunner } from "../dialogue-model/runtime/jev-strategy-trial/trial-session-adapter.ts";
+import type { JevLimitEvent } from "../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts";
 import type { TurnPorts, SessionState, TurnStore } from "../dialogue-model/runtime/jev-strategy-trial/turn-session.ts";
 
 function deferred<T>() {
@@ -12,7 +14,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function setup(condition: SessionState["condition"] = "repair-first", overrides: Partial<TurnPorts> = {}, maxAttempts = 1) {
+function setup(condition: SessionState["condition"] = "repair-first", overrides: Partial<TurnPorts> = {}, maxAttempts = 1, maxHumanChars?: number) {
   let state = newTurnSession(condition);
   let failPublish = false;
   const store: TurnStore = {
@@ -24,7 +26,7 @@ function setup(condition: SessionState["condition"] = "repair-first", overrides:
       state = JSON.parse(JSON.stringify(draft));
     },
   };
-  const policy = { maxAttempts, backoffMs: 1, retryWindowMs: 1000, attemptTimeoutMs: 500, onlineTimeoutMs: 40, onlineMaxAttempts: 1 };
+  const policy = { ...(maxHumanChars !== undefined && { maxHumanChars }), maxAttempts, backoffMs: 1, retryWindowMs: 1000, attemptTimeoutMs: 500, onlineTimeoutMs: 40, onlineMaxAttempts: 1 };
   const generated = { text: "鳥ですね", projection: condition, execution: { attempts: [], holdUsed: false, declaredName: "鳥" } };
   const calls = { plan: 0, details: 0, generation: 0 };
   const ports: TurnPorts = { extract_units: async () => [], prestage: async () => ({ status: "ok" }),
@@ -43,6 +45,7 @@ for (const condition of ["bypass-enabled", "repair-first"] as const) {
     f.ports.generation = async () => { throw Error("disconnect"); };
     await f.session.resume();
     assert.equal(f.store.read().status, "awaiting_recovery");
+    assert.equal(f.store.read().recoveryKind, "transient_fault");
     assert.equal(f.session.submit("a", 1, "こんにちは"), "duplicate");
     assert.equal(f.session.submit("b", 2, "次"), "rejected");
     f.ports.generation = async ({ turn }) => {
@@ -116,17 +119,107 @@ test("ending invalidates in-flight generation and extraction", async () => {
   assert.equal(f.store.read().status, "ended_by_human");
 });
 
-test("design limit has its own outcome and cannot retry", async () => {
-  const f = setup("repair-first", { plan: async () => { throw new TurnLimitExceeded(); } });
+const limit: JevLimitEvent = {
+  kind: "limit_exceeded", exceeded: ["stateChars"], choiceFields: [],
+  size: { stateChars: 40_001, questions: 1, maxChoices: 2, bodyBytes: 40_100 },
+};
+
+for (const [kind, fault] of [
+  ["limit_paused", new TurnLimitExceeded(limit)],
+  ["deterministic_fault", new DeterministicTurnError("invalid_options")],
+] as const) {
+  test(kind + " waits without auto-retry and resumes the saved stage exactly once", async () => {
+    const f = setup("repair-first", {}, 3);
+    let repaired = false;
+    let calls = 0;
+    f.ports.plan_details = async ({ callCache }) => {
+      if (callCache.get("page-one") === undefined) {
+        calls++;
+        callCache.set("page-one", { choice: "first" });
+      }
+      if (!repaired) throw fault;
+      return callCache.get("page-one")!;
+    };
+    const target = {
+      status: () => f.store.read().status,
+      recoveryKind: () => f.store.read().recoveryKind,
+      resume: f.session.resume,
+    };
+    const runner = createAutoRecoveryRunner(target, { schedule() { return assert.fail("a deterministic fault scheduled a retry"); } });
+    await runner.resume();
+    const paused = f.store.read();
+    assert.equal(paused.status, "awaiting_recovery");
+    assert.equal(paused.recoveryKind, kind);
+    assert.equal(paused.turns[0].recoveryKind, kind);
+    assert.equal(paused.turns[0].recoveryStage, "plan_details");
+    assert.equal(paused.turns[0].attempts.plan_details, 1);
+    assert.equal(paused.turns[0].results.plan, 1);
+    if (kind === "limit_paused") assert.deepEqual(paused.turns[0].limit, limit);
+    repaired = true;
+    await Promise.all([runner.resume(), runner.resume()]);
+    const completed = f.store.read();
+    assert.equal(calls, 1);
+    assert.equal(f.calls.plan, 1);
+    assert.equal(completed.recoveryKind, undefined);
+    assert.equal(completed.publications.length, 1);
+    assert.deepEqual(completed.publications[0].planDetails, { choice: "first" });
+    assert.equal(completed.turns[0].callCache, undefined);
+  });
+}
+
+test("end preserves the limit event and the stage where recovery began", async () => {
+  const f = setup("repair-first", { plan: async () => { throw new TurnLimitExceeded(limit); } });
   await f.session.resume();
-  await f.session.resume();
-  assert.equal(f.store.read().status, "limit_exceeded");
-  assert.equal(f.store.read().turns[0].attempts.plan, 1);
-  const limitRecord = f.store.read();
-  assert.equal(limitRecord.turns[0].stage, "plan");
   f.session.end();
-  assert.deepEqual(f.store.read(), limitRecord);
+  const s = f.store.read();
+  assert.equal(s.status, "ended_by_human");
+  assert.equal(s.summary.endedDuringRecovery, true);
+  assert.equal(s.turns[0].recoveryStage, "plan");
+  assert.deepEqual(s.turns[0].limit, limit);
 });
+
+test("legacy migration preserves prior publications, evidence and successful stages", async () => {
+  const f = setup();
+  await f.session.resume();
+  f.session.submit("b", 2, "次");
+  f.ports.plan_details = async () => { throw new TurnLimitExceeded(limit); };
+  await f.session.resume();
+  f.store.transact(s => {
+    Object.assign(s, { status: "limit_exceeded" });
+    delete s.recoveryKind;
+    delete s.turns[1].recoveryKind;
+    delete s.turns[1].recoveryStage;
+  });
+  const old = f.store.read();
+  migrateLegacyLimitExceededSession(f.store);
+  const migrated = f.store.read();
+  assert.equal(migrated.status, "awaiting_recovery");
+  assert.equal(migrated.recoveryKind, "limit_paused");
+  assert.deepEqual(migrated.turns[1].results, old.turns[1].results);
+  assert.deepEqual(migrated.turns[1].limit, limit);
+  assert.deepEqual(migrated.publications, old.publications);
+  migrateLegacyLimitExceededSession(f.store);
+  assert.deepEqual(f.store.read(), migrated);
+  f.ports.plan_details = async () => ({});
+  await f.restore().resume();
+  assert.equal(f.store.read().publications.length, 2);
+  assert.equal(f.calls.plan, 2);
+});
+
+for (const configured of [undefined, 4_000]) {
+  test("human input boundary is measured in UTF-16 units: " + (configured ?? 2_000), async () => {
+    const f = setup("repair-first", {}, 1, configured);
+    await f.session.resume();
+    await f.session.resume();
+    const before = f.store.read();
+    const allowed = "🐦".repeat((configured ?? 2_000) / 2);
+    assert.equal(f.session.submit("b", 2, allowed + "字"), "rejected");
+    assert.deepEqual(f.store.read(), before);
+    assert.equal(f.session.submit("b", 2, allowed), "accepted");
+    await f.session.resume();
+    assert.equal(f.store.read().publications.length, 2);
+  });
+}
 
 for (const stage of ["extract_units", "prestage", "plan", "plan_details", "generation"] as const) {
   test(stage + " retries null and undefined results without checkpointing either", async () => {
@@ -237,4 +330,14 @@ test("disk reopen retains checkpoints and the first matching display acknowledge
   session.recordDisplayed(1, 2, displayedAt + 100);
   assert.equal(store.read().turns[0].participantWaitMs, displayedAt - checkpoint.submittedAt);
   assert.equal(f.calls.plan, 1);
+});
+
+test("an explicit port limit outcome pauses before generation result validation", async () => {
+  const f = setup("repair-first", { generation: async () => ({ status: "limit_exceeded" }) as never }, 3);
+  await f.session.resume();
+  const s = f.store.read();
+  assert.equal(s.status, "awaiting_recovery");
+  assert.equal(s.recoveryKind, "limit_paused");
+  assert.equal(s.turns[0].attempts.generation, 1);
+  assert.equal(s.publications.length, 0);
 });

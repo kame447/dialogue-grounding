@@ -11,17 +11,23 @@ type Stage = typeof stages[number];
 type Generation = Pick<Publication, "text" | "projection" | "execution">;
 type PlanInputMode = NonNullable<Publication["planInputMode"]>;
 export type PlanStageOutput = { answers: Json; planPageCount: number };
+export type RecoveryKind = "limit_paused" | "deterministic_fault" | "transient_fault";
 export type TurnCheckpoint = {
   turnNumber: number; historyVersion: number; clientSubmissionId: string; humanText: string; submittedAt: number;
   results: Partial<Record<Exclude<Stage, "generation" | "publish">, Json>> & { generation?: Generation };
   stage: Stage; attempts: Partial<Record<Stage, number>>; retryCount: number; retryAfterLeak: boolean; leakRegenerationCount: number;
   limit?: JevLimitEvent;
+  recoveryKind?: RecoveryKind;
+  recoveryStage?: Stage;
+  requestHash?: string;
+  callCache?: Record<string, Json>;
   planInputMode?: PlanInputMode;
   planPageCount?: number;
   participantWaitMs: number | null; normalMs: number; faultWaitMs: number; faultSince: number | null; publishedAt: number | null; displayedAt: number | null;
 };
-type Status = "idle_human_turn" | "processing_ai_turn" | "awaiting_recovery" | "ended_by_human" | "limit_exceeded";
+type Status = "idle_human_turn" | "processing_ai_turn" | "awaiting_recovery" | "ended_by_human";
 export type SessionState = {
+  recoveryKind?: RecoveryKind;
   status: Status; condition: "bypass-enabled" | "repair-first"; historyVersion: number;
   executorVersion: number; turns: TurnCheckpoint[]; publications: Publication[]; online: Record<number, OnlineJob>;
   summary: { started: number; completed: number; endedDuringRecovery: boolean };
@@ -39,6 +45,21 @@ export interface TurnStore {
   readonly executorKey?: string;
   read(): SessionState;
   transact(change: (draft: SessionState) => void): void;
+}
+// Older v1 snapshots used a terminal status for an oversized request. Persist the migration once.
+export function migrateLegacyLimitExceededSession(store: TurnStore) {
+  const legacy = (s: { status: string }) => s.status === "limit_exceeded";
+  if (!legacy(store.read())) return;
+  store.transact(s => {
+    if (!legacy(s)) return;
+    s.status = "awaiting_recovery";
+    s.recoveryKind = "limit_paused";
+    const t = s.turns.at(-1);
+    if (t) {
+      t.recoveryKind = "limit_paused";
+      t.recoveryStage = t.stage;
+    }
+  });
 }
 // Local single-process adapter. The parent directory must exist and belong to the trial.
 // The atomic rename publishes either the prior checkpoint or the complete new checkpoint.
@@ -66,7 +87,8 @@ export function openLocalTurnStore(path: string, condition: SessionState["condit
   return { executorKey: location, read, transact(change) { const draft = read(); change(draft); write(draft); } };
 }
 
-type Context = { condition: SessionState["condition"]; turn: TurnCheckpoint; history: Publication[]; previous?: OnlineJob };
+type CallCache = { get(hash: string): Json | undefined; set(hash: string, answer: Json): void };
+type Context = { callCache: CallCache; condition: SessionState["condition"]; turn: TurnCheckpoint; history: Publication[]; previous?: OnlineJob };
 export interface TurnPorts {
   planInputMode?: "compact_with_evidence";
   extract_units(context: Context, signal: AbortSignal): Promise<Json>;
@@ -80,7 +102,7 @@ export interface TurnPorts {
 }
 export type WaitPolicy = {
   maxAttempts: number; retryWindowMs: number; attemptTimeoutMs: number; backoffMs: number;
-  onlineTimeoutMs: number; onlineMaxAttempts: number;
+  onlineTimeoutMs: number; onlineMaxAttempts: number; maxHumanChars?: number;
 };
 export class TurnLimitExceeded extends Error {
   readonly event?: JevLimitEvent;
@@ -89,6 +111,7 @@ export class TurnLimitExceeded extends Error {
     this.event = event;
   }
 }
+export class DeterministicTurnError extends Error {}
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const active = (s: SessionState, turn: TurnCheckpoint, owner: number) =>
   s.executorVersion === owner &&
@@ -96,10 +119,12 @@ const active = (s: SessionState, turn: TurnCheckpoint, owner: number) =>
   s.turns.at(-1)?.turnNumber === turn.turnNumber;
 
 export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: WaitPolicy, now = Date.now) {
-  for (const [key, value] of Object.entries(policy)) {
+  const maxHumanChars = policy.maxHumanChars ?? 2_000;
+  for (const [key, value] of Object.entries({ ...policy, maxHumanChars })) {
     if (!Number.isSafeInteger(value) || value < (key === "backoffMs" ? 0 : 1) || value > 2147483647)
       throw new RangeError(key);
   }
+  migrateLegacyLimitExceededSession(store);
   let running: Promise<void> | undefined;
   let runningVersion = -1;
   const extracting = new Map<number, Promise<void>>();
@@ -166,12 +191,13 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
       if (!turn || !active(state, turn, owner)) return;
       const stage = turn.stage;
       const started = now();
+      const attempt = (turn.attempts[stage] ?? 0) + 1;
       store.transact(s => {
         const t = s.turns.at(-1)!;
         if (t.faultSince !== null) { t.faultWaitMs += started - t.faultSince; t.faultSince = null; }
         if (t.attempts[stage]) t.retryCount++;
         if (t.retryAfterLeak) { t.leakRegenerationCount++; t.retryAfterLeak = false; }
-        t.attempts[stage] = (t.attempts[stage] ?? 0) + 1;
+        t.attempts[stage] = attempt;
       });
       let leaked = false;
       try {
@@ -185,6 +211,7 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
               ...(t.planInputMode && { planInputMode: t.planInputMode, planPageCount: t.planPageCount }) };
             s.publications.push(p);
             s.online[p.turnNumber] = queuedExtraction(publishedAt, policy.onlineTimeoutMs);
+            delete t.callCache;
             t.publishedAt = publishedAt;
             t.normalMs += publishedAt - started;
             s.summary.completed++;
@@ -197,8 +224,29 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
         const context = { condition: state.condition, turn, history: state.publications,
           previous: prior && state.online[prior.turnNumber] };
         const result = await bounded(Math.min(policy.attemptTimeoutMs, policy.retryWindowMs - (started - windowStart)),
-          signal => ports[stage](structuredClone(context), signal));
+          signal => {
+            // Scope writes to this attempt. A timed-out transport may still return after a retry.
+            const cache = new Map(Object.entries(turn.callCache ?? {}));
+            const callCache: CallCache = {
+              get(hash) { return structuredClone(cache.get(hash)); },
+              set(hash, answer) {
+                if (signal.aborted) return;
+                store.transact(s => {
+                  const t = s.turns.at(-1)!;
+                  if (!active(s, turn, owner) || t.stage !== stage || t.attempts[stage] !== attempt) return;
+                  const value = structuredClone(answer);
+                  t.callCache = { ...t.callCache, [hash]: value };
+                  cache.set(hash, value);
+                });
+              },
+            };
+            return ports[stage]({ ...structuredClone(context), callCache }, signal);
+          });
         if (result === null || result === undefined) throw new Error("invalid_response");
+        if (typeof result === "object" && "status" in result) {
+          if (result.status === "limit_exceeded") throw new TurnLimitExceeded();
+          if (["unavailable", "failed", "invalid_response"].includes(String(result.status))) throw new Error("invalid_response");
+        }
         if (stage === "generation") {
           const g = result as Generation;
           if (!g.text?.trim() || !g.execution || !Array.isArray(g.execution.attempts) ||
@@ -207,10 +255,6 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
               g.projection === undefined) throw new Error("invalid_generation");
           leaked = ports.leaks(g.text) || !!ports.ownImageBody && g.text.includes(ports.ownImageBody);
           if (leaked) throw new Error("leak");
-        }
-        if (result && typeof result === "object" && "status" in result) {
-          if (result.status === "limit_exceeded") throw new TurnLimitExceeded();
-          if (["unavailable", "failed", "invalid_response"].includes(String(result.status))) throw new Error("invalid_response");
         }
         store.transact(s => {
           if (!active(s, turn, owner)) return;
@@ -235,17 +279,24 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
         failures++;
         const delay = policy.backoffMs * 2 ** (failures - 1);
         const recovery = failures >= policy.maxAttempts || now() + delay - windowStart >= policy.retryWindowMs;
+        const recoveryKind = error instanceof TurnLimitExceeded ? "limit_paused" :
+          error instanceof DeterministicTurnError ? "deterministic_fault" : "transient_fault";
+        const pause = recovery || recoveryKind !== "transient_fault";
         store.transact(s => {
           const t = s.turns.at(-1)!;
           t.retryAfterLeak = leaked;
           t.faultSince = started;
-          if (error instanceof TurnLimitExceeded) {
-            if (error.event) t.limit = error.event;
-            t.faultSince = null;
-            s.status = "limit_exceeded";
-          } else if (recovery) s.status = "awaiting_recovery";
+          if (error instanceof TurnLimitExceeded && error.event) t.limit = error.event;
+          if (pause) {
+            s.status = "awaiting_recovery";
+            s.recoveryKind = t.recoveryKind = recoveryKind;
+            t.recoveryStage = stage;
+            const cause = error instanceof Error ? error.cause : undefined;
+            if (cause && typeof cause === "object" && "requestHash" in cause &&
+                typeof cause.requestHash === "string" && /^[a-f0-9]{64}$/i.test(cause.requestHash)) t.requestHash = cause.requestHash;
+          }
         });
-        if (error instanceof TurnLimitExceeded || recovery) return;
+        if (pause) return;
         await sleep(delay);
       }
     }
@@ -263,6 +314,7 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
     if (s.status !== "awaiting_recovery" && s.status !== "processing_ai_turn") return Promise.resolve();
     const owner = s.executorVersion + 1;
     store.transact(draft => {
+      delete draft.recoveryKind;
       draft.status = "processing_ai_turn";
       draft.executorVersion = owner;
     });
@@ -279,7 +331,7 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
         if (old.turnNumber === turnIndex && old.humanText === humanText) outcome = "duplicate";
         return;
       }
-      if (!clientSubmissionId || !humanText.trim() || s.status !== "idle_human_turn" || turnIndex !== s.turns.length + 1) return;
+      if (!clientSubmissionId || !humanText.trim() || humanText.length > maxHumanChars || s.status !== "idle_human_turn" || turnIndex !== s.turns.length + 1) return;
       s.status = "processing_ai_turn";
       s.summary.started++;
       s.turns.push({ turnNumber: turnIndex, historyVersion: ++s.historyVersion, humanText, clientSubmissionId,
@@ -292,9 +344,10 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
   }
   function end() {
     store.transact(s => {
-      if (s.status === "ended_by_human" || s.status === "limit_exceeded") return;
+      if (s.status === "ended_by_human") return;
       s.summary.endedDuringRecovery = s.status === "awaiting_recovery";
       const t = s.turns.at(-1);
+      if (t) delete t.callCache;
       if (t && t.faultSince !== null) { t.faultWaitMs += now() - t.faultSince; t.faultSince = null; }
       for (const [id, j] of Object.entries(s.online)) {
         if (j.status === "queued") s.online[Number(id)] = { ...j, status: "unassessed", settledAt: now() };

@@ -7,13 +7,14 @@ import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { aiHoldUsed } from "./memory.ts";
 import type { TrialMemory } from "./memory.ts";
 import type { SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
-import { createTurnExecutor, TurnLimitExceeded } from "./turn-session.ts";
+import { createTurnExecutor, DeterministicTurnError, TurnLimitExceeded } from "./turn-session.ts";
 import type { PlanStageOutput, SessionState, TurnPorts, TurnStore, WaitPolicy } from "./turn-session.ts";
 import { createTrialTurns } from "./turn.ts";
 import type { PreparedTrialCheckpoint, TrialPublicEvidence, TrialTurnPorts, TrialTurnState } from "./turn.ts";
 
 type RecoveryTarget = {
   status(): SessionState["status"];
+  recoveryKind?(): SessionState["recoveryKind"];
   resume(): Promise<void>;
 };
 type RecoveryOptions = Readonly<{
@@ -22,7 +23,8 @@ type RecoveryOptions = Readonly<{
   schedule?: (callback: () => void, delayMs: number) => () => void;
 }>;
 
-const terminal = (status: SessionState["status"]) => status === "ended_by_human" || status === "limit_exceeded";
+const terminal = (status: SessionState["status"]) => status === "ended_by_human";
+const automatic = (kind: SessionState["recoveryKind"]) => kind !== "deterministic_fault" && kind !== "limit_paused";
 
 function scheduleRecovery(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
@@ -61,11 +63,11 @@ export function createAutoRecoveryRunner(target: RecoveryTarget, options: Recove
     } finally {
       const status = target.status();
       if (terminal(status)) stop();
-      const shouldRetry = status === "awaiting_recovery" || (rejected && status === "processing_ai_turn");
+      const shouldRetry = status === "awaiting_recovery" && automatic(target.recoveryKind?.()) || (rejected && status === "processing_ai_turn");
       if (!stopped && !cancel && shouldRetry) {
         cancel = schedule(() => {
           cancel = undefined;
-          void resume().catch(() => {});
+          if (target.status() !== "awaiting_recovery" || automatic(target.recoveryKind?.())) void resume().catch(() => {});
         }, nextDelay);
         nextDelay = Math.min(maxDelayMs, nextDelay * 2);
       } else if (!shouldRetry) nextDelay = initialDelayMs;
@@ -134,6 +136,10 @@ async function withLimitClassification<T>(work: () => Promise<T>): Promise<T> {
     if (error instanceof JevLimitError || error instanceof Error && error.message === "v34_jev_request_too_large") {
       throw new TurnLimitExceeded(error instanceof JevLimitError ? error.event : undefined, { cause: error });
     }
+    if (error instanceof Error && ["invalid_options", "invalid_request", "invalid_v36_unit_checkpoint",
+      "invalid_v36_prestage_checkpoint", "invalid_v36_publication_state"].includes(error.message)) {
+      throw new DeterministicTurnError(error.message, { cause: error });
+    }
     throw error;
   }
 }
@@ -156,12 +162,16 @@ export function createV36TurnSessionAdapter(
     };
   }
   const planStateMode = trial.approval.planStateMode ?? "compact_with_evidence";
-  const runtime = createTrialTurns(trial, {
-    ...ports, extractHuman: validateExtraction(ports.extractHuman), assessUptake: validateExtraction(ports.assessUptake),
-  }, {
-    strictPrestage: true, disableAutoMerge: true, planStateMode, historyLimits: options.historyLimits, semanticOptions: options.semanticOptions,
-  });
-  const { stages } = runtime;
+  function turnRuntime(cache?: Parameters<TurnPorts["plan"]>[0]["callCache"]) {
+    const settings = {
+      strictPrestage: true, disableAutoMerge: true, planStateMode, historyLimits: options.historyLimits, semanticOptions: options.semanticOptions,
+      ...(cache && { jevCallCache: { get: cache.get, set: (hash: string, answer: unknown) => cache.set(hash, pack(answer)) } }),
+    };
+    return createTrialTurns(trial, {
+      ...ports, extractHuman: validateExtraction(ports.extractHuman), assessUptake: validateExtraction(ports.assessUptake),
+    }, settings);
+  }
+  const { stages } = turnRuntime();
   type Context = Parameters<TurnPorts["prestage"]>[0];
 
   function transcript(history: readonly Publication[]): PublicTurn[] {
@@ -200,14 +210,14 @@ export function createV36TurnSessionAdapter(
   const sessionPorts: TurnPorts = {
     ...(planStateMode === "compact_with_evidence" && { planInputMode: planStateMode }),
     async extract_units(context, signal) {
-      return pack(await stages.prepareSemanticUnits(publicTurns(context), signal));
+      return withLimitClassification(async () => pack(await stages.prepareSemanticUnits(publicTurns(context), signal)));
     },
     async prestage(context, signal) {
       return withLimitClassification(async () => {
         const { extract_units: units } = context.turn.results;
         if (!Array.isArray(units)) throw new TypeError("invalid_v36_unit_checkpoint");
         const previous = context.history.at(-1);
-        const prepared = await runtime.prepareTurn({
+        const prepared = await turnRuntime(context.callCache).prepareTurn({
           task: options.task, publicTurns: publicTurns(context), semanticUnits: units as unknown as SemanticUnit[],
           ...(previous ? { priorState: previousState(previous) } : { prior: options.prior }),
           publicEvidence: context.previous?.status === "ok" ? context.previous.evidence : undefined, signal,
@@ -216,10 +226,10 @@ export function createV36TurnSessionAdapter(
       });
     },
     async plan(context, signal) {
-      return withLimitClassification(async () => recordPlanStage(await stages.planRoute(restore(context), signal)));
+      return withLimitClassification(async () => recordPlanStage(await turnRuntime(context.callCache).stages.planRoute(restore(context), signal)));
     },
     async plan_details(context, signal) {
-      return withLimitClassification(async () => recordPlanStage(await stages.planDetails(restore(context), context.turn.results.plan, signal)));
+      return withLimitClassification(async () => recordPlanStage(await turnRuntime(context.callCache).stages.planDetails(restore(context), context.turn.results.plan, signal)));
     },
     async generation(context, signal) {
       return withLimitClassification(async () => {
@@ -265,6 +275,7 @@ export function createV36TurnSessionAdapter(
       if (terminal(status)) release();
       return status;
     },
+    recoveryKind: () => store.read().recoveryKind,
     resume: executor.resume,
   }, options.recovery);
   const initialStatus = store.read().status;
@@ -273,7 +284,7 @@ export function createV36TurnSessionAdapter(
     if (executorKey !== undefined) ownedPaths.set(executorKey, owner);
   }
   const start = () => { void runner.resume().catch(() => {}); };
-  if (initialStatus === "processing_ai_turn" || initialStatus === "awaiting_recovery") start();
+  if (initialStatus === "processing_ai_turn" || initialStatus === "awaiting_recovery" && automatic(store.read().recoveryKind)) start();
 
   return {
     submit(clientSubmissionId: string, turnNumber: number, text: string) {
