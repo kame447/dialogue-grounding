@@ -135,7 +135,7 @@ test("legacy unavailable trials keep passive recovery and send no manual recover
   assert.doesNotMatch(html, /retry-chat|interrupt-chat|leave-incomplete-trial/u);
   assert.doesNotMatch(script, /\/api\/(?:interrupt|ai-submit)/u);
   assert.equal(e["chat-recovery"].hidden, false);
-  assert.equal(e["retry-reply"].hidden, true);
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
   assert.equal(e["finish-conversation"].disabled, true);
   await advance(60000);
   assert.equal(e["chat-recovery-message"].textContent, DELAYED);

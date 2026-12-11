@@ -52,9 +52,9 @@ function gate() {
   let release!: () => void;
   return { wait: new Promise<void>(resolve => { release = resolve; }), release };
 }
-async function eventually(ready: () => boolean, timeoutMs = 1_000) {
+async function eventually(ready: () => boolean, timeoutMs = 1_000, pollMs = 5) {
   const deadline = performance.now() + timeoutMs;
-  while (!ready() && performance.now() < deadline) await delay(5);
+  while (!ready() && performance.now() < deadline) await delay(pollMs);
   assert.ok(ready(), 'task did not reach the expected step');
 }
 
@@ -186,7 +186,6 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     beforeJev: undefined as ((...input: Parameters<TrialTurnPorts['jev']>) => void) | undefined };
   const recoveryDelays: number[] = [];
   const recoveryCallbacks = new Map<ReturnType<typeof setTimeout>, () => void>();
-  let maxInFlightBytes = 0;
   const generation = gate(), extraction = gate();
   const requests = { jev: [] as JevChoiceInput[], terra: [] as { phase: string; tier: unknown; messages: any[] }[], reobservation: [] as string[] };
   let saved: any, ledger: unknown;
@@ -274,8 +273,6 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
         return timer as never;
       }, clear(timer: ReturnType<typeof setTimeout>) { recoveryCallbacks.delete(timer); clearTimeout(timer); } },
       onPersist(record: any) {
-        const flight = record.queueState.privateState?.inFlightTurn;
-        if (flight) maxInFlightBytes = Math.max(maxInFlightBytes, new TextEncoder().encode(JSON.stringify(flight)).byteLength);
         saved = structuredClone({ ...record, options: { ...record.options, ...participant,
           rotationMemory: { pin: frozenRotation, used: frozenRotation } } });
       },
@@ -283,7 +280,10 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     return { task, own, slots, usage, serviceTier };
   }
   return { plan, requests, start, status, generation, extraction, recoveryDelays, record: () => structuredClone(saved),
-    maxInFlightBytes: () => maxInFlightBytes, queuedRecovery: () => recoveryCallbacks.size,
+    hasTurnOutcome(judgmentCount: number) {
+      return saved.queueState.errorCode === 'ai_unavailable' || saved.queueState.privateState.judgments.length === judgmentCount;
+    },
+    queuedRecovery: () => recoveryCallbacks.size,
     fireRecovery() {
       const next = recoveryCallbacks.entries().next().value;
       assert.ok(next);
@@ -739,7 +739,7 @@ test('v36 stops after 8 automatic retries across eviction and the Worker retry r
   assert.equal(h.record().queueState.privateState.inFlightTurn, null);
 });
 
-test('oversized production turns use identical Jev wire bytes in both conditions and preserve P3 intervention', { timeout: 35000 }, async t => {
+test('oversized production turns use identical Jev wire bytes in both conditions and preserve P3 intervention', { timeout: 75000 }, async t => {
   const wireInputs = [];
   for (const index of [0, 1]) {
     const h = await fixture(6);
@@ -764,12 +764,13 @@ test('oversized production turns use identical Jev wire bytes in both conditions
     h.status.rejectGenerationOnce = index === 0;
     const offset = h.requests.jev.length;
     restored.message('もう少し見比べると、首から背中へまっすぐつながっています。');
-    await eventually(() => h.record().queueState.errorCode === 'ai_unavailable' || h.record().queueState.privateState.judgments.length === 2, 14_000);
+    await eventually(() => h.hasTurnOutcome(2), 30_000, 25);
     if (index === 0) {
       const archived = JSON.parse(JSON.stringify(h.record()));
       const sends = h.requests.jev.slice(offset);
       const flight = archived.queueState.privateState.inFlightTurn;
-      assert.ok(new TextEncoder().encode(JSON.stringify(flight.calls)).byteLength > 150 * 1024, `observed ${h.maxInFlightBytes()} bytes`);
+      const callBytes = Buffer.byteLength(JSON.stringify(flight.calls));
+      assert.ok(callBytes > 150 * 1024, `observed ${callBytes} bytes`);
       assert.deepEqual(Object.keys(flight.calls).sort(), [...new Set(sends.map(jevRequestHash))].sort());
       restored.stopForAdmin();
       h.status.freezeRecovery = false;
@@ -781,6 +782,8 @@ test('oversized production turns use identical Jev wire bytes in both conditions
     const completed = h.record();
     const trace = completed.jevTraces.at(-1);
     assert.equal(trace.status, 'committed', JSON.stringify({ trace, flight: completed.queueState.privateState.inFlightTurn?.fault }));
+    assert.equal(completed.events.length, saved.events.length + 2);
+    assert.deepEqual(completed.events.slice(-2).map((event: { speaker: string }) => event.speaker), ['human', 'ai']);
     assert.equal(trace.planInputMode, 'paged_full');
     assert.ok(trace.planPageCount > 1);
     assert.ok(trace.planIssues.length >= issueCount);

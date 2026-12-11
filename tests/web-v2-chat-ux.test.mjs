@@ -139,7 +139,7 @@ test("v36 transient pause offers a single manual retry, then restores normal con
   const initial = { ...trial(), turnTaking: true, aiStatus: "error", replyPending: true, recoveryPaused: "transient",
     events: [...trial().events, { id: "event-2", speaker: "human", text: "続けましょう。" }] };
   const retry = gate();
-  const { e, calls } = await ui(initial, async ({ path, body, state }) => {
+  const { e, calls, poll } = await ui(initial, async ({ path, body, state }) => {
     if (path !== "/api/retry") return;
     assert.deepEqual(body, { expectedRecordId: initial.sessionId });
     await retry.wait;
@@ -148,16 +148,26 @@ test("v36 transient pause offers a single manual retry, then restores normal con
     return { status: 200, body: state };
   }, { tabSessionId: "mock-tab" });
   assert.equal(e["chat-recovery-message"].textContent, "応答の自動再試行を一時停止しています。入力した内容は保持されています。");
-  assert.equal(e["retry-reply"].hidden, false);
+  const buttons = () => e["chat-recovery"].querySelectorAll("button");
+  assert.equal(buttons().length, 1);
+  const [button] = buttons();
+  assert.equal(button.getAttribute("id"), "retry-reply");
+  assert.equal(button.getAttribute("type"), "button");
+  assert.equal(button.textContent, "再試行");
+  button.focus();
+  await poll();
+  assert.equal(buttons().length, 1);
+  assert.equal(buttons()[0], button);
+  assert.equal(button.focused, true);
   assert.equal(e["finish-conversation"].disabled, false);
   assert.equal(e.utterance.disabled, true);
-  e["retry-reply"].fire("click");
-  e["retry-reply"].fire("click");
-  assert.equal(e["retry-reply"].disabled, true);
+  button.fire("click");
+  button.fire("click");
+  assert.equal(button.disabled, true);
   assert.equal(calls.filter(call => call.path === "/api/retry").length, 1);
   retry.release();
   await tick();
-  assert.equal(e["retry-reply"].hidden, true);
+  assert.equal(buttons().length, 0);
   assert.equal(e.utterance.disabled, false);
   assert.equal(messageBodies(e).at(-1), "はい、続けましょう。");
 });
@@ -169,13 +179,21 @@ test("v36 deterministic pause shows the experiment contact message and automatic
     "応答を一時停止しています。入力した内容は保持されています。実験担当者にお知らせください。");
   assert.doesNotMatch(e["chat-status"].textContent, /invalid_state|stateChars/u);
   assert.equal(e["finish-conversation"].disabled, false);
-  assert.equal(e["retry-reply"].hidden, true);
-  e["retry-reply"].fire("click");
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
   assert.equal(calls.some(call => call.path === "/api/retry"), false);
   for (const state of [{ ...base, aiStatus: "thinking" }, { ...base, aiStatus: "thinking", recovering: true }]) {
     const active = await ui(state);
-    assert.equal(active.e["retry-reply"].hidden, true);
+    assert.equal(active.e["chat-recovery"].querySelectorAll("button").length, 0);
   }
+});
+
+test("switching trials removes a paused trial's retry button", async () => {
+  const initial = { ...trial(), turnTaking: true, aiStatus: "error", replyPending: true, recoveryPaused: "transient" };
+  const { e, getState, poll } = await ui(initial);
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 1);
+  getState().trial = trial("next-trial");
+  await poll();
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
 });
 
 test("opening is the first ordinary AI bubble; send immediately clears, refocuses and appends before acknowledgement", async () => {
@@ -257,7 +275,7 @@ test("old error states remain readable without manual recovery; only an explicit
     assert.equal(e["finish-conversation"].disabled, true);
     assert.equal(e["chat-recovery-message"].textContent, "応答を待っています。この画面のままお待ちください。");
   }
-  assert.equal(e["retry-reply"].hidden, true);
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
   assert.equal(calls.some(call => manualPaths.includes(call.path)), false);
 });
 
@@ -412,7 +430,7 @@ test("unchanged busy state reads do not renew the 60-second clock or block the n
   await advance(1);
   assert.equal(typingCount(e), 0);
   assert.equal(e["chat-recovery-message"].textContent, RECOVERING);
-  assert.equal(e["retry-reply"].hidden, true);
+  assert.equal(e["chat-recovery"].querySelectorAll("button").length, 0);
   assert.equal(messageNodes(e).length, initialCount);
   assert.equal(e["finish-conversation"].disabled, true);
   e["finish-conversation"].fire("click");

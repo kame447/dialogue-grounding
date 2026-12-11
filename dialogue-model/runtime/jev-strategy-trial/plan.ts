@@ -335,10 +335,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     }),
   ];
   // An existing open issue the current utterance does not touch is waiting in the background.
-  const involved = (subject: PlanSubject) => !normal || subject.ref.kind === "local" ||
+  const involvedSubjects = subjects.filter(subject => !normal || subject.ref.kind === "local" ||
     normal.requests.practical?.some(item => sameIssue(item.issue, subject.ref)) ||
-    !canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman);
-  const involvedSubjects = subjects.filter(involved);
+    !canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman));
+  const involvedSet = new Set(involvedSubjects);
+  const involved = (subject: PlanSubject) => involvedSet.has(subject);
   const waiting = subjects.filter(subject => subject.ref.kind === "existing" && !involved(subject));
   const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
   const settledNow = !!normal && (normal.resolutions.length > 0 || normal.parentCoverage.length > 0 ||
@@ -369,6 +370,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   const rows = new Map<string, Row>();
   const basisFields = new Map<string, BasisFields>();
   const corrections = Object.values(evidence.quotes).flatMap(quote => quote?.speaker === "ai" ? [quote.id] : []);
+  const subjectsWithCorrection = new Set<PlanSubject>();
   const fallback = normal ? null : buildUnavailableRequestChoices(evidence);
   const replies = normal ? null : replyQuestions(evidence);
   if (fallback) questions.request_frame = fallback.question;
@@ -379,6 +381,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       const prefix = `carry_${label}`;
       const options: [string, string, ConfiguredAction][] = [[prefix, description, { subject, action }]];
       if (corrections.length && !holdOrigin(requests, subject)) {
+        subjectsWithCorrection.add(subject);
         options.push(
           [`${prefix}_correct`, `先に以前の公開説明を短く訂正し、その点を${description} 訂正箇所は correction_basis 欄で選ぶ。`, { subject, action, basis: "correction" }],
         );
@@ -578,10 +581,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   ))).values()];
 
   for (const [index, subject] of subjects.entries()) {
-    const options = [...rows.values()].flatMap(menu => Object.values(menu.byLabel)).filter(entry => entry.subject === subject);
     const correction = `correction_basis_${index}`;
     basisFields.set(subject.id, { correction });
-    if (options.some(entry => entry.basis === "correction")) {
+    if (subjectsWithCorrection.has(subject)) {
       addDetail(correction, choiceSet(
         `${subject.id} を短い訂正の後で持ち越す場合、訂正する以前の自分の公開説明を選ぶ。`,
         corrections.map(id => [id, id, id]),

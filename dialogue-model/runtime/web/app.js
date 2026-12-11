@@ -257,6 +257,7 @@ function closeDialog(id, restore = true) {
 }
 function resetLocal() {
   clearOpeningDisplay();
+  renderRetryButton(false);
   closeDialog("name-dialog", false);
   closeDialog("confirm-dialog", false);
   localStage = "chat"; reviewStage = null; resetSurvey();
@@ -551,6 +552,25 @@ const chatWaiting = () => dialogueOpen() && !dialogueStopped() &&
 // Polling and retry attempts may report activity without adding a public event.
 const progressSignature = () => JSON.stringify([trialIdentity(current), events().findLast((event) => event.speaker === "ai")?.id,
   submitted(), current?.aiSubmitted, trialCompleted()]);
+let retryButton = null;
+function renderRetryButton(showRetry) {
+  if (!showRetry) {
+    if (!retryButton) return;
+    if (typeof retryButton.remove === "function") retryButton.remove();
+    else $("chat-recovery").replaceChildren($("chat-recovery-message"));
+    retryButton = null;
+    return;
+  }
+  if (!retryButton) {
+    retryButton = document.createElement("button");
+    retryButton.setAttribute("id", "retry-reply");
+    retryButton.setAttribute("type", "button");
+    retryButton.textContent = "再試行";
+    retryButton.addEventListener("click", retryReply);
+    $("chat-recovery").append(retryButton);
+  }
+  retryButton.disabled = working || aiThinking();
+}
 function renderProgress() {
   const starting = Boolean(openingStart || serverStarting);
   const awaited = !reviewing && (starting || pendingSubmission || chatDisconnected ||
@@ -614,8 +634,7 @@ function renderProgress() {
     : chatWaiting() && current?.aiStatus === "error" ? "応答を待っています。この画面のままお待ちください。" : "";
   $("chat-recovery").hidden = !message || !chatOpen();
   $("chat-recovery-message").textContent = chatOpen() ? message : "";
-  $("retry-reply").hidden = reviewing || !chatOpen() || pause !== "transient";
-  $("retry-reply").disabled = working || aiThinking();
+  renderRetryButton(!reviewing && chatOpen() && pause === "transient");
   const status = $("chat-status");
   const statusMessage = chatOpen() ? message || (announceWait ? "相手の返答を待っています" : "") : "";
   if (status.textContent !== statusMessage) status.textContent = statusMessage;
@@ -1438,7 +1457,7 @@ $("utterance").addEventListener("keydown", (event) => {
   if (!event.repeat) $("chat").requestSubmit();
 });
 $("finish-conversation").addEventListener("click", () => changeStage("names"));
-$("retry-reply").addEventListener("click", () => {
+function retryReply() {
   if (reviewing || !chatOpen() || recoveryPause() !== "transient" || working || aiThinking()) return;
   const epoch = generation;
   const expectedRecordId = current.sessionId;
@@ -1447,7 +1466,7 @@ $("retry-reply").addEventListener("click", () => {
     const state = await boundedRequest("/api/retry", { expectedRecordId }, MESSAGE_ACK_MS, session);
     if (epoch === generation && current?.sessionId === expectedRecordId) return state;
   });
-});
+}
 $("back-to-chat").addEventListener("click", () => changeStage("chat"));
 $("name-form").addEventListener("submit", (event) => {
   event.preventDefault();
