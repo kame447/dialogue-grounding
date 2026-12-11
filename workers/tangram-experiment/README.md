@@ -65,7 +65,7 @@ npm run deploy:tangram
 
 研究者だけが、試行の一覧と詳細（公開発話、ターンごとの判断、実行の記録とエラーコード、外部要求の段階と遅延、生成ガード、提出と採点、仮アンケートの回答）を確認できます。人間役の担当種別も試行ごとに確認・変更できます。
 
-- 認証：Worker Secret `ADMIN_TOKEN`（32文字以上のランダム値）。`Authorization: Bearer <token>`、またはBasic認証（ユーザー名 `researcher`、パスワードにトークン）で送ります。ブラウザではBasic認証の入力欄が出ます。URLのクエリにトークンを入れても無視します。
+- 認証：Worker Secret `ADMIN_TOKEN`（32文字以上のランダム値）。`Authorization: Bearer <token>`、またはBasic認証（ユーザー名 `researcher`、パスワードにトークン）で送ります。ブラウザでは `/admin/login` に同じ資格情報を入力すると、管理画面専用の Cookie でログインから30日間利用できます。画面の「ログアウト」でその端末のセッションを失効させます。`ADMIN_TOKEN` を変更すると全端末の既存セッションが使えなくなります。URLのクエリに入れたトークンは無視します。
   - Secretが未設定、32文字未満、またはレート制限のbindingがない場合、`/admin` は404を返します（fail closed）。
   - 認証情報を伴う要求は、正誤にかかわらず同じIPから30回／60秒まで（`ADMIN_RATE_LIMIT`）。超えると429です。
   - 応答には `Cache-Control: no-store`、`X-Robots-Tag: noindex`、スクリプトを一切許可しないCSPを付けます。CORSは許可しません。

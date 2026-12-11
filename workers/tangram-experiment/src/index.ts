@@ -1597,6 +1597,11 @@ export default {
       return handleAdmin(request, {
         token: index ? env.ADMIN_TOKEN : undefined,
         limiter: env.ADMIN_RATE_LIMIT,
+        sessions: index ? {
+          create: record => index.createAdminSession(record),
+          get: sessionId => index.getAdminSession(sessionId),
+          delete: sessionId => index.deleteAdminSession(sessionId),
+        } : undefined,
         receptions: index ? createReceptionAdminPort({
           // DO RPC stubs can become unusable after an exception. A failed
           // version probe must not poison the subsequent list or settings read.

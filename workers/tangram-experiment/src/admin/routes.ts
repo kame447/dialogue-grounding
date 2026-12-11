@@ -2,11 +2,13 @@
 // authentication, CSRF checks, headers and routing are testable without
 // Cloudflare. Fails closed: no token (or no rate limiter) means 404.
 // GET /admin/record/<recordId>.json downloads that one full record as JSON.
-import { checkAdmin, presentedToken } from "./auth.ts";
+import { ADMIN_USER, checkAdmin, configuredAdminToken, tokensMatch } from "./auth.ts";
+import { CLEAR_ADMIN_SESSION, issueAdminSession, readAdminCookie, verifyAdminSession } from "./session.ts";
+import type { AdminSessionPort } from "./session.ts";
 import { RECEPTIONS_LIVE_JS } from './receptions-live.ts';
 import { RECEPTIONS_BULK_JS } from './receptions-bulk.ts';
 import { LOG_LIVE_JS } from './log-live.ts';
-import { ADMIN_CSS, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigureMemo, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
+import { ADMIN_CSS, ADMIN_LOGIN_CSS, renderLogin, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigureMemo, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
 import { FIGURE_SETS, FIGURE_BANK, isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { OBJECT_ID, RECORD_ID } from "./summary.ts";
 import type { AdminSummary } from "./summary.ts";
@@ -27,6 +29,7 @@ export type AdminLimiter = { limit(options: { key: string }): Promise<{ success:
 export type AdminDeps = {
   token: string | undefined;
   limiter: AdminLimiter | undefined;
+  sessions?: AdminSessionPort;
   // Accepted for older callers only; record retention is no longer time-limited.
   retentionDays?: number;
   listPage(after: string | null): Promise<{ items: AdminRecordSummary[]; next: string | null }>;
@@ -423,9 +426,78 @@ async function preparedObservationMutation(request: Request, port: NonNullable<A
   return fail(503, '準備の状況を確認できませんでした。設定画面を開き直して確認してください。');
 }
 
+const DEFAULT_ADMIN_NEXT = "/admin/receptions";
+function adminNext(value: string | null, url: URL): string {
+  if (!value || !/^\/admin(?:[/?#]|$)/u.test(value) || /[\\\x00-\x1f\x7f]/u.test(value)) return DEFAULT_ADMIN_NEXT;
+  try {
+    const next = new URL(value, url.origin);
+    const path = decodeURIComponent(next.pathname);
+    if (next.origin !== url.origin || !isAdminPath(next.pathname) || !isAdminPath(path) ||
+        /%2f/iu.test(next.pathname) || /[\\\x00-\x1f\x7f]|\/\//u.test(path) ||
+        /^\/admin\/(?:login|logout)(?:\/|$)/u.test(path)) return DEFAULT_ADMIN_NEXT;
+    for (const name of [...next.searchParams.keys()]) {
+      if (/^(?:admin_token|token|authorization)$/iu.test(name)) next.searchParams.delete(name);
+    }
+    return next.pathname + next.search + next.hash;
+  } catch { return DEFAULT_ADMIN_NEXT; }
+}
+const unauthorized = () => plain(401, "Authentication required", { "WWW-Authenticate": REALM });
+const tooMany = () => plain(429, "Too many requests", { "Retry-After": "60" });
+const adminUnavailable = () => plain(503, "Admin session unavailable");
+const redirect = (location: string) => plain(303, "", { Location: location });
+function withCookie(response: Response, cookie: string | null): Response {
+  if (cookie !== null) response.headers.set("Set-Cookie", cookie);
+  return response;
+}
+
+function adminPageNavigation(request: Request, url: URL): boolean {
+  return request.method === "GET" && wantsHtml(request) && !/\.(?:css|js|json)$|\/version$/u.test(url.pathname);
+}
+
+async function authorizedSession(cookie: string | null, sessions: AdminSessionPort | undefined, token: string): Promise<string | null> {
+  try { return await verifyAdminSession(cookie, sessions, token); }
+  catch { return null; } // A storage failure cannot authorize a request.
+}
+
+async function postAdminLogin(request: Request, url: URL, token: string, sessions: AdminSessionPort | undefined): Promise<Response> {
+  if (!sameOrigin(request, url)) return plain(403, "Forbidden");
+  // An explicit Authorization header retains priority. Bearer calls never receive a cookie.
+  const header = request.headers.get("Authorization");
+  if (header !== null) {
+    if (await checkAdmin(header, token) !== "ok") return unauthorized();
+    if (header.startsWith("Bearer ")) return plain(400, "Invalid request");
+  }
+  const form = await receptionForm(request);
+  if (!form || [...form.keys()].some(key => key !== "user" && key !== "token" && key !== "next") ||
+      form.getAll("user").length !== 1 || form.getAll("token").length !== 1 || form.getAll("next").length > 1 ||
+      form.get("user") !== ADMIN_USER || !await tokensMatch(form.get("token")!, token)) {
+    return respond(401, renderLogin(DEFAULT_ADMIN_NEXT, true));
+  }
+  if (!sessions) return adminUnavailable();
+  try {
+    const cookie = await issueAdminSession(sessions, token);
+    return cookie ? withCookie(redirect(adminNext(form.get("next"), url)), cookie) : adminUnavailable();
+  } catch { return adminUnavailable(); }
+}
+
 export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Response> {
-  if (!deps.limiter || typeof deps.token !== "string") return notFound();
+  const { limiter, token, sessions } = deps;
+  if (!limiter || !configuredAdminToken(token)) return notFound();
   const url = new URL(request.url);
+  const isLogin = url.pathname === "/admin/login";
+  const isLoginCss = url.pathname === "/admin/login.css";
+  const isLogout = url.pathname === "/admin/logout";
+  const consume = () => limiter.limit({ key: visitorKey(request) });
+  const header = request.headers.get("Authorization");
+  const cookie = readAdminCookie(request.headers.get("Cookie"));
+  if (isLogin && request.method === "POST") {
+    const response = (await consume()).success ? await postAdminLogin(request, url, token, sessions) : tooMany();
+    if (header === null && cookie !== null && !response.headers.has("Set-Cookie") &&
+        !await authorizedSession(cookie, sessions, token)) return withCookie(response, CLEAR_ADMIN_SESSION);
+    return response;
+  }
+  if ((isLogin || isLoginCss) && request.method !== "GET") return notFound();
+  if (isLogout && request.method !== "POST") return notFound();
   // Deletion is POST-only; a GET to the same path is an unknown page with no side effect.
   const deletePath = request.method === "POST" ? url.pathname.match(/^\/admin\/record\/([^/]+)\/delete$/) : null;
   const forceEndPath = request.method === "POST" && deps.forceEndRecord ? url.pathname.match(/^\/admin\/record\/([^/]+)\/force-end$/u) : null;
@@ -440,16 +512,56 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
   if (!deps.receptions && (url.pathname === '/admin/receptions' || url.pathname === '/admin/entry' || url.pathname === '/admin/receptions.js' || url.pathname === '/admin/receptions-bulk.js')) return notFound();
   if (!deps.receptions?.version && url.pathname === '/admin/receptions/version') return notFound();
   if (!deps.receptionSettings && url.pathname === '/admin/reception-settings') return notFound();
-  if (request.method === "POST" ? !deletePath && !forceEndPath && !nextPath && !receptionPath && !settingsPath && !observationsPath && !rolePath && !presetPath : request.method !== "GET" && request.method !== "HEAD") return notFound();
-  const header = request.headers.get("Authorization");
-  // Every credentialed attempt (right or wrong) counts, so guessing is capped per visitor.
-  if (presentedToken(header) !== null && !(await deps.limiter.limit({ key: visitorKey(request) })).success) {
-    return plain(429, "Too many requests", { "Retry-After": "60" });
+  if (request.method === "POST" ? !isLogout && !deletePath && !forceEndPath && !nextPath && !receptionPath && !settingsPath && !observationsPath && !rolePath && !presetPath : request.method !== "GET" && request.method !== "HEAD") return notFound();
+  const addBasicSession = header?.startsWith("Basic ") && !!sessions && adminPageNavigation(request, url) && !isLogin;
+  if (header !== null) {
+    // All header attempts count, even malformed credentials.
+    if (!(await consume()).success) return tooMany();
+    if (await checkAdmin(header, token) !== "ok" && !isLoginCss) return unauthorized();
   }
-  const auth = await checkAdmin(header, deps.token);
-  if (auth === "unconfigured") return notFound();
-  if (auth !== "ok") return plain(401, "Authentication required", { "WWW-Authenticate": REALM });
+  const sessionId = header === null || addBasicSession || isLogin || isLogout
+    ? await authorizedSession(cookie, sessions, token) : null;
+  const invalidCookie = header === null && cookie !== null && !sessionId ? CLEAR_ADMIN_SESSION : null;
+  if (invalidCookie && !(await consume()).success) return withCookie(tooMany(), invalidCookie);
 
+  if (isLoginCss) return withCookie(respond(200, ADMIN_LOGIN_CSS, "text/css; charset=utf-8"), invalidCookie);
+  if (isLogin) {
+    const next = adminNext(url.searchParams.get("next"), url);
+    return withCookie(sessionId ? redirect(next) : respond(200, renderLogin(next)), invalidCookie);
+  }
+  if (header === null && !sessionId) {
+    return withCookie(adminPageNavigation(request, url)
+      ? redirect("/admin/login?" + new URLSearchParams({ next: adminNext(url.pathname + url.search, url) }))
+      : unauthorized(), invalidCookie);
+  }
+
+  if (isLogout) {
+    if (!sameOrigin(request, url)) return plain(403, "Forbidden");
+    try { if (sessionId && sessions) await sessions.delete(sessionId); }
+    catch { return adminUnavailable(); }
+    const acceptsJson = request.headers.get("Accept")?.split(",").some(value =>
+      value.split(";")[0].trim().toLowerCase() === "application/json");
+    const response = acceptsJson ? respond(200, '{"ok":true}', "application/json; charset=utf-8")
+      : redirect("/admin/login?logged_out=1");
+    return withCookie(response, header?.startsWith("Bearer ") ? null : CLEAR_ADMIN_SESSION);
+  }
+
+  const response = await handleAuthenticatedAdmin(request, deps, url, {
+    deletePath, forceEndPath, nextPath, receptionPath, rolePath, settingsPath, presetPath, observationsPath,
+  });
+  if (addBasicSession && !sessionId && sessions && response.ok && response.headers.get("Content-Type")?.startsWith("text/html")) {
+    // Basic-auth callers keep their response even if the optional session cannot be persisted.
+    try { return withCookie(response, await issueAdminSession(sessions, token)); } catch { /* Basic already authorized this response. */ }
+  }
+  return response;
+}
+
+async function handleAuthenticatedAdmin(request: Request, deps: AdminDeps, url: URL, routes: {
+  deletePath: RegExpMatchArray | null; forceEndPath: RegExpMatchArray | null; nextPath: RegExpMatchArray | null;
+  receptionPath: RegExpMatchArray | null; rolePath: RegExpMatchArray | null; settingsPath: RegExpMatchArray | null;
+  presetPath: RegExpMatchArray | null; observationsPath: boolean;
+}): Promise<Response> {
+  const { deletePath, forceEndPath, nextPath, receptionPath, rolePath, settingsPath, presetPath, observationsPath } = routes;
   if (rolePath) {
     const id = rolePath[2];
     const reception = rolePath[1] === 'reception';
