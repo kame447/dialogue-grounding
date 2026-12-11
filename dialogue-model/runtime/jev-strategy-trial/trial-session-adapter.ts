@@ -2,7 +2,7 @@ import type { PublicTurn } from "../v26/contract.ts";
 import { queuePostDialogueAnalysis } from "./deferred-split.ts";
 import type { Json, Publication } from "./deferred-split.ts";
 import type { TerraHistoryLimits } from "./generation.ts";
-import { JevLimitError } from "./jev-limit-guard.ts";
+import { classifyTurnError, JevLimitError } from "./jev-limit-guard.ts";
 import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { aiHoldUsed } from "./memory.ts";
 import type { TrialMemory } from "./memory.ts";
@@ -136,9 +136,9 @@ async function withLimitClassification<T>(work: () => Promise<T>): Promise<T> {
     if (error instanceof JevLimitError || error instanceof Error && error.message === "v34_jev_request_too_large") {
       throw new TurnLimitExceeded(error instanceof JevLimitError ? error.event : undefined, { cause: error });
     }
-    if (error instanceof Error && ["invalid_options", "invalid_request", "invalid_v36_unit_checkpoint",
-      "invalid_v36_prestage_checkpoint", "invalid_v36_publication_state"].includes(error.message)) {
-      throw new DeterministicTurnError(error.message, { cause: error });
+    if (classifyTurnError(error) === "deterministic" || error instanceof Error && error.message === "invalid_v36_publication_state") {
+      const code = error instanceof Error ? error.message : "deterministic_fault";
+      throw new DeterministicTurnError(code, { cause: error });
     }
     throw error;
   }

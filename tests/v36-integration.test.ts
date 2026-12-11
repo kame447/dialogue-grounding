@@ -10,7 +10,7 @@ import { runPostDialogueAnalysis } from "../dialogue-model/runtime/jev-strategy-
 import type { TerraGenerationRequest } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
 import type { PreparedLocalJevStrategyTrial } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
 import type { TrialUpdates } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
-import { assertJevLimits } from "../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts";
+import { assertJevLimits, jevRequestHash } from "../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts";
 import { createTrialMemory } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
 import { createAutoRecoveryRunner, createV36TurnSessionAdapter } from "../dialogue-model/runtime/jev-strategy-trial/trial-session-adapter.ts";
 import { newTurnSession, openLocalTurnStore } from "../dialogue-model/runtime/jev-strategy-trial/turn-session.ts";
@@ -162,7 +162,7 @@ for (const timeout of [false, true]) {
   });
 }
 
-test("a real Jev wire limit terminates the session and its record survives end()", async () => {
+test("a real Jev wire limit pauses without a send and its record survives end()", async () => {
   let attemptedCalls = 0;
   const fixture = harness({ jev: async request => { attemptedCalls++; return choiceAnswers(request); } }, {
     prior: createTrialMemory({ newIssues: [{ id: "oversized", point: "側".repeat(41_000), figures: [], evidence: [] }] }),
@@ -170,14 +170,18 @@ test("a real Jev wire limit terminates the session and its record survives end()
   fixture.runtime.submit("one", 1, "端が違います。");
   await fixture.runtime.resume();
   const reached = fixture.store.read();
-  assert.equal(reached.status, "limit_exceeded");
+  assert.equal(reached.status, "awaiting_recovery");
+  assert.equal(reached.recoveryKind, "limit_paused");
   assert.equal(reached.turns[0].stage, "prestage");
   assert.equal(reached.turns[0].attempts.prestage, 1);
   assert.deepEqual(reached.turns[0].limit?.exceeded, ["stateChars"]);
   assert.equal(attemptedCalls, 0);
   assert.equal(fixture.clock.active(), false);
   fixture.runtime.end();
-  assert.deepEqual(fixture.store.read(), reached);
+  const ended = fixture.store.read();
+  assert.equal(ended.status, "ended_by_human");
+  assert.equal(ended.summary?.endedDuringRecovery, true);
+  assert.deepEqual(ended.turns[0].limit, reached.turns[0].limit);
 });
 
 test("a transient and an invalid prestage response retry in place before ordinary Jev planning", async () => {
@@ -392,6 +396,37 @@ function waitingFixture(count: number) {
   }] });
   return { seed, prior, expected };
 }
+
+test("local v36 retains successful Jev pages across a transient plan retry", async () => {
+  const { seed, prior } = waitingFixture(70);
+  const planSends: string[] = [];
+  let failed = false;
+  const fixture = harness({ async jev(request, stage) {
+    if (stage !== "plan") return choiceAnswers(request);
+    planSends.push(jevRequestHash(request));
+    if (!failed && planSends.length === 3) {
+      failed = true;
+      throw new Error("request_failed");
+    }
+    return choiceAnswers(request);
+  } }, { seed, prior });
+  fixture.runtime.submit("cache", 1, "その点は分かりました。");
+  await fixture.runtime.resume();
+  const failedTurn = fixture.store.read();
+  assert.equal(failedTurn.recoveryKind, "transient_fault");
+  assert.equal(failedTurn.turns[0].recoveryStage, "plan");
+  assert.equal(planSends.length, 3);
+  assert.ok(failedTurn.turns[0].callCache?.[planSends[0]] && failedTurn.turns[0].callCache?.[planSends[1]]);
+  fixture.clock.fire();
+  await fixture.runtime.resume();
+  assert.equal(planSends[3], planSends[2]);
+  assert.equal(planSends.slice(3).includes(planSends[0]), false);
+  assert.equal(planSends.slice(3).includes(planSends[1]), false);
+  const published = fixture.store.read();
+  assert.equal(published.publications.length, 1);
+  assert.equal(published.turns[0].callCache, undefined);
+  fixture.runtime.end();
+});
 
 for (const count of [1, 50, 70]) {
   test(`v36 adapter uses the same adopted input mode in both conditions for ${count} waiting issues`, async () => {

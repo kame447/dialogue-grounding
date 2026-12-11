@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
+import { JevLimitError, jevLimitEvent, jevRequestHash } from '../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
+import type { TrialTurnPorts } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { narrowComparisonForIssue, projectComparisonForPlan } from '../dialogue-model/runtime/jev-strategy-trial/comparison.ts';
 import { figuresLabel, linkCurrent, prestage } from '../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/scenes.ts';
 import type { JevChoiceInput } from '../dialogue-model/runtime/local-grounding/jev-local-test.ts';
@@ -46,10 +51,44 @@ function gate() {
   let release!: () => void;
   return { wait: new Promise<void>(resolve => { release = resolve; }), release };
 }
-async function eventually(ready: () => boolean) {
-  for (let tries = 0; tries < 200 && !ready(); tries++) await delay(5);
+async function eventually(ready: () => boolean, timeoutMs = 1_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (!ready() && performance.now() < deadline) await delay(5);
   assert.ok(ready(), 'task did not reach the expected step');
 }
+
+async function assertWorkerAlarmDisarmed(record: unknown) {
+  const hook = registerHooks({ resolve(name, context, next) {
+    if (name === 'cloudflare:workers') return {
+      url: 'data:text/javascript,export class DurableObject {constructor(ctx,env){this.ctx=ctx;this.env=env}};export class WorkerEntrypoint extends DurableObject {}',
+      shortCircuit: true,
+    };
+    if (name.startsWith('.') && context.parentURL?.startsWith('file:')) {
+      const url = new URL(name, context.parentURL);
+      if (!existsSync(fileURLToPath(url)) && existsSync(fileURLToPath(url) + '.ts')) return next(url.href + '.ts', context);
+    }
+    return next(name, context);
+  } });
+  try {
+    const { TangramSession } = await import(new URL('../workers/tangram-experiment/src/index.ts', import.meta.url).href);
+    let deleted = false;
+    const storage = {
+      async get(key: string) {
+        if (key === 'base:owner:v1') return { activeKey: 'active', admissions: { active: { status: 'active', record } } };
+      },
+      async setAlarm() { assert.fail('A restored deterministic fault must not set an alarm'); },
+      async deleteAlarm() { deleted = true; },
+    };
+    const cold = new TangramSession({ storage } as never, {}) as unknown as {
+      updateRecoveryAlarm(storage: unknown): Promise<void>;
+    };
+    await cold.updateRecoveryAlarm(storage);
+    assert.equal(deleted, true);
+  } finally {
+    hook.deregister();
+  }
+}
+
 function choices(request: JevChoiceInput, firstFigure: string, nextFigure: string, step: number) {
   const overrides = prestage(request, [[4, 7, 8].includes(step) ? nextFigure : firstFigure], field => {
     if (field.startsWith('new_gap_') && step === 1) return 'explicit';
@@ -101,9 +140,13 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     order: 0, protocol, expected, approvedAt: date, randomSeed: () => 211 });
   assert.equal(reception.plan?.schemaVersion, 'reception_plan_v3');
   const plan = reception.plan as ReceptionPlanV3;
-  const status = { step: 1, rejectPublished: true, rejectGenerationOnce: false, blockGeneration: false, blockExtraction: false };
+  const status = { step: 1, rejectPublished: true, rejectGenerationOnce: false, blockGeneration: false, blockExtraction: false,
+    freezeRecovery: false, omitProposal: false, verboseProbabilities: false, reobserve: false,
+    beforeJev: undefined as ((...input: Parameters<TrialTurnPorts['jev']>) => void) | undefined };
+  const recoveryDelays: number[] = [];
+  let maxInFlightBytes = 0;
   const generation = gate(), extraction = gate();
-  const requests = { jev: [] as JevChoiceInput[], terra: [] as { phase: string; tier: unknown; messages: any[] }[] };
+  const requests = { jev: [] as JevChoiceInput[], terra: [] as { phase: string; tier: unknown; messages: any[] }[], reobservation: [] as string[] };
   let saved: any, ledger: unknown;
   async function start(index: number, restore: any = null) {
     const { strategy, seed, rotationMode, figureSelection } = plan!.trials[index];
@@ -119,7 +162,15 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
         return participantUsageChoices(proxyEnv, payload, expectedModel, async (_url, init) => {
           const input = JSON.parse(String(init?.body));
           requests.jev.push(input);
-          return Response.json({ model: expectedModel, answers: choices(input, slots[0], slots[1], status.step), usage: { prompt_tokens: 6, completion_tokens: 2 } });
+          const result = choices(input, slots[0], slots[1], status.step);
+          if (status.reobserve && result.reobserve) {
+            result.reobserve.choice = slots[0];
+            result.reobserve.probabilities = Object.fromEntries(Object.keys(result.reobserve.probabilities).map(label => [label, Number(label === slots[0])]));
+          }
+          if (status.verboseProbabilities) for (const answer of Object.values(result)) {
+            for (const label in answer.probabilities) if (label !== answer.choice) answer.probabilities[label] = 0.019876543210123456;
+          }
+          return Response.json({ model: expectedModel, answers: result, usage: { prompt_tokens: 6, completion_tokens: 2 } });
         });
       },
       async participantUsageGeneration(payload: unknown, expectedModel: string, tier: any) {
@@ -141,7 +192,7 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
               status.rejectGenerationOnce = false;
               text = '私用の識別子 q_1_0_2 を返します。';
             }
-            if (status.step === 2) text = `この形は「${name}」と呼びませんか。\n##提案 ${slots[0]} ${name}`;
+            if (status.step === 2) text = `この形は「${name}」と呼びませんか。` + (status.omitProposal ? '' : `\n##提案 ${slots[0]} ${name}`);
             if (status.step === 7) text = `この形は「帆船」と呼びませんか。\n##提案 ${slots[1]} 帆船`;
           } else if (phase === 'final_submission') {
             const { ownLedger } = JSON.parse(messages[1].content);
@@ -159,16 +210,33 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     const observer = createRotationMemoryObserver({ base: runtime.jevResearch.observer, own,
       project: restore ? () => { throw new Error('A restore must use the saved memo'); } :
         () => projectOwnFigures(trial, own.ownAnchors, rotationMemorySource()!), now: () => new Date(date) });
+    const v36 = runtime.jevResearch.v36;
     const task = await createNamingTaskV2({ client: runtime.client, seed, strategy, openingMode: plan!.openingMode,
       referenceMemory: true, memoryPruneVersion: plan!.memoryPruneVersion, rotationMode, figureSelection, createTrial: () => trial,
-      runDir: null, jevResearch: { ...runtime.jevResearch, observer }, restore,
-      recoveryTimers: { set(callback: () => void) { return setTimeout(callback, 5) as never; }, clear: clearTimeout },
-      onPersist(record: any) { saved = structuredClone({ ...record, options: { ...record.options, ...participant,
-        rotationMemory: { pin: frozenRotation, used: frozenRotation } } }); },
+      runDir: null, jevResearch: { ...runtime.jevResearch, observer: { ...observer, async reobserve(input, options) {
+        if (!status.reobserve) return observer.reobserve(input, options);
+        requests.reobservation.push(input.figureIds[0]);
+        return { observedAt: input.memo.observedAt, issue: input.issue,
+          figures: [{ figureId: input.figureIds[0], supports: ['首の辺が緩やかです。'], contradicts: [], unknown: [] }] };
+      } }, ...(v36 && { v36: { ...v36, async jev(...input: Parameters<TrialTurnPorts['jev']>) {
+        status.beforeJev?.(...input);
+        return v36.jev(...input);
+      } } }) }, restore,
+      recoveryTimers: { set(callback: () => void, ms: number) {
+        recoveryDelays.push(ms);
+        return setTimeout(callback, status.freezeRecovery ? 60_000 : 5) as never;
+      }, clear: clearTimeout },
+      onPersist(record: any) {
+        const flight = record.queueState.privateState?.inFlightTurn;
+        if (flight) maxInFlightBytes = Math.max(maxInFlightBytes, new TextEncoder().encode(JSON.stringify(flight)).byteLength);
+        saved = structuredClone({ ...record, options: { ...record.options, ...participant,
+          rotationMemory: { pin: frozenRotation, used: frozenRotation } } });
+      },
     } as Parameters<typeof createNamingTaskV2>[0]);
     return { task, own, slots, usage, serviceTier };
   }
-  return { plan, requests, start, status, generation, extraction, record: () => structuredClone(saved) };
+  return { plan, requests, start, status, generation, extraction, recoveryDelays, record: () => structuredClone(saved),
+    maxInFlightBytes: () => maxInFlightBytes };
 }
 
 for (const count of [3, 4, 5, 6]) test(`v36 Worker and both proxy transports, ${count} figures`, { timeout: 8000 }, async t => {
@@ -368,4 +436,184 @@ test('v36 restore settles a running post-publication extraction as unassessed wi
   const altered = h.record();
   altered.queueState.privateState.trialState.approvalSha256 = '0'.repeat(64);
   await assert.rejects(h.start(0, altered), { code: 'invalid_options' });
+});
+
+test('a cold v36 restart reuses every saved Jev send after an unpublished generation failure', { timeout: 8000 }, async t => {
+  const h = await fixture(4);
+  const { task } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  h.status.freezeRecovery = true;
+  h.status.rejectGenerationOnce = true;
+  h.status.reobserve = true;
+  h.status.beforeJev = () => {
+    const last = h.requests.jev.at(-1);
+    if (last) assert.ok(h.record().queueState.privateState.inFlightTurn.calls[jevRequestHash(last)],
+      'a completed send must be durable before the next provider call');
+  };
+  const first = task.message(firstHuman, 'cold-retry');
+  await eventually(() => h.record().queueState.errorCode === 'ai_unavailable');
+  const archived = JSON.parse(JSON.stringify(h.record()));
+  const checkpoint = archived.queueState.privateState.inFlightTurn;
+  assert.equal(checkpoint.humanEventId, first.eventId);
+  assert.equal(checkpoint.fault, null);
+  assert.equal(checkpoint.semanticUnits.at(-1).text, firstHuman);
+  assert.equal(checkpoint.reobservation.result.figures[0].figureId, h.requests.reobservation[0]);
+  assert.ok(h.requests.jev.length >= 2);
+  assert.deepEqual(Object.keys(checkpoint.calls), h.requests.jev.map(jevRequestHash));
+  assert.equal(archived.events.at(-1).speaker, 'human');
+  const firstAttemptJev = h.requests.jev.length;
+  task.stopForAdmin();
+  h.status.freezeRecovery = false;
+  const restored = (await h.start(0, archived)).task;
+  t.after(() => restored.stopForAdmin());
+  await restored.whenIdle();
+  const record = h.record();
+  assert.equal(h.requests.jev.length, firstAttemptJev, 'a new task process does not repeat a successful Jev POST');
+  assert.equal(h.requests.terra.filter(call => call.phase === 'local_extraction').length, 1);
+  assert.equal(h.requests.reobservation.length, 1);
+  assert.equal(h.requests.terra.filter(call => call.phase === 'generation').length, 2);
+  assert.equal(record.events.filter((event: { text: string }) => event.text === speech).length, 1);
+  assert.equal(record.queueState.privateState.inFlightTurn, null);
+  assert.deepEqual(record.queueState.pendingHumanEventIds, []);
+  assert.deepEqual(record.jevTraces.map((trace: { status: string }) => trace.status), ['error', 'committed']);
+});
+
+for (const kind of ['limit_paused', 'deterministic_fault']) test(`v36 ${kind} survives eviction without an auto retry and permits explicit recovery or final submission`,
+  { timeout: 8000 }, async t => {
+    const h = await fixture(4);
+    const { task } = await h.start(0);
+    t.after(() => task.stopForAdmin());
+    h.status.beforeJev = request => {
+      if (kind === 'limit_paused') throw new JevLimitError(jevLimitEvent({ ...request, state: '長'.repeat(40_001) })!);
+      throw Object.assign(new Error('provider supplies no valid configuration'), { code: 'invalid_options' });
+    };
+    const pending = task.message(firstHuman, 'paused-message');
+    await task.whenIdle();
+    const record = h.record();
+    const flight = record.queueState.privateState.inFlightTurn;
+    assert.equal(flight.fault.kind, kind);
+    assert.equal(flight.fault.stage, 'prestage');
+    assert.match(flight.fault.requestHash, /^[a-f0-9]{64}$/u);
+    assert.deepEqual(record.queueState.pendingHumanEventIds, [pending.eventId]);
+    assert.equal(record.dialogueInterruption, 'participant_paused', 'the Worker watchdog is disarmed by its existing saved gate');
+    await assertWorkerAlarmDisarmed(record);
+    assert.equal(task.hasRecoveryWork(), false);
+    assert.equal(task.getState().recovering, undefined);
+    assert.equal(task.getState().replyPending, true);
+    assert.equal(h.requests.jev.length, 0);
+    if (kind === 'limit_paused') assert.deepEqual(flight.fault.exceeded, ['stateChars']);
+    const html = renderTurnSheet(record, summarizeLatency(record), { escape: String, time: String });
+    assert.match(html, kind === 'limit_paused' ? /上限待機.*stateChars/su : /決定的失敗.*invalid_options/su);
+    const corrupt = structuredClone(record);
+    corrupt.queueState.privateState.inFlightTurn.humanEventId = 'event-999';
+    assert.equal(matchesWorkerDialogueProfile(V36_PARTICIPANT_PROFILE, corrupt), false);
+
+    task.stopForAdmin();
+    const restored = (await h.start(0, record)).task;
+    t.after(() => restored.stopForAdmin());
+    const timers = h.recoveryDelays.length;
+    await delay(25);
+    assert.equal(h.recoveryDelays.length, timers);
+    assert.equal(h.requests.jev.length, 0);
+    assert.deepEqual(h.record().queueState.privateState.inFlightTurn, flight);
+    assert.deepEqual(restored.message(firstHuman, 'paused-message'), { eventId: pending.eventId, duplicate: true });
+    if (kind === 'limit_paused') {
+      h.status.beforeJev = undefined;
+      await restored.retry();
+      await restored.whenIdle();
+      const resumed = h.record();
+      assert.equal(resumed.events.filter((event: { text: string }) => event.text === speech).length, 1);
+      assert.equal(resumed.queueState.privateState.inFlightTurn, null);
+      assert.equal(Object.hasOwn(resumed, 'dialogueInterruption'), false);
+    } else {
+      const names = Object.fromEntries(restored.getState().scene.shapes.map(({ id }: { id: string }) => [id, null]));
+      await restored.submitHuman({ names });
+      const completed = h.record();
+      assert.equal(completed.status, 'completed');
+      assert.equal(completed.events.at(-1).text, firstHuman);
+      assert.deepEqual(completed.queueState.pendingHumanEventIds, [pending.eventId]);
+      assert.deepEqual(completed.queueState.privateState.inFlightTurn, flight);
+      assert.equal(h.requests.jev.length, 0);
+      restored.stopForAdmin();
+      const coldCompleted = (await h.start(0, completed)).task;
+      t.after(() => coldCompleted.stopForAdmin());
+      await coldCompleted.whenIdle();
+      assert.equal(coldCompleted.getState().status, 'completed');
+      assert.equal(h.requests.terra.filter(call => call.phase === 'final_submission').length, 1);
+    }
+  });
+
+test('v36 publishes a P5 reply when Terra omits its proposal report', { timeout: 8000 }, async t => {
+  const h = await fixture(4);
+  const { task, slots } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  task.message(firstHuman);
+  await task.whenIdle();
+  h.status.step = 2;
+  h.status.omitProposal = true;
+  task.message(practicalHuman);
+  await task.whenIdle();
+  const saved = h.record();
+  const trace = saved.jevTraces.at(-1);
+  assert.equal(trace.status, 'committed');
+  assert.deepEqual(trace.practicalNameFigures, [slots[0]]);
+  assert.equal(trace.proposalStatus, 'missing_report');
+  assert.equal(trace.recordedProposal, null);
+  assert.equal(saved.events.at(-1).text, `この形は「${name}」と呼びませんか。`);
+  assert.equal(saved.queueState.privateState.ledger[slots[0]].status, 'unassigned');
+  assert.equal(h.requests.terra.filter(call => call.phase === 'generation').length, 2);
+  assert.equal(saved.queueState.privateState.inFlightTurn, null);
+});
+
+test('oversized production turns use identical Jev wire bytes in both conditions and preserve P3 intervention', { timeout: 12000 }, async t => {
+  const wireInputs = [];
+  for (const index of [0, 1]) {
+    const h = await fixture(6);
+    const { task } = await h.start(index);
+    t.after(() => task.stopForAdmin());
+    task.message(firstHuman);
+    await task.whenIdle();
+    const saved = h.record();
+    const state = saved.queueState.privateState.trialState;
+    const anchor = state.memory.issues[0];
+    assert.ok(anchor);
+    const issueCount = 280;
+    state.memory.issues = Array.from({ length: issueCount }, (_, offset) => ({ ...structuredClone(anchor), id: `open_${offset}`,
+      point: `輪郭${offset}を比べる。` + '線のつながりと向きを見直す。'.repeat(8) }));
+    // Known long-running record with open issues and an authentic public anchor.
+    task.stopForAdmin();
+    const restored = (await h.start(index, saved)).task;
+    t.after(() => restored.stopForAdmin());
+    h.status.freezeRecovery = true;
+    h.status.step = 5;
+    h.status.verboseProbabilities = true;
+    const offset = h.requests.jev.length;
+    restored.message('もう少し見比べると、首から背中へまっすぐつながっています。');
+    await eventually(() => h.record().queueState.errorCode === 'ai_unavailable' || h.record().queueState.privateState.judgments.length === 2, 5_000);
+    const completed = h.record();
+    const trace = completed.jevTraces.at(-1);
+    assert.equal(trace.status, 'committed', JSON.stringify({ trace, flight: completed.queueState.privateState.inFlightTurn?.fault }));
+    assert.equal(trace.planInputMode, 'paged_full');
+    assert.ok(trace.planPageCount > 1);
+    assert.ok(trace.planIssues.length >= issueCount);
+    assert.ok(trace.planIssues.some((issue: { action: string }) => issue.action === (index === 0 ? 'repair_now' : 'hold')));
+    assert.equal(trace.jevCallCacheOverflow, true, `the 96 KiB cache should overflow, observed ${h.maxInFlightBytes()} bytes`);
+    assert.ok(h.maxInFlightBytes() > 0 && h.maxInFlightBytes() <= 96 * 1024);
+    assert.equal(completed.queueState.privateState.inFlightTurn, null);
+    wireInputs.push(h.requests.jev.slice(offset).map(request => JSON.stringify(request)));
+  }
+  assert.deepEqual(wireInputs[0], wireInputs[1]);
+});
+
+test('v36 pauses before sending a request that the private Jev proxy would reject', { timeout: 8000 }, async t => {
+  const h = await fixture(4);
+  const { task } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  task.message('輪郭が気になります。data:image/png,example');
+  await task.whenIdle();
+  assert.equal(h.requests.jev.length, 0);
+  const saved = h.record();
+  assert.equal(saved.queueState.privateState.inFlightTurn.fault.code, 'invalid_request');
+  assert.equal(saved.queueState.privateState.inFlightTurn.fault.kind, 'deterministic_fault');
+  assert.equal(task.hasRecoveryWork(), false);
 });

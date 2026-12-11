@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
+import { jevChoiceAnswersValid } from '../decision/jev-choice-response.ts';
 import { createOwnLedger } from '../judgment/schema.mjs';
 import { CLAIM_PRUNE_V3, createReferenceGraph, snapshotReferenceGraph } from '../memory/reference-graph.mjs';
-import type { ObservationInput, ObservationMemo, ObservationObserver } from '../observation/contract.ts';
+import type { ObservationInput, ObservationMemo, ObservationObserver, ReobservationResult } from '../observation/contract.ts';
 import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../observation/initial-observation-generation.ts';
-import { snapshotObservationInput, validateObservationMemo } from '../observation/observe.ts';
+import { mergeReobservation, snapshotObservationInput, validateObservationMemo } from '../observation/observe.ts';
 import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
 import { validateParticipantModelPin } from '../v2/participant-model-pin.ts';
@@ -21,9 +22,12 @@ import { bounded } from './deferred-split.ts';
 import { resolvePublicQuote } from './evidence.ts';
 import type { QuoteId } from './evidence.ts';
 import { readTrialGeneration } from './generation.ts';
+import { checkedJevAnswers, classifyTurnError, JevLimitError, jevRequestHash } from './jev-limit-guard.ts';
+import type { JevLimitEvent } from './jev-limit-guard.ts';
 import { currentNamingAgreement, namingSourceIds } from './naming.ts';
 import { buildRotationMemoryComparisonIndex } from './rotation-memory-comparison.ts';
 import { parseSemanticUnits } from './semantic-units.ts';
+import type { SemanticUnit } from './semantic-units.ts';
 import { textBoundary } from './terra-history-window.ts';
 import { createTrialTurns } from './turn.ts';
 import type { TrialTurnPorts, TrialTurnState } from './turn.ts';
@@ -39,6 +43,13 @@ export const v36ParticipantProfileHash = (profile: unknown) => researchHash({ pr
 const invalid = (): never => { throw new JevTurnError('invalid_state'); };
 const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const label = /^[A-Za-z0-9_-]{1,128}$/u;
+const faultCode = /^[a-z][a-z0-9_]{0,63}$/u;
+const flightStages = ['extract_units', 'triage', 'prestage', 'plan', 'plan_details', 'generation'] as const;
+const axes = ['stateChars', 'questions', 'maxChoices', 'bodyBytes'] as const;
+const flightBytes = (value: InFlightTurn) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+const cacheLimit = 96 * 1024;
+const jevImageField = /data\s*:\s*image\/|"image_url"\s*:/iu;
 function exact(value: unknown, fields: readonly string[]) {
   if (!value || Object.getPrototypeOf(value) !== Object.prototype || Reflect.ownKeys(value).length !== fields.length) return false;
   return fields.every(key => {
@@ -85,6 +96,11 @@ export function validateV36Record(record: RecordData, strategy: unknown, profile
       !(requestSeq === 0 || positive(requestSeq)) || state.deferredAiExtraction && state.deferredAiExtraction.requestSeq !== requestSeq ||
       !hash((record.initialObservation as { memoSha256?: unknown } | undefined)?.memoSha256) ||
       !Object.hasOwn(record, 'aiPublicSettlement') || !record.jevLedger) return invalid();
+  const pending = record.queueState!.pendingHumanEventIds;
+  const events = v26Events(record.queueState!.events as readonly unknown[]);
+  const flight = checkedInFlight(state, events);
+  if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
+      record.queueState!.closed === true && !flight.fault || flight.fault && record.queueState!.errorCode !== 'ai_unavailable')) return invalid();
   const turns = new Map(state.judgments.map(turn => [turn.jevTurn.attemptNumber, turn]));
   const seen = new Set<number>();
   for (const trace of traces) {
@@ -107,16 +123,91 @@ type DeferredJob = { eventId: string; humanEventId: string; requestSeq: number; 
 type PublishedEvidence = { status: 'assessed' | 'unassessed'; eventId: string; quotes: QuoteId[] };
 type V36Commit = { turnIndex: number; lastEventId: string; status: 'committed'; jevTurn: { version: typeof V36_RUNTIME_VERSION; attemptNumber: number };
   aiPublic: { aiSeq: number; textSha256: string }; extractionStatus: 'pending' | PublishedEvidence['status'] };
+type InFlightFault = { kind: 'limit_paused' | 'deterministic_fault'; stage: (typeof flightStages)[number]; code: string;
+  requestHash?: string; exceeded?: readonly (typeof axes)[number][]; choiceFields?: readonly string[] };
+type SavedReobservation = { requestHash: string; result: ReobservationResult | null };
+type InFlightTurn = { humanEventId: string; calls: Record<string, unknown>; fault: InFlightFault | null; cacheOverflow?: true;
+  semanticUnits?: SemanticUnit[]; reobservation?: SavedReobservation };
+type PlanPageMetadata = { excludedWaitingIssues?: readonly { id: string; reason: 'protected_or_non_destination' }[];
+  pagedEliminatedLabels?: Readonly<Record<string, readonly string[]>>; summaryFinalistComparison?: boolean };
+
+export class V36TurnPaused extends Error {
+  readonly fault: InFlightFault;
+  readonly code: string;
+  constructor(fault: InFlightFault) {
+    super(fault.kind);
+    this.name = 'V36TurnPaused';
+    this.code = fault.code;
+    this.fault = fault;
+  }
+}
+
+function checkedInFlight(state: V36PrivateState, events?: ReturnType<typeof v26Events>) {
+  // Records from the initial v36 rollout predate the cache. Their already committed history stays valid.
+  const flight = Object.hasOwn(state, 'inFlightTurn') ? state.inFlightTurn : null;
+  if (flight === null) return null;
+  const event = events?.at(-1);
+  if (!flight || !exact(flight, ['humanEventId', 'calls', 'fault',
+    ...['cacheOverflow', 'semanticUnits', 'reobservation'].filter(key => Object.hasOwn(flight, key))]) ||
+      Object.hasOwn(flight, 'cacheOverflow') && flight.cacheOverflow !== true ||
+      typeof flight.humanEventId !== 'string' || !/^event-[1-9]\d*$/u.test(flight.humanEventId) || state.deferredAiExtraction ||
+      events && (event?.id !== flight.humanEventId || event?.speaker !== 'human') ||
+      !flight.calls || !exact(flight.calls, Object.keys(flight.calls))) return invalid();
+  if (Object.hasOwn(flight, 'semanticUnits')) {
+    const units = flight.semanticUnits;
+    if (!Array.isArray(units) || units.length < 1 || units.length > 6 || units.some((unit, i) =>
+      !exact(unit, ['id', 'turn', 'speaker', 'start', 'end', 'text', 'kind', 'source']) || unit.speaker !== 'human' ||
+      !positive(unit.turn) || !Number.isSafeInteger(unit.start) || unit.start < 0 || !positive(unit.end) ||
+      unit.end <= unit.start || unit.end > 2000 || typeof unit.text !== 'string' || !unit.text.trim() ||
+      unit.text.length !== unit.end - unit.start || unit.id !== `q_${unit.turn}_${unit.start}_${unit.end}` ||
+      !['terra', 'fallback_sentence_split'].includes(unit.source) || unit.source !== units.at(-1)?.source ||
+      (i === units.length - 1 ? unit.kind !== 'whole_utterance_guard' || unit.start !== 0 || Boolean(event && unit.end !== event.text.length)
+        : unit.kind !== 'semantic_unit' || (i > 0 && units[i - 1].end > unit.start)) ||
+      event && (unit.turn !== event.seq || unit.text !== event.text.slice(unit.start, unit.end) ||
+        !textBoundary(event.text, unit.start) || !textBoundary(event.text, unit.end)))) return invalid();
+  }
+  if (Object.hasOwn(flight, 'reobservation')) {
+    const reobservation = flight.reobservation;
+    if (!reobservation || !exact(reobservation, ['requestHash', 'result']) || !hash(reobservation.requestHash)) return invalid();
+    if (reobservation.result !== null) {
+      if (!state.observationMemo || reobservation.result?.figures?.length !== 1) return invalid();
+      try { mergeReobservation(state.observationMemo, reobservation.result); }
+      catch { return invalid(); }
+    }
+  }
+  for (const [key, value] of Object.entries(flight.calls)) {
+    if (!hash(key) || !value || typeof value !== 'object' || !exact(value, Object.keys(value))) return invalid();
+    const fields = Object.entries(value) as [string, { probabilities?: Record<string, unknown> }][];
+    if (!fields.length || fields.length > 128 || fields.some(([field, answer]) => !label.test(field) || !answer?.probabilities ||
+        !exact(answer.probabilities, Object.keys(answer.probabilities)) || !Object.keys(answer.probabilities).length ||
+        Object.keys(answer.probabilities).length > 256 || Object.keys(answer.probabilities).some(key => !label.test(key))) ||
+        !jevChoiceAnswersValid(value, Object.fromEntries(fields.map(([field, answer]) => [field, Object.keys(answer.probabilities!)])))) return invalid();
+  }
+  const fault = flight.fault;
+  if (fault !== null && (!fault || !exact(fault, ['kind', 'stage', 'code',
+    ...['requestHash', 'exceeded', 'choiceFields'].filter(key => Object.hasOwn(fault, key))]) ||
+      !['limit_paused', 'deterministic_fault'].includes(fault.kind) || !flightStages.includes(fault.stage) ||
+      typeof fault.code !== 'string' || !faultCode.test(fault.code) || Object.hasOwn(fault, 'requestHash') && !hash(fault.requestHash) ||
+      Object.hasOwn(fault, 'exceeded') && (fault.kind !== 'limit_paused' || !Array.isArray(fault.exceeded) || !fault.exceeded.length ||
+        new Set(fault.exceeded).size !== fault.exceeded.length || !fault.exceeded.every(axis => axes.includes(axis))) ||
+      Object.hasOwn(fault, 'choiceFields') && (fault.kind !== 'limit_paused' || !Array.isArray(fault.choiceFields) ||
+        !fault.choiceFields.every(field => typeof field === 'string' && label.test(field))))) return invalid();
+  if (flightBytes(flight) > cacheLimit) return invalid();
+  return flight;
+}
+
 export type V36PrivateState = {
   schemaVersion: typeof V36_STATE_VERSION; strategyPolicy: typeof V36_STRATEGY_POLICY; strategy: Strategy;
   ledger: ReturnType<typeof createOwnLedger>; graph: ReturnType<typeof createReferenceGraph>; judgments: V36Commit[];
   observationMemo: ObservationMemo | null; trialState: TrialTurnState | null;
   pendingEvidence: PublishedEvidence | null; deferredAiExtraction: DeferredJob | null;
+  inFlightTurn: InFlightTurn | null;
 };
 
 type Options = Pick<V26TurnOptions, 'own' | 'strategy' | 'profileSha256' | 'observer' | 'timeouts'> & {
   client: { complete(messages: readonly RequestMessage[], options: { phase: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ text: string }> };
   jev: TrialTurnPorts['jev']; onJevTurnTrace?: (trace: object) => void;
+  onPersistInFlight?: (state: V36PrivateState) => void | Promise<void>;
 };
 
 // The Worker chat contract caps each text message. Preserve the full material in order if a directive spans that limit.
@@ -146,30 +237,110 @@ export function createV36TurnRuntime(options: Options) {
   let baseline: ObservationMemo | undefined;
   let runtime: ReturnType<typeof createTrialTurns> | undefined;
   type Stages = ReturnType<typeof createTrialTurns>['stages'];
-  type Cache = { eventId: string; semanticUnits?: Awaited<ReturnType<Stages['prepareSemanticUnits']>>;
+  type Cache = { eventId: string; answers: Map<string, unknown>; journal: InFlightTurn;
+    reobservation?: SavedReobservation;
     prepared?: Awaited<ReturnType<ReturnType<typeof createTrialTurns>['prepareTurn']>>;
     route?: Awaited<ReturnType<Stages['planRoute']>>; details?: Awaited<ReturnType<Stages['planDetails']>> };
   let cache: Cache | undefined;
+  type ActiveTurn = { state: V36PrivateState; cache: Cache; signal?: AbortSignal;
+    sendTail: Promise<unknown>; failedSend?: { hash: string; stage: InFlightFault['stage']; error: unknown } };
+  let active: ActiveTurn | undefined;
   let executing = false;
 
   function initialPrivateState(): V36PrivateState {
     return { schemaVersion: V36_STATE_VERSION, strategyPolicy: V36_STRATEGY_POLICY, strategy,
       ledger: createOwnLedger(slots), graph: structuredClone(initialGraph), judgments: [], observationMemo: null,
-      trialState: null, pendingEvidence: null, deferredAiExtraction: null };
+      trialState: null, pendingEvidence: null, deferredAiExtraction: null, inFlightTurn: null };
   }
+
+  async function saveFlight(turn: ActiveTurn) {
+    turn.signal?.throwIfAborted();
+    await options.onPersistInFlight?.({ ...turn.state, inFlightTurn: structuredClone(turn.cache.journal) });
+  }
+
+  async function updateFlight(turn: ActiveTurn, patch: Partial<InFlightTurn>) {
+    const saved = turn.cache.journal;
+    const next = { ...saved, ...patch };
+    if (flightBytes(next) <= cacheLimit - 256) turn.cache.journal = next;
+    else if (!saved.cacheOverflow) turn.cache.journal = { ...saved, cacheOverflow: true };
+    else return;
+    await saveFlight(turn);
+  }
+
+  async function remember(turn: ActiveTurn, hash: string, answer: unknown) {
+    turn.signal?.throwIfAborted();
+    if (turn.cache.answers.has(hash)) return;
+    const body = structuredClone(answer);
+    turn.cache.answers.set(hash, body);
+    await updateFlight(turn, { calls: { ...turn.cache.journal.calls, [hash]: body } });
+  }
+
+  const sendJev: TrialTurnPorts['jev'] = (request, stage, call) => {
+    const turn = active;
+    if (!turn) return invalid();
+    const hash = jevRequestHash(request);
+    const send = turn.sendTail.then(async () => {
+      turn.signal?.throwIfAborted();
+      if (turn.cache.answers.has(hash)) return structuredClone(turn.cache.answers.get(hash));
+      try {
+        // The service transport intentionally hides error bodies. Catch wire restrictions that would otherwise
+        // turn the proxy's deterministic 400 into a generic upstream error before sending.
+        if (jevImageField.test(request.state) || jevImageField.test(JSON.stringify(request)) ||
+            Object.entries(request.questions).some(([key, question]) => !label.test(key) || !question.instructions.length ||
+              question.instructions.length > 40_000 || Object.entries(question.criteria).some(([choice, criterion]) =>
+                !label.test(choice) || jevImageField.test(criterion)))) throw new Error('invalid_request');
+        const answer = checkedJevAnswers(request, await options.jev(request, stage, call));
+        // Triage batches can be queued in parallel. Hold their transport slot until this write resolves.
+        await remember(turn, hash, answer);
+        return answer;
+      } catch (error) {
+        turn.failedSend = { hash, stage: stage === 'prestage' && Object.keys(request.questions).every(key => key.startsWith('triage_')) ? 'triage' : stage, error };
+        throw error;
+      }
+    });
+    turn.sendTail = send;
+    return send;
+  };
 
   function bind(memo: ObservationMemo) {
     const approval = { sha256: researchHash({ profileSha256, memo }), timeouts, ...mode };
     const comparisonIndex = buildRotationMemoryComparisonIndex(memo);
     return createTrialTurns({ own, observationMemo: memo, approval, comparisonIndex }, {
-      jev: options.jev,
+      jev: sendJev,
       extractSemanticUnits: async (messages, signal) => (await client.complete(messages, { phase: 'local_extraction', timeoutMs: 3000, signal })).text,
-      reobserve: observer.reobserve.bind(observer),
+      async reobserve(input, call) {
+        const turn = active;
+        if (!turn) return invalid();
+        const requestHash = researchHash({ memo: input.memo, figureIds: input.figureIds, issue: input.issue });
+        let saved = turn.cache.reobservation;
+        if (saved?.requestHash !== requestHash) {
+          let result: ReobservationResult | null;
+          try {
+            result = await observer.reobserve(input, call);
+            if (result.figures.length !== 1 || result.figures[0].figureId !== input.figureIds[0] ||
+                !isDeepStrictEqual(result.issue, input.issue)) return invalid();
+            mergeReobservation(input.memo, result);
+          } catch {
+            turn.signal?.throwIfAborted();
+            result = null;
+          }
+          saved = { requestHash, result };
+          turn.cache.reobservation = saved;
+        }
+        // The planner can proceed without a reobservation, but its Jev requests must still wait for this write.
+        if (turn.cache.journal.reobservation !== saved) {
+          const persisted = turn.sendTail.then(() => updateFlight(turn, { reobservation: saved }));
+          turn.sendTail = persisted;
+          await persisted;
+        }
+        if (!saved.result) throw new Error('reobservation_unavailable');
+        return structuredClone(saved.result);
+      },
       async generate(request, call) {
         const messages = generationMessages(request.messages);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
         const { text: publication, recordedProposal } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures);
-        if (request.requiredNameFigures.length && !recordedProposal || (recordedProposal?.name.length ?? 0) > 200)
+        if ((recordedProposal?.name.length ?? 0) > 200)
           throw new JevTurnError('generation_failed');
         if (publication.length > 12_000 || text.includes(own.ownImage.base64) ||
             findLocalPublicationViolations(publication, messages).length ||
@@ -178,7 +349,11 @@ export function createV36TurnRuntime(options: Options) {
           throw new JevTurnError('unsafe_generation');
         return text;
       },
-    }, { ...mode, comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current) });
+    }, { ...mode, comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
+      jevCallCache: {
+        get: key => active?.cache.answers.get(key),
+        set: (key, answer) => active ? remember(active, key, answer) : invalid(),
+      } });
   }
 
   async function loadBaseline(signal?: AbortSignal) {
@@ -201,7 +376,8 @@ export function createV36TurnRuntime(options: Options) {
   }
 
   function validate(value: unknown, rawEvents?: readonly unknown[]): V36PrivateState {
-    if (!exact(value, Object.keys(initialPrivateState()))) invalid();
+    const fields = Object.keys(initialPrivateState());
+    if (!exact(value, fields) && !exact(value, fields.filter(key => key !== 'inFlightTurn'))) invalid();
     const saved = value as V36PrivateState;
     if (saved.schemaVersion !== V36_STATE_VERSION || saved.strategyPolicy !== V36_STRATEGY_POLICY || saved.strategy !== strategy ||
         !saved.observationMemo || !baseline || !isDeepStrictEqual(saved.graph, initialGraph) || !Array.isArray(saved.judgments)) invalid();
@@ -257,7 +433,7 @@ export function createV36TurnRuntime(options: Options) {
           !evidence.quotes.every(id => typeof id === 'string' && id.startsWith(`q_${last.aiPublic.aiSeq}_`) &&
             (!source || resolvePublicQuote(new Map([[source.seq, { turn: source.seq, speaker: source.speaker, text: source.text }]]), id)))) invalid();
     } else if (evidence !== null) invalid();
-    return saved;
+    return { ...saved, inFlightTurn: checkedInFlight(saved, events) };
   }
 
   async function runAiTurn(input: Parameters<V26Runtime['runAiTurn']>[0]) {
@@ -265,7 +441,9 @@ export function createV36TurnRuntime(options: Options) {
     executing = true;
     const started = Date.now();
     const timings: Record<string, number> = {};
-    async function measured<T>(stage: string, work: () => Promise<T>) {
+    let recoveryStage: InFlightFault['stage'] = 'extract_units';
+    async function measured<T>(stage: string, faultStage: InFlightFault['stage'], work: () => Promise<T>) {
+      recoveryStage = faultStage;
       const before = Date.now();
       try { return await work(); } finally { timings[stage] = Date.now() - before; }
     }
@@ -276,43 +454,93 @@ export function createV36TurnRuntime(options: Options) {
       if (!runtime || state.deferredAiExtraction || !last || last.speaker !== 'human' || last.id !== input.lastEventId || !positive(input.requestSeq)) return invalid();
       input.signal?.throwIfAborted();
       const turns = v26PublicTurns(v26Events(input.events), last.seq);
-      if (cache?.eventId !== last.id) cache = { eventId: last.id };
+      if (cache?.eventId !== last.id) {
+        const journal = state.inFlightTurn ?? { humanEventId: last.id, calls: {}, fault: null };
+        cache = { eventId: last.id, journal, answers: new Map(Object.entries(journal.calls)), reobservation: journal.reobservation };
+      }
+      cache.journal = { ...cache.journal, fault: null };
+      active = { state, cache, signal: input.signal, sendTail: Promise.resolve() };
+      await saveFlight(active);
       const { stages } = runtime;
-      const semanticUnits = cache.semanticUnits ??= await measured('semanticUnits', () => stages.prepareSemanticUnits(turns, input.signal));
-      const prepared = cache.prepared ??= await measured('prestage', () => runtime!.prepareTurn({ task: TASK,
+      const semanticUnits = cache.journal.semanticUnits ??
+        await measured('semanticUnits', 'extract_units', () => stages.prepareSemanticUnits(turns, input.signal));
+      if (!cache.journal.semanticUnits) await updateFlight(active, { semanticUnits });
+      const prepared = cache.prepared ??= await measured('prestage', 'prestage', () => runtime!.prepareTurn({ task: TASK,
         publicTurns: turns, semanticUnits, signal: input.signal, ...(state.trialState && { priorState: state.trialState }),
         ...(state.pendingEvidence?.status === 'assessed' && { publicEvidence: { quotes: state.pendingEvidence.quotes } }) }));
-      const route = cache.route ??= await measured('plan', () => stages.planRoute(prepared, input.signal));
-      const details = cache.details ??= await measured('planDetails', () => stages.planDetails(prepared, route.answers, input.signal));
+      const route = (cache.route ??= await measured('plan', 'plan', () => stages.planRoute(prepared, input.signal))) as
+        Awaited<ReturnType<Stages['planRoute']>> & PlanPageMetadata;
+      const routeMetadata = { planPageCount: route.pageCount,
+        planInputMode: 'excludedWaitingIssues' in route ? 'paged_full' : 'compact_with_evidence',
+        ...('excludedWaitingIssues' in route && { excludedWaitingIssues: route.excludedWaitingIssues,
+          pagedEliminatedLabels: route.pagedEliminatedLabels, summaryFinalistComparison: route.summaryFinalistComparison }),
+      };
+      trace = routeMetadata;
+      const details = (cache.details ??= await measured('planDetails', 'plan_details', () => stages.planDetails(prepared, route.answers, input.signal))) as
+        Awaited<ReturnType<Stages['planDetails']>> & PlanPageMetadata;
+      trace = { ...routeMetadata, planPageCount: route.pageCount + details.pageCount,
+        ...('pagedEliminatedLabels' in details && { planInputMode: 'paged_full',
+          pagedEliminatedLabels: { ...routeMetadata.pagedEliminatedLabels, ...details.pagedEliminatedLabels },
+          summaryFinalistComparison: routeMetadata.summaryFinalistComparison || details.summaryFinalistComparison }),
+      };
       const selected = stages.decodeStagedPlan(prepared, route.answers, details.answers);
-      const generated = await measured('generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal));
+      const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal));
       const { published, projection, generation } = generated;
       input.signal?.throwIfAborted();
       const { root, issues } = projection.execution;
       const destination = 'destination' in root ? root.destination : null;
-      const pageCount = route.pageCount + details.pageCount;
-      trace = { status: 'staged', root: root.kind, destination, planInputMode: pageCount ? 'paged_full' : 'compact_with_evidence',
-        planPageCount: pageCount, waitingIssueCount: prepared.plan.waitingIssueCount, revisitOpportunity: prepared.plan.revisitOpportunity,
+      trace = { ...trace, status: 'staged', root: root.kind, destination, waitingIssueCount: prepared.plan.waitingIssueCount, revisitOpportunity: prepared.plan.revisitOpportunity,
         intervention: projection.changes,
         planIssues: issues.map(({ subject, action }) => ({ id: subject.id, action: action.kind,
           ...(action.kind === 'practical' && { origin: action.origin.kind }) })),
         naming: projection.execution.naming, jevPermittedNames: generated.permittedNameFigures, jevCommandedNames: generated.requiredNameFigures,
-        practicalNameFigures: generated.practicalNameFigures, nameProposal: generation.recordedProposal, proposalStatus: generation.proposal,
+        practicalNameFigures: generated.practicalNameFigures, nameProposal: generation.recordedProposal, recordedProposal: generation.recordedProposal,
+        proposalStatus: generated.requiredNameFigures.length && generation.proposal === 'missing' ? 'missing_report' : generation.proposal,
         publicSpeech: published.text, extractionStatus: 'pending' };
       const judgment: V36Commit = { turnIndex: last.seq, lastEventId: last.id, status: 'committed',
         jevTurn: { version: V36_RUNTIME_VERSION, attemptNumber: input.requestSeq }, extractionStatus: 'pending',
         aiPublic: { aiSeq: published.turn, textSha256: researchHash(published.text) } };
       const next: V36PrivateState = { ...state, ledger: projectLedger(generated.state), trialState: generated.state,
-        observationMemo: generated.state.observationMemo, judgments: [...state.judgments, judgment], pendingEvidence: null,
+        observationMemo: generated.state.observationMemo, judgments: [...state.judgments, judgment], pendingEvidence: null, inFlightTurn: null,
         deferredAiExtraction: { eventId: `event-${published.turn}`, humanEventId: last.id, requestSeq: input.requestSeq, state: 'queued', error: null } };
       return { text: published.text, privateState: next };
     } catch (error) {
-      trace = { status: input.signal?.aborted ? 'superseded' : 'error', errorCode: error instanceof JevTurnError ? error.code : 'request_failed' };
+      const aborted = input.signal?.aborted;
+      const detail = error as { code?: unknown; message?: unknown; error?: unknown } | null;
+      const code = [detail?.code, detail?.message, detail?.error].find((value): value is string => typeof value === 'string' && faultCode.test(value)) ?? 'request_failed';
+      const sent = active?.failedSend?.error === error ? active?.failedSend : undefined;
+      const stage = sent?.stage ?? recoveryStage;
+      trace = { ...trace, status: aborted ? 'superseded' : 'error', errorCode: code,
+        ...(!aborted && { recoveryKind: 'transient_fault', recoveryStage: stage }) };
+      if (active && !aborted && classifyTurnError(error) === 'deterministic') {
+        const limitEvent: JevLimitEvent | undefined = error instanceof JevLimitError ? error.event : undefined;
+        const fault: InFlightFault = { kind: limitEvent || code === 'v34_jev_request_too_large' ? 'limit_paused' : 'deterministic_fault', stage, code,
+          ...(sent && { requestHash: sent.hash }), ...(limitEvent && { exceeded: limitEvent.exceeded,
+            choiceFields: limitEvent.choiceFields.filter(field => label.test(field)).slice(0, 128) }) };
+        const journal = { ...active.cache.journal, fault };
+        if (flightBytes(journal) > cacheLimit) {
+          // Keep the fault even if an unusually large diagnostic uses the cache's remaining space.
+          journal.calls = { ...journal.calls };
+          journal.cacheOverflow = true;
+          for (const hash of Object.keys(journal.calls).reverse()) {
+            delete journal.calls[hash];
+            if (flightBytes(journal) <= cacheLimit) break;
+          }
+        }
+        active.cache.journal = journal;
+        trace = { ...trace, recoveryKind: fault.kind, recoveryStage: stage,
+          ...(fault.requestHash && { requestHash: fault.requestHash }), ...(limitEvent && { limitEvent }) };
+        try { await saveFlight(active); }
+        catch { input.signal?.throwIfAborted(); /* The queue retains the paused checkpoint and retries its storage write. */ }
+        throw new V36TurnPaused(fault);
+      }
       throw error;
     } finally {
+      const cacheOverflow = active?.cache.journal.cacheOverflow;
+      active = undefined;
       executing = false;
       const saved = { ...trace, version: V36_RUNTIME_VERSION, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
-        attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started } };
+        attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started }, ...(cacheOverflow && { jevCallCacheOverflow: true }) };
       attempts.push(saved);
       options.onJevTurnTrace?.(saved);
     }
