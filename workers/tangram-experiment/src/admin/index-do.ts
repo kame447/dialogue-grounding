@@ -13,6 +13,13 @@ import type { ModeEntry, ProtocolEntry, ReceptionSettings, SaveResult } from './
 import { listFigurePresets, readFigurePreset, saveFigurePreset } from './figure-presets.ts';
 import type { FigurePresetMutation } from './figure-presets.ts';
 import type { ProtocolFormInput } from './reception-port.ts';
+import { ADMIN_SESSION_ID, validAdminSessionRecord } from "./session.ts";
+import type { AdminSessionRecord } from "./session.ts";
+
+const SESSION_PREFIX = "admin-session:";
+const SESSION_EXPIRY_PREFIX = "admin-session-expiry:";
+const expiryKey = ({ expiresAt, sessionId }: AdminSessionRecord) =>
+  SESSION_EXPIRY_PREFIX + String(expiresAt).padStart(16, "0") + ":" + sessionId;
 
 /**
  * One global, researcher-only index of trial summaries keyed by recordId
@@ -35,6 +42,42 @@ export class AdminIndex extends DurableObject<ParticipantConfigurationEnv> {
     });
     void startup?.then(revision => {
       if (revision !== null) ctx.waitUntil(this.observations.prepare({ expectedProtocolRevision: revision }));
+    });
+  }
+  async createAdminSession(input: AdminSessionRecord): Promise<boolean> {
+    const now = Date.now();
+    if (!validAdminSessionRecord(input) || input.expiresAt <= now || input.createdAt > now + 60_000) return false;
+    const { sessionId, createdAt, expiresAt, tokenDigest } = input;
+    const record = { sessionId, createdAt, expiresAt, tokenDigest };
+    return this.ctx.storage.transaction(async tx => {
+      const key = SESSION_PREFIX + sessionId;
+      if (await tx.get(key)) return false;
+      // The expiry index puts old sessions first without scanning active sessions.
+      const entries = await tx.list<true>({ prefix: SESSION_EXPIRY_PREFIX, limit: 32 });
+      const removed: string[] = [];
+      for (const entry of entries.keys()) {
+        const [expiry, id] = entry.slice(SESSION_EXPIRY_PREFIX.length).split(":");
+        if (Number(expiry) > now) break;
+        removed.push(entry, SESSION_PREFIX + id);
+      }
+      if (removed.length) await tx.delete(removed);
+      await tx.put({ [key]: record, [expiryKey(record)]: true });
+      return true;
+    });
+  }
+  async getAdminSession(sessionId: string): Promise<AdminSessionRecord | null> {
+    if (!ADMIN_SESSION_ID.test(sessionId)) return null;
+    const record = await this.ctx.storage.get<AdminSessionRecord>(SESSION_PREFIX + sessionId);
+    return record && record.expiresAt > Date.now() ? record : null;
+  }
+  async deleteAdminSession(sessionId: string): Promise<boolean> {
+    if (!ADMIN_SESSION_ID.test(sessionId)) return false;
+    return this.ctx.storage.transaction(async tx => {
+      const key = SESSION_PREFIX + sessionId;
+      const record = await tx.get<AdminSessionRecord>(key);
+      if (!record) return false;
+      await tx.delete([key, expiryKey(record)]);
+      return true;
     });
   }
   async preparedObservationStatus() { return this.observations.status(); }

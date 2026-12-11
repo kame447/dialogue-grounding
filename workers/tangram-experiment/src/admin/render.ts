@@ -32,7 +32,8 @@ h2{font-size:1.05rem;margin:32px 0 10px;padding-bottom:4px;border-bottom:1px sol
 table{border-collapse:collapse;width:100%;background:#fff;font-size:.82rem}th,td{border:1px solid #ddd;padding:5px 7px;text-align:left;vertical-align:top}
 th{background:#eee}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:.78rem}.bad{color:#9b2c1f;font-weight:600}.muted{color:#666}
 form{margin:12px 0}label{margin-right:12px}a{color:var(--accent)}.wrap{overflow-x:auto}
-nav{display:flex;flex-wrap:wrap;gap:0 20px;border-bottom:1px solid var(--line)}nav a{display:inline-block;padding:10px 0}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:0 20px;border-bottom:1px solid var(--line)}nav a{display:inline-block;padding:10px 0}
+nav form{margin:0;max-width:100%}nav button{padding:4px 12px}
 nav a[aria-current="page"]{color:#222;font-weight:600;text-decoration:none;box-shadow:inset 0 -2px 0 var(--accent)}
 button,input,select{font:inherit}input:not([type="radio"]):not([type="checkbox"]),select{min-height:40px;padding:6px 8px;border:1px solid #8c8c86;border-radius:6px;background:#fff;color:#222;max-width:100%}
 button{min-height:40px;padding:6px 16px;border:1px solid #8c8c86;border-radius:6px;background:#fff;color:#222;cursor:pointer}
@@ -43,8 +44,9 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 fieldset{margin:0;padding:6px 12px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;min-width:0}legend{font-weight:600;padding:0 4px}
 fieldset label{display:flex;gap:8px;align-items:flex-start;margin:0;padding:6px 0}
 input[type="radio"],input[type="checkbox"]{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
-.fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));margin-bottom:12px}
+.fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));margin-bottom:12px}
 .ops form{display:grid;gap:6px;margin:0 0 10px;max-width:300px}.ops form:last-child{margin-bottom:0}.ops label{display:grid;gap:2px;margin:0}
+select,.fields label,.figure-source,.ops,.ops label{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .ops form+form{padding-top:10px;border-top:1px solid #eee}
 .row-action{margin-top:6px}.row-action>summary{cursor:pointer}.row-action p{margin:6px 0}.row-action code{overflow-wrap:anywhere}
 .row-action form{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin:6px 0}.row-action label{display:grid;gap:2px;margin:0;min-width:0}
@@ -87,6 +89,13 @@ fieldset.figure-source{display:grid;gap:8px;grid-column:1/-1}.figure-source>div>
 .trial-figure-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:10px}.figure-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:2px 6px}.figure-options label{align-items:center;gap:5px;padding:3px 0}.preset-pair,.second-figures{display:none}form:has(input[name=figureMode][value=preset]:checked) .preset-pair{display:grid}form:has(input[name=figureMode][value=custom]:checked) .second-figures{display:block}
 @media (max-width:699px){ol.chat li,ol.chat li.human{max-width:none;margin-left:0}dl.summary{grid-template-columns:1fr 1fr}}`;
 
+export const ADMIN_LOGIN_CSS = `:root{font:16px/1.5 system-ui,sans-serif;color:#222;background:#f7f7f4}
+*,*::before,*::after{box-sizing:border-box}body{margin:0 auto;max-width:28rem;padding:16px}
+h1{font-size:1.25rem}form,label{display:grid;gap:6px;min-width:0}form{gap:16px}
+input,button{min-width:0;max-width:100%;min-height:44px;font:inherit;border:1px solid #8c8c86;border-radius:6px;padding:6px 8px}
+button{justify-self:start;background:#2a5d8f;color:#fff;border-color:#2a5d8f;padding-inline:16px}
+:focus-visible{outline:2px solid #2a5d8f;outline-offset:2px}`;
+
 const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" };
 export function escapeHtml(value: unknown): string {
   const text = value === null || value === undefined ? "" : typeof value === "string" ? value : String(value);
@@ -106,6 +115,18 @@ function page(title: string, body: string, wide = false, live: 'list' | 'detail'
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="/admin/style.css"></head>
 <body${wide ? ' class="record-detail"' : ""}>${body}</body></html>`;
+}
+
+export function renderLogin(next: string, invalid = false): string {
+  const title = "管理画面にログイン";
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>${title}</title><link rel="stylesheet" href="/admin/login.css"></head>
+<body><main><h1>${title}</h1>${invalid ? '<p role="alert">ユーザー名または管理者トークンを確認してください。</p>' : ""}
+<form method="post" action="/admin/login">
+<label>ユーザー名 <input name="user" value="researcher" autocomplete="username" required></label>
+<label>管理者トークン <input name="token" type="password" autocomplete="current-password" required></label>
+<input type="hidden" name="next" value="${escapeHtml(next)}">
+<button type="submit">ログイン</button></form></main></body></html>`;
 }
 
 const PARTICIPANT_ROLE_LABELS: Record<ParticipantRole, string> = { human: "人間", ai: "AI", unclassified: "未分類" };
@@ -351,7 +372,7 @@ const receptionBadge = (status: string) => badge(RECEPTION_LABELS[status as keyo
   status === 'finished' ? 'done' : status === 'in_progress' || status === 'approved' ? 'live' : status === 'pending' ? 'warn' : '');
 const NAV: [string, string][] = [['/admin/receptions', '受付一覧'], ['/admin/entry', '参加用URL・QRコード'], ['/admin/reception-settings', '受付の設定'], ['/admin/figures', '図形一覧'], ['/admin', '実験ログ']];
 function adminNav(current: string): string {
-  return `<nav>${NAV.map(([href, label]) => `<a href="${href}"${href === current ? ' aria-current="page"' : ''}>${escapeHtml(label)}</a>`).join('')}</nav>`;
+  return `<nav>${NAV.map(([href, label]) => `<a href="${href}"${href === current ? ' aria-current="page"' : ''}>${escapeHtml(label)}</a>`).join('')}<form method="post" action="/admin/logout"><button type="submit">ログアウト</button></form></nav>`;
 }
 /** One frozen set id, or `A → B` when the trials use different sets. */
 const figureSetSummary = (ids: readonly string[]) => ids.length && ids.every(id => id === ids[0]) ? ids[0] : ids.join(' → ');
