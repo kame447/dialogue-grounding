@@ -88,7 +88,7 @@ export type PreparedTurn = Readonly<{
   namingAuthority: NamingAuthority;
   progress: ProgressFacts;
   progressSha256: string;
-  generationContext: GenerationContext;
+  generationContext: GenerationContext & Readonly<{ agreedFixes?: boolean }>;
   observation: OwnObservationFact;
   attentionChange: ReturnType<typeof describeAttentionChange>;
   prior: TrialMemory;
@@ -266,9 +266,10 @@ export function createTrialTurns(
   }, ports: TrialTurnPorts,
   {
     namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
-    disableAutoMerge = false, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
+    disableAutoMerge = false, agreedFixes, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
   }: Readonly<{
     namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
+    agreedFixes?: boolean;
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
     comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
     jevCallCache?: JevCallCache;
@@ -316,9 +317,11 @@ export function createTrialTurns(
     const referents = recognition.status === "ok" ? Object.values(recognition.referents.values).flatMap(values => values ?? []) : [];
     const comparisonIndex = comparisonFor(observationMemo);
     const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
-    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode });
+    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode,
+      ...(agreedFixes && { agreedFixes }) });
     return { ...saved, plan,
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
+        ...(agreedFixes && { agreedFixes }),
         ...(historyLimits && { historyLimits }) } };
   }
 
@@ -375,6 +378,7 @@ export function createTrialTurns(
 
     const recognitionInput = {
       task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority, disableAutoMerge, planStateMode,
+      ...(agreedFixes && { agreedFixes }),
       memory: prior,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],

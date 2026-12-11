@@ -264,7 +264,7 @@ export async function createNamingTaskV2({
     own: { ownImage: { mimeType: model.mimeType, base64: model.png.toString("base64") },
       ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })) },
     strategy, client: trackingClient, observer: jev.observer, jev: v36.jev,
-    profileSha256: jev.v36ProfileSha256, timeouts: jev.profile.timeouts,
+    profileSha256: jev.v36ProfileSha256, timeouts: jev.profile.timeouts, participantDialogueProfile: v36.participantDialogueProfile,
     async onPersistInFlight(state) {
       checkAdminInterruption();
       if (closed || queue.getSnapshot().lastEventId !== state.inFlightTurn?.humanEventId) throw new NamingTaskError("invalid_options");
@@ -692,7 +692,7 @@ export async function createNamingTaskV2({
         ...(grounding ? { groundingShadow: true } : {}), ...(local ? { localGrounding: true } : {}),
         ...(!jev && restore?.options?.jevResearch === false ? { jevResearch: false } : {}),
         ...(v36 ? { jevResearch: true, participantDialogueProfile: v36.participantDialogueProfile,
-          profileSha256: jev.v36ProfileSha256, ...v36RecordOptions(),
+          profileSha256: jev.v36ProfileSha256, ...v36RecordOptions(v36.participantDialogueProfile),
         } : v26 ? { jevResearch: true, participantDialogueProfile: v26Profile,
           profileSha256: jev.v26ProfileSha256, ...v26RecordOptions(v26Profile),
         } : jev ? { jevResearch: true, profileSha256: researchHash(jev.profile), interventionPolicy: clone(jev.profile.interventionPolicy), ...(jev.technicalTrial ? { technicalTrial: clone(jev.technicalTrial) } : {}),
@@ -829,7 +829,7 @@ export async function createNamingTaskV2({
     const diagnostic = { recoveryKind: fault.kind, recoveryAttempts: fault.attempts, recoveryStage: fault.stage, errorCode: fault.code };
     const current = jevTraces.find(trace => trace.attemptNumber === snapshot.requestSeq);
     if (current) Object.assign(current, diagnostic);
-    else jevTraces.push({ ...diagnostic, status: "error", version: v36RecordOptions().runtimeVersion, attemptNumber: snapshot.requestSeq,
+    else jevTraces.push({ ...diagnostic, status: "error", version: v36RecordOptions(v36.participantDialogueProfile).runtimeVersion, attemptNumber: snapshot.requestSeq,
       turnIndex: snapshot.events.at(-1).seq, lastEventId: v36InFlight.humanEventId });
     v36InFlight = { ...v36InFlight, fault };
     await persist();

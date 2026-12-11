@@ -34,6 +34,7 @@ export type RecognitionInput = Readonly<{
   previousAttention: Attention | null;
   progressMode: TrialProgressMode;
   namingAuthority?: NamingAuthority;
+  agreedFixes?: boolean;
   disableAutoMerge?: boolean;
   planStateMode?: PlanStateMode;
   progress: ProgressFacts;
@@ -228,7 +229,8 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       } as Record<string, ChoiceQuestion>,
     };
   }) : [];
-  const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
+  const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
+    ...(input.agreedFixes && { agreedFixes: true }) });
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
     question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,

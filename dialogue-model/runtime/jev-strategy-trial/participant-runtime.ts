@@ -10,14 +10,16 @@ import { JevTurnError } from '../v2/jev-turn.ts';
 import { validateParticipantModelPin } from '../v2/participant-model-pin.ts';
 import { researchHash } from '../v2/research-profile.ts';
 import { validateRotationMemoryRecord } from '../v2/rotation-memory-pin.ts';
-import type { PublicTurn, RequestMessage, Strategy, V26Runtime } from '../v26/contract.ts';
+import type { FigureId, PublicTurn, RequestMessage, Strategy, V26Runtime } from '../v26/contract.ts';
 import { v26FinalInstructions } from '../v26/profile.ts';
 import { v26Events, v26PublicTurns } from '../v26/state.ts';
 import type { V26TurnOptions } from '../v26/turn.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../web/participant-usage-policy.ts';
 import { isTerraServiceTierPolicy } from '../web/terra-service-tier.ts';
-import { isV36ParticipantProfile, V34_MEMORY_VERSION, V34_STATE_VERSION, V36_GENERATION_VERSION, V36_PARTICIPANT_PROFILE,
-  V36_RUNTIME_VERSION, V36_STATE_VERSION, V36_STRATEGY_POLICY } from './contract.ts';
+import { isV36FamilyParticipantProfile, isV36FamilyRuntimeVersion, V34_MEMORY_VERSION, V34_STATE_VERSION, V36_GENERATION_VERSION,
+  V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V36_STRATEGY_POLICY, V37_GENERATION_VERSION,
+  V37_PARTICIPANT_PROFILE, V37_RUNTIME_VERSION } from './contract.ts';
+import type { V36FamilyParticipantProfile, V36FamilyRuntimeVersion } from './contract.ts';
 import { bounded } from './deferred-split.ts';
 import { resolvePublicQuote } from './evidence.ts';
 import type { QuoteId } from './evidence.ts';
@@ -35,10 +37,19 @@ import type { TrialTurnPorts, TrialTurnState } from './turn.ts';
 const TASK = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
 const mode = { namingAuthority: 'jev_permit', planStateMode: 'compact_with_evidence', progressMode: 'facts_and_judgment',
   strictPrestage: true, disableAutoMerge: true } as const;
-export const v36RecordOptions = () => ({ runtimeVersion: V36_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY,
-  generationVersion: V36_GENERATION_VERSION });
-export const v36ParticipantProfileHash = (profile: unknown) => researchHash({ profile, participantDialogueProfile: V36_PARTICIPANT_PROFILE,
-  ...v36RecordOptions(), stateVersion: V36_STATE_VERSION, ...mode });
+const runtimeMode = (profile: V36FamilyParticipantProfile) => ({ ...mode, ...(profile === V37_PARTICIPANT_PROFILE && { agreedFixes: true }) });
+export const v36RecordOptions = (profile: V36FamilyParticipantProfile = V36_PARTICIPANT_PROFILE) => ({
+  runtimeVersion: profile === V37_PARTICIPANT_PROFILE ? V37_RUNTIME_VERSION : V36_RUNTIME_VERSION,
+  strategyPolicy: V36_STRATEGY_POLICY,
+  generationVersion: profile === V37_PARTICIPANT_PROFILE ? V37_GENERATION_VERSION : V36_GENERATION_VERSION,
+} as const);
+export const v36ParticipantProfileHash = (profile: unknown, participantDialogueProfile: V36FamilyParticipantProfile = V36_PARTICIPANT_PROFILE) =>
+  researchHash({ profile, participantDialogueProfile, ...v36RecordOptions(participantDialogueProfile),
+    stateVersion: V36_STATE_VERSION, ...runtimeMode(participantDialogueProfile) });
+
+// The naming implementation will read the optional v37 argument. Keep this call site ready independently of that change.
+const readParticipantGeneration: (raw: string, permitted: readonly FigureId[], required: readonly FigureId[],
+  agreedFixes?: boolean) => ReturnType<typeof readTrialGeneration> = readTrialGeneration;
 
 const invalid = (): never => { throw new JevTurnError('invalid_state'); };
 const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -61,24 +72,40 @@ const memoBase = (memo: ObservationMemo): ObservationMemo => ({ ...memo,
 
 type RecordData = { options?: Record<string, unknown>; queueState?: Record<string, unknown>; strategy?: unknown; [key: string]: unknown };
 
-function isV36Trace(value: unknown): value is { version: typeof V36_RUNTIME_VERSION } & Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && (value as Record<string, unknown>).version === V36_RUNTIME_VERSION);
+function isV36FamilyTrace(value: unknown): value is { version: V36FamilyRuntimeVersion } & Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && isV36FamilyRuntimeVersion((value as Record<string, unknown>).version));
+}
+
+function validateUnadoptedHumanProposalQuotes(trial: TrialTurnState | null, runtimeVersion: V36FamilyRuntimeVersion,
+  events?: ReturnType<typeof v26Events>) {
+  const naming = trial?.memory?.naming;
+  if (!trial || !naming || !('unadoptedHumanProposalQuoteIds' in naming)) return;
+  const ids = naming.unadoptedHumanProposalQuoteIds;
+  if (runtimeVersion !== V37_RUNTIME_VERSION || !Array.isArray(ids)) return invalid();
+  const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
+  for (const id of ids) {
+    const match = typeof id === 'string' && /^q_([1-9]\d*)_(\d+)_(\d+)$/u.exec(id);
+    if (!match || Number(match[1]) > trial.turn || Number(match[2]) >= Number(match[3]) ||
+        (publicTurns && resolvePublicQuote(publicTurns, id as QuoteId)?.speaker !== 'human')) return invalid();
+  }
 }
 
 export function hasV36RecordMarker(record: RecordData) {
   const options = record.options;
   const state = record.queueState?.privateState as Partial<V36PrivateState> | undefined;
-  return isV36ParticipantProfile(options?.participantDialogueProfile) || options?.runtimeVersion === V36_RUNTIME_VERSION ||
-    options?.strategyPolicy === V36_STRATEGY_POLICY || options?.generationVersion === V36_GENERATION_VERSION ||
+  return isV36FamilyParticipantProfile(options?.participantDialogueProfile) || isV36FamilyRuntimeVersion(options?.runtimeVersion) ||
+    options?.strategyPolicy === V36_STRATEGY_POLICY || options?.generationVersion === V36_GENERATION_VERSION || options?.generationVersion === V37_GENERATION_VERSION ||
     state?.schemaVersion === V36_STATE_VERSION || state?.strategyPolicy === V36_STRATEGY_POLICY || Boolean(state && Object.hasOwn(state, 'trialState')) ||
-    [record.jevTraces, record.attempts].some(rows => Array.isArray(rows) && rows.some(isV36Trace)) ||
-    [record.judgments, state?.judgments].some(rows => Array.isArray(rows) && rows.some(row => isV36Trace(row?.jevTurn)));
+    [record.jevTraces, record.attempts].some(rows => Array.isArray(rows) && rows.some(isV36FamilyTrace)) ||
+    [record.judgments, state?.judgments].some(rows => Array.isArray(rows) && rows.some(row => isV36FamilyTrace(row?.jevTurn)));
 }
 
-export function validateV36Record(record: RecordData, strategy: unknown, profileSha256: string) {
+export function validateV36Record(record: RecordData, strategy: unknown, profileSha256: string,
+  participantDialogueProfile: V36FamilyParticipantProfile = V36_PARTICIPANT_PROFILE) {
   const options = record.options;
-  if (options?.jevResearch !== true || !isV36ParticipantProfile(options.participantDialogueProfile) ||
-      options.profileSha256 !== profileSha256 || !Object.entries(v36RecordOptions()).every(([key, value]) => options[key] === value) ||
+  const recordOptions = v36RecordOptions(participantDialogueProfile);
+  if (options?.jevResearch !== true || options.participantDialogueProfile !== participantDialogueProfile ||
+      options.profileSha256 !== profileSha256 || !Object.entries(recordOptions).every(([key, value]) => options[key] === value) ||
       options.referenceMemory !== true || options.memoryPruneVersion !== CLAIM_PRUNE_V3 || record.strategy !== strategy ||
       options.initialObservationGeneration !== INITIAL_OBSERVATION_STRUCTURED_V2 || options.participantRuntimeProfile !== PARTICIPANT_PRODUCTION_PROFILE ||
       validateParticipantModelPin(options.participantModelPin).schemaVersion !== 'participant_model_pin_v3' ||
@@ -97,30 +124,33 @@ export function validateV36Record(record: RecordData, strategy: unknown, profile
       !Object.hasOwn(record, 'aiPublicSettlement') || !record.jevLedger) return invalid();
   const pending = record.queueState!.pendingHumanEventIds;
   const events = v26Events(record.queueState!.events as readonly unknown[]);
+  validateUnadoptedHumanProposalQuotes(state.trialState, recordOptions.runtimeVersion, events);
   const flight = checkedInFlight(state, events);
   if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
       record.queueState!.closed === true && !flight.fault || flight.fault && record.queueState!.errorCode !== 'ai_unavailable')) return invalid();
   const turns = new Map(state.judgments.map(turn => [turn.jevTurn.attemptNumber, turn]));
   const seen = new Set<number>();
   for (const trace of traces) {
-    if (!isV36Trace(trace) || !positive(trace.attemptNumber) || trace.attemptNumber > requestSeq || seen.has(trace.attemptNumber) ||
+    if (!isV36FamilyTrace(trace) || trace.version !== recordOptions.runtimeVersion ||
+        !positive(trace.attemptNumber) || trace.attemptNumber > requestSeq || seen.has(trace.attemptNumber) ||
         !['committed', 'superseded', 'error'].includes(String(trace.status))) return invalid();
     seen.add(trace.attemptNumber);
     if (trace.status === 'committed') {
       const turn = turns.get(trace.attemptNumber);
-      if (!turn || trace.turnIndex !== turn.turnIndex || trace.lastEventId !== turn.lastEventId ||
+      if (!turn || turn.jevTurn.version !== recordOptions.runtimeVersion || trace.turnIndex !== turn.turnIndex || trace.lastEventId !== turn.lastEventId ||
           trace.extractionStatus !== turn.extractionStatus || typeof trace.publicSpeech !== 'string' ||
           researchHash(trace.publicSpeech) !== turn.aiPublic.textSha256) return invalid();
       turns.delete(trace.attemptNumber);
     }
   }
-  if (turns.size || record.attempts.some(attempt => !isV36Trace(attempt) || !positive(attempt.attemptNumber) || !seen.has(attempt.attemptNumber))) return invalid();
+  if (turns.size || record.attempts.some(attempt => !isV36FamilyTrace(attempt) || attempt.version !== recordOptions.runtimeVersion ||
+      !positive(attempt.attemptNumber) || !seen.has(attempt.attemptNumber))) return invalid();
 }
 
 type DeferredJob = { eventId: string; humanEventId: string; requestSeq: number; state: 'queued' | 'running' | 'failed';
   error: 'delivery_unknown' | null };
 type PublishedEvidence = { status: 'assessed' | 'unassessed'; eventId: string; quotes: QuoteId[] };
-type V36Commit = { turnIndex: number; lastEventId: string; status: 'committed'; jevTurn: { version: typeof V36_RUNTIME_VERSION; attemptNumber: number };
+type V36Commit = { turnIndex: number; lastEventId: string; status: 'committed'; jevTurn: { version: V36FamilyRuntimeVersion; attemptNumber: number };
   aiPublic: { aiSeq: number; textSha256: string }; extractionStatus: 'pending' | PublishedEvidence['status'] };
 type FaultLocation = { stage: (typeof flightStages)[number]; code: string; requestHash?: string };
 type InFlightFault = FaultLocation & ({ kind: 'limit_paused' | 'deterministic_fault';
@@ -207,6 +237,7 @@ export type V36PrivateState = {
 };
 
 type Options = Pick<V26TurnOptions, 'own' | 'strategy' | 'profileSha256' | 'observer' | 'timeouts'> & {
+  participantDialogueProfile?: V36FamilyParticipantProfile;
   client: { complete(messages: readonly RequestMessage[], options: { phase: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ text: string }> };
   jev: TrialTurnPorts['jev']; onJevTurnTrace?: (trace: object) => void;
   onPersistInFlight?: (state: V36PrivateState) => void | Promise<void>;
@@ -231,7 +262,9 @@ function generationMessages(messages: readonly RequestMessage[]): RequestMessage
 }
 
 export function createV36TurnRuntime(options: Options) {
-  const { strategy, client, observer, profileSha256, timeouts } = options;
+  const { strategy, client, observer, profileSha256, timeouts, participantDialogueProfile = V36_PARTICIPANT_PROFILE } = options;
+  const { runtimeVersion } = v36RecordOptions(participantDialogueProfile);
+  const turnMode = runtimeMode(participantDialogueProfile);
   const own = snapshotObservationInput(options.own);
   const slots = own.ownAnchors.map(anchor => anchor.id);
   const attempts: object[] = [];
@@ -337,7 +370,7 @@ export function createV36TurnRuntime(options: Options) {
       async generate(request, call) {
         const messages = generationMessages(request.messages);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
-        const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures);
+        const { text: publication } = readParticipantGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes);
         if (publication.length > 12_000 || text.includes(own.ownImage.base64) ||
             findLocalPublicationViolations(publication, messages).length ||
             /\b(?:q_\d+_\d+_\d+|gap_\d+|observation_\d+_\w+|privateState|currentNamingAgreement|planInputMode|s-[0-9a-f]{4})\b/u.test(publication) ||
@@ -345,7 +378,7 @@ export function createV36TurnRuntime(options: Options) {
           throw new JevTurnError('unsafe_generation');
         return text;
       },
-    }, { ...mode, comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
+    }, { ...turnMode, comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
       jevCallCache: {
         get: key => active?.cache.answers.get(key),
         set: (key, answer) => active ? remember(active, key, answer) : invalid(),
@@ -384,7 +417,7 @@ export function createV36TurnRuntime(options: Options) {
     if (publications && saved.judgments.length !== publications.length) invalid();
     for (const [index, judgment] of saved.judgments.entries()) {
       const publication = publications?.[index];
-      if (!judgment || judgment.status !== 'committed' || judgment.jevTurn?.version !== V36_RUNTIME_VERSION ||
+      if (!judgment || judgment.status !== 'committed' || judgment.jevTurn?.version !== runtimeVersion ||
           !positive(judgment.jevTurn.attemptNumber) || !positive(judgment.turnIndex) || judgment.lastEventId !== `event-${judgment.turnIndex}` ||
           judgment.aiPublic?.aiSeq !== judgment.turnIndex + 1 || !hash(judgment.aiPublic.textSha256) ||
           !['pending', 'assessed', 'unassessed'].includes(judgment.extractionStatus) ||
@@ -401,6 +434,7 @@ export function createV36TurnRuntime(options: Options) {
         !Array.isArray(trial.memory.naming?.proposals) || !Array.isArray(trial.memory.naming.agreements) ||
         !Array.isArray(trial.memory.naming.withdrawals)) invalid();
     if (trial) {
+      validateUnadoptedHumanProposalQuotes(trial, runtimeVersion, events);
       const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
       const quote = (id: QuoteId) => typeof id === 'string' && (!publicTurns || Boolean(resolvePublicQuote(publicTurns, id)));
       const turn = (seq: unknown) => positive(seq) && seq <= trial.turn;
@@ -448,7 +482,7 @@ export function createV36TurnRuntime(options: Options) {
     let traceRecorded = false;
     function recordTrace() {
       traceRecorded = true;
-      const saved = { ...trace, version: V36_RUNTIME_VERSION, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
+      const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started } };
       attempts.push(saved);
       options.onJevTurnTrace?.(saved);
@@ -502,7 +536,7 @@ export function createV36TurnRuntime(options: Options) {
         proposalStatus: generated.requiredNameFigures.length && generation.proposal === 'missing' ? 'missing_report' : generation.proposal,
         publicSpeech: published.text, extractionStatus: 'pending' };
       const judgment: V36Commit = { turnIndex: last.seq, lastEventId: last.id, status: 'committed',
-        jevTurn: { version: V36_RUNTIME_VERSION, attemptNumber: input.requestSeq }, extractionStatus: 'pending',
+        jevTurn: { version: runtimeVersion, attemptNumber: input.requestSeq }, extractionStatus: 'pending',
         aiPublic: { aiSeq: published.turn, textSha256: researchHash(published.text) } };
       const next: V36PrivateState = { ...state, ledger: projectLedger(generated.state), trialState: generated.state,
         observationMemo: generated.state.observationMemo, judgments: [...state.judgments, judgment], pendingEvidence: null, inFlightTurn: null,

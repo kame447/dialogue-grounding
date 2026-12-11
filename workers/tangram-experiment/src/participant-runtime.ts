@@ -28,7 +28,7 @@ import { V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE, V26_PARTICIPANT_PROFILE, V2
 import { hasV26RecordOptions, isV26ParticipantProfile, v26ParticipantProfile, v26ProfileVersions, v26RecordOptions } from '../../../dialogue-model/runtime/v26/profile.ts';
 import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
 import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
-import { isV36ParticipantProfile, V36_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { isV36FamilyParticipantProfile, V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record } from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { assertJevLimits } from '../../../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import { hasPostGenerationCheckProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion, PILOT012_PARTICIPANT_PROFILE,
@@ -154,13 +154,14 @@ const workerDialogue = {
   [V29_PARTICIPANT_PROFILE]: { profile },
   [V30_PARTICIPANT_PROFILE]: { profile },
   [V36_PARTICIPANT_PROFILE]: { profile },
+  [V37_PARTICIPANT_PROFILE]: { profile },
 } as const;
 
 export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord) {
   const { options, queueState } = record;
-  if (isV36ParticipantProfile(key)) {
+  if (isV36FamilyParticipantProfile(key)) {
     try {
-      validateV36Record(record, record.strategy, v36ParticipantProfileHash(workerDialogue[key].profile));
+      validateV36Record(record, record.strategy, v36ParticipantProfileHash(workerDialogue[key].profile, key), key);
       return true;
     } catch { return false; }
   }
@@ -310,7 +311,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
   }
   const runtimeProfile = dialogue?.profile ?? profile;
   const v26 = isV26ParticipantProfile(participantDialogueProfile);
-  const v36 = isV36ParticipantProfile(participantDialogueProfile);
+  const v36 = isV36FamilyParticipantProfile(participantDialogueProfile);
   // A tier policy exists only on new v26-family receptions with the all-Terra pin and usage metering.
   if (terraServiceTier && (!(v26 || v36) || pin.schemaVersion !== 'participant_model_pin_v3' || !usage)) throw new NamingTaskError('invalid_options');
   const usageOnly = Boolean(usage) || historicalLimits !== undefined;

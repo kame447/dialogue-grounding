@@ -26,6 +26,7 @@ export type PlanInput = Readonly<{
   figures: readonly FigureId[];
   recognition: PrestageResult;
   namingAuthority?: NamingAuthority;
+  agreedFixes?: boolean;
   planStateMode?: PlanStateMode;
   memory: TrialMemory;
   comparison: ComparisonProjection;
@@ -593,7 +594,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
 
   // When the first stage failed, nobody has judged naming or coverage by an upper-level name yet. Keep both here so that
   // the chance to record an agreement ("はい、山でいいです") is not lost with the first stage.
-  const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
+  const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
+    ...(input.agreedFixes && { agreedFixes: true }) });
   namingRows.forEach(({ figureId, criteria }, index) => {
     questions[`naming_${index}`] = { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria };
   });
