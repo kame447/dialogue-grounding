@@ -212,6 +212,9 @@ export function captureGeneration(
   const requiredNameFigures = practicalNameFigures.length ? practicalNameFigures : namingAuthority === "jev_command"
     ? permittedNameFigures : execution.naming.flatMap(action => action.kind === "propose_now" ? [action.figureId] : []);
   const nameReport = "発話で呼び名を「」に入れて示し、発話の後に私用行「##提案 図形ID 名前」を付けてください。";
+  const adoptionException = hasHumanAdoption
+    ? "相手の案をその図形に採る場合は、「##採用」で足り、その図形には「##提案」を付けないでください。ほかの図形は従来どおり「##提案」を付けてください。"
+    : "";
   const namingActions = execution.naming.filter(action => action.kind === "agree" || action.kind === "retract").map(action =>
     action.kind === "agree" ? {
       figure: action.figureId, name: action.proposal.name, mode: action.mode, instruction: namingAgreementInstruction[action.mode],
@@ -312,7 +315,7 @@ export function captureGeneration(
       ...material,
       ...(permittedNameFigures.length ? [{ role: "system" as const, content:
         requiredNameFigures.length
-          ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}`
+          ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}${adoptionException}`
           : `呼び名の提案が許可された図形は ${permittedNameFigures.join("、")} です。会話の流れに沿って一つ提案するか、見送って構いません。提案する場合は、${nameReport}見送る場合は「##提案 なし」を付けてください。` }] : []),
     ],
   };

@@ -139,12 +139,17 @@ test('the v37 parser strips adoption reports regardless of validity and preserve
   deepStrictEqual(readTrialGeneration(raw, []), { text: raw, proposal: 'not_requested', recordedProposal: null });
 });
 
-for (const figure of ['a', 'b']) test(`a human adoption on ${figure} preserves the practical naming instruction for b`, async () => {
+for (const { figure, agreedFixes } of [
+  { figure: 'a', agreedFixes: true }, { figure: 'b', agreedFixes: true },
+  { figure: null, agreedFixes: true }, { figure: null, agreedFixes: false },
+]) test(figure ? `a human adoption on ${figure} preserves the practical naming instruction for b`
+  : `${agreedFixes ? 'v37' : 'v36'} preserves the required naming prompt without an adoption`, async () => {
   const human = event(1, 'human', '呼び名は「白鳥」にしよう。もう一つは細かい違いを残したまま、名前を決めよう。');
   const source = quote(human);
   const practicalIssue = { id: 'b-point', point: '二つ目の形に残る違い', figures: ['b'], evidence: [source] };
-  const otherFigure = figure === 'a';
-  const speech = otherFigure ? '「白鳥」にしよう。もう一方は「凧」でどう？' : '違いはあるけれど、「白鳥」にしよう。';
+  const proposesPracticalName = figure !== 'b';
+  const speech = figure === 'a' ? '「白鳥」にしよう。もう一方は「凧」でどう？'
+    : figure === 'b' ? '違いはあるけれど、「白鳥」にしよう。' : '違いはあるけれど、「凧」でどう？';
   const runtime = createTrialTurns({
     approval: { sha256: 'test', progressMode: 'facts_and_judgment',
       timeouts: { localMs: 1000, observationMs: 1000, decisionMs: 1000, generationMs: 1000 } },
@@ -163,13 +168,18 @@ for (const figure of ['a', 'b']) test(`a human adoption on ${figure} preserves t
     async generate(request) {
       deepStrictEqual(request.requiredNameFigures, ['b']);
       deepStrictEqual(request.practicalNameFigures, ['b']);
-      const material = JSON.parse(String(request.messages[2].content));
-      equal(material.相手の案の採用.採用できる案[0].公開引用.id, source);
-      ok(material.相手の案の採用.申告.includes('##採用 引用ID 図形ID 名前'));
-      ok(material.論点への指示[0].指示.includes('この手番で提案してください。この図形に相手の案を採る場合は、その採用で代えてください。'));
-      return `${speech}\n##採用 ${source} ${figure} 白鳥` + (otherFigure ? '\n##提案 b 凧' : '');
+      const requiredInstruction = '対象図形 b の呼び名をこの手番で提案してください。発話で呼び名を「」に入れて示し、発話の後に私用行「##提案 図形ID 名前」を付けてください。';
+      const adoptionException = '相手の案をその図形に採る場合は、「##採用」で足り、その図形には「##提案」を付けないでください。ほかの図形は従来どおり「##提案」を付けてください。';
+      deepStrictEqual(request.messages.at(-1), { role: 'system', content: requiredInstruction + (figure ? adoptionException : '') });
+      if (figure) {
+        const material = JSON.parse(String(request.messages[2].content));
+        equal(material.相手の案の採用.採用できる案[0].公開引用.id, source);
+        ok(material.相手の案の採用.申告.includes('##採用 引用ID 図形ID 名前'));
+        ok(material.論点への指示[0].指示.includes('この手番で提案してください。この図形に相手の案を採る場合は、その採用で代えてください。'));
+      }
+      return speech + (figure ? `\n##採用 ${source} ${figure} 白鳥` : '') + (proposesPracticalName ? '\n##提案 b 凧' : '');
     },
-  }, { agreedFixes: true });
+  }, { agreedFixes });
   const prepared = await runtime.prepareTurn({ task: '図形に呼び名を付ける', publicTurns: [human],
     prior: createTrialMemory({ newIssues: [practicalIssue] }) });
   const result = await runtime.stages.generateStagedTurn(prepared, {
@@ -178,14 +188,18 @@ for (const figure of ['a', 'b']) test(`a human adoption on ${figure} preserves t
       root: { kind: 'stay' }, waitingIssueCount: 0, revisitOpportunity: false, requests: noRequests,
       issues: [{ subject: { ...practicalIssue, ref: { kind: 'existing', id: practicalIssue.id } },
         action: { kind: 'practical', origin: { kind: 'human', requestId: 'practical', evidence: [source] } } }],
-      arrival: null, replies: [], naming: [{ kind: 'adopt_human_proposal', quoteId: source, mode: 'practical' }],
+      arrival: null, replies: [], naming: figure ? [{ kind: 'adopt_human_proposal', quoteId: source, mode: 'practical' }] : [],
       parentCoverage: [], close: 'continue', confirmDirection: false,
     },
   }, 'repair-first');
   equal(result.published.text, speech);
   const naming = result.state.memory.naming;
-  deepStrictEqual(currentNamingAgreement(naming, figure)?.proposal, { figureId: figure, name: '白鳥', proposedBy: 'human', quoteId: source, turn: 1 });
-  equal(result.generation.proposal, otherFigure ? 'named' : 'not_requested');
+  if (figure) {
+    deepStrictEqual(currentNamingAgreement(naming, figure)?.proposal, { figureId: figure, name: '白鳥', proposedBy: 'human', quoteId: source, turn: 1 });
+  } else {
+    deepStrictEqual(naming.agreements, []);
+  }
+  equal(result.generation.proposal, proposesPracticalName ? 'named' : 'not_requested');
   deepStrictEqual(naming.proposals.filter(proposal => proposal.proposedBy === 'ai').map(({ figureId, name }) => ({ figureId, name })),
-    otherFigure ? [{ figureId: 'b', name: '凧' }] : []);
+    proposesPracticalName ? [{ figureId: 'b', name: '凧' }] : []);
 });
