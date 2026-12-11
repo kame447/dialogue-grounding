@@ -35,6 +35,8 @@ export type TurnRecord = Readonly<{
   advanceOffered: boolean;
   practicalOffered: boolean;
   namingAuthority: NamingAuthority;
+  planInputMode: "compact_with_evidence" | "paged_full";
+  planPageCount: number;
   jevPermittedNames: readonly string[];
   /** Figures Terra was instructed to propose, including any required by P5. */
   jevCommandedNames: readonly string[];
@@ -91,7 +93,7 @@ export type Clients = Readonly<{
 const baseSettings = (jevModelId: string, terraModelId: string, timeouts: LocalJevStrategyTrialSettings["timeouts"], namingAuthority: NamingAuthority): LocalJevStrategyTrialSettings => ({
   modelPin: { schemaVersion: "participant_model_pin_v3", terraModelId, jevModelId },
   terraServiceTierPolicy: null,
-  progressMode: "facts_and_judgment", namingAuthority,
+  progressMode: "facts_and_judgment", namingAuthority, planStateMode: "compact_with_evidence",
   timeouts,
 });
 
@@ -155,7 +157,7 @@ export async function playDialogue(
         name.endsWith("turn_plan") && Object.hasOwn(question.criteria, "advance")),
       practicalOffered: !offered.ordinary && Object.values(offered.request.questions).some(question =>
         Object.hasOwn(question.criteria, "practical")),
-      namingAuthority,
+      namingAuthority, planInputMode: result.planInputMode ?? "compact_with_evidence", planPageCount: result.planPageCount ?? 0,
       jevPermittedNames: namingRequest?.permittedNameFigures ?? [],
       jevCommandedNames: namingRequest?.requiredNameFigures ?? [],
       practicalNameFigures: namingRequest?.practicalNameFigures ?? [],

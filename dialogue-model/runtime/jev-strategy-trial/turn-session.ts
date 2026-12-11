@@ -9,11 +9,15 @@ import type { TrialPublicEvidence } from "./turn.ts";
 const stages = ["extract_units", "prestage", "plan", "plan_details", "generation", "publish"] as const;
 type Stage = typeof stages[number];
 type Generation = Pick<Publication, "text" | "projection" | "execution">;
+type PlanInputMode = NonNullable<Publication["planInputMode"]>;
+export type PlanStageOutput = { answers: Json; planPageCount: number };
 export type TurnCheckpoint = {
   turnNumber: number; historyVersion: number; clientSubmissionId: string; humanText: string; submittedAt: number;
   results: Partial<Record<Exclude<Stage, "generation" | "publish">, Json>> & { generation?: Generation };
   stage: Stage; attempts: Partial<Record<Stage, number>>; retryCount: number; retryAfterLeak: boolean; leakRegenerationCount: number;
   limit?: JevLimitEvent;
+  planInputMode?: PlanInputMode;
+  planPageCount?: number;
   participantWaitMs: number | null; normalMs: number; faultWaitMs: number; faultSince: number | null; publishedAt: number | null; displayedAt: number | null;
 };
 type Status = "idle_human_turn" | "processing_ai_turn" | "awaiting_recovery" | "ended_by_human" | "limit_exceeded";
@@ -64,6 +68,7 @@ export function openLocalTurnStore(path: string, condition: SessionState["condit
 
 type Context = { condition: SessionState["condition"]; turn: TurnCheckpoint; history: Publication[]; previous?: OnlineJob };
 export interface TurnPorts {
+  planInputMode?: "compact_with_evidence";
   extract_units(context: Context, signal: AbortSignal): Promise<Json>;
   prestage(context: Context, signal: AbortSignal): Promise<Json>;
   plan(context: Context, signal: AbortSignal): Promise<Json>;
@@ -176,7 +181,8 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
             const t = s.turns.at(-1)!;
             const publishedAt = now();
             const p = { ...t.results.generation!, humanText: t.humanText, turnNumber: t.turnNumber,
-              historyVersion: ++s.historyVersion, plan: t.results.plan!, planDetails: t.results.plan_details! };
+              historyVersion: ++s.historyVersion, plan: t.results.plan!, planDetails: t.results.plan_details!,
+              ...(t.planInputMode && { planInputMode: t.planInputMode, planPageCount: t.planPageCount }) };
             s.publications.push(p);
             s.online[p.turnNumber] = queuedExtraction(publishedAt, policy.onlineTimeoutMs);
             t.publishedAt = publishedAt;
@@ -210,7 +216,15 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
           if (!active(s, turn, owner)) return;
           const t = s.turns.at(-1)!;
           if (stage === "generation") t.results.generation = structuredClone(result as Generation);
-          else t.results[stage] = structuredClone(result);
+          else if (ports.planInputMode && (stage === "plan" || stage === "plan_details")) {
+            const { answers, planPageCount } = result as PlanStageOutput;
+            if (answers === null || answers === undefined || !Number.isSafeInteger(planPageCount) || planPageCount < 0) {
+              throw new TypeError("invalid_v36_plan_checkpoint");
+            }
+            t.results[stage] = structuredClone(answers);
+            t.planPageCount = (t.planPageCount ?? 0) + planPageCount;
+            t.planInputMode = t.planPageCount ? "paged_full" : ports.planInputMode;
+          } else t.results[stage] = structuredClone(result);
           t.stage = stages[stages.indexOf(stage) + 1];
           t.normalMs += now() - started;
         });
@@ -269,7 +283,8 @@ export function createTurnExecutor(store: TurnStore, ports: TurnPorts, policy: W
       s.status = "processing_ai_turn";
       s.summary.started++;
       s.turns.push({ turnNumber: turnIndex, historyVersion: ++s.historyVersion, humanText, clientSubmissionId,
-        submittedAt: now(), stage: "extract_units", results: {}, attempts: {}, retryCount: 0, retryAfterLeak: false,
+        submittedAt: now(), stage: "extract_units",
+        ...(ports.planInputMode && { planInputMode: ports.planInputMode, planPageCount: 0 }), results: {}, attempts: {}, retryCount: 0, retryAfterLeak: false,
         leakRegenerationCount: 0, participantWaitMs: null, normalMs: 0, faultWaitMs: 0, faultSince: null, publishedAt: null, displayedAt: null });
       outcome = "accepted";
     });

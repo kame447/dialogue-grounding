@@ -12,16 +12,21 @@ import type { IssueAspect, ParentCoverage, TrialAttempt, TrialIssue, TrialMemory
 import { buildNamingMenu, currentNamingAgreement } from "./naming.ts";
 import type { NamingAuthority, NamingChoice } from "./naming.ts";
 import { canLeaveBackgroundIssue, choiceSet } from "./options.ts";
+import { compactPlanWithEvidence, waitingPlanEvidence } from "./plan-paged.ts";
+import type { DetailIssueChoices, RouteIssueChoices, WaitingPlanEvidence } from "./plan-paged.ts";
 import { replyQuestions } from "./prestage.ts";
 import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
+
+export type PlanStateMode = "legacy" | "compact_with_evidence";
 
 export type PlanInput = Readonly<{
   task: string;
   figures: readonly FigureId[];
   recognition: PrestageResult;
   namingAuthority?: NamingAuthority;
+  planStateMode?: PlanStateMode;
   memory: TrialMemory;
   comparison: ComparisonProjection;
   progress: ProgressFacts;
@@ -81,9 +86,16 @@ export type TrialPlan = RevisitFacts & Readonly<{
   close: CloseChoice;
 }>;
 export type DecodedPlan = Readonly<{ plan: TrialPlan; frame: string; branch: string; inactive: readonly string[] }>;
-type PlanDetails = Readonly<{ request: JevChoiceInput; decode(raw: unknown): DecodedPlan }>;
+type PlanDetails = Readonly<{
+  request: JevChoiceInput;
+  fullRequest?: JevChoiceInput;
+  issueChoices?: DetailIssueChoices;
+  waitingEvidence?: WaitingPlanEvidence;
+  decode(raw: unknown): DecodedPlan;
+}>;
 export type PreparedPlan = PlanDetails & RevisitFacts & Readonly<{
   routeRequest: JevChoiceInput;
+  routePaging?: Readonly<{ fullRequest: JevChoiceInput; issueChoices: RouteIssueChoices; waitingEvidence: WaitingPlanEvidence }>;
   prepareDetails(raw: unknown): PlanDetails;
   /**
    * Set when no open gap concerns the current utterance, the partner made no explicit request and no waiting issue is
@@ -635,15 +647,21 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     progress: projected.progress,
     progressJudgments: normal?.judgments ?? [],
   };
-  // The state has a wire limit. Nothing is cut: a long record is only written more compactly, and every waiting issue stays
-  // in `subjects` and `onIssues`. A normal-sized state keeps its usual form.
-  const compaction = compactState(fullState, subjects, resolvedSubjects, waiting);
-  const state = compaction.state;
-  const request: JevChoiceInput = { state: JSON.stringify(state), questions };
-  const routeRequest: JevChoiceInput = {
-    state: request.state,
-    questions: Object.fromEntries(Object.entries(questions).filter(([field]) => !detailFields.has(field))),
-  };
+  const retained = input.planStateMode === "compact_with_evidence"
+    ? waitingPlanEvidence(waiting.map(subject => subject.id), memory, input.publicTurns ?? [], evidence) : null;
+  // The legacy threshold stays available for replay. v36 keeps one compact representation at any size.
+  const compaction = retained ? null : compactState(fullState, subjects, resolvedSubjects, waiting);
+  const state = compaction?.state ?? fullState;
+  const wireView = (full: JevChoiceInput) => retained ? compactPlanWithEvidence(full, retained) : full;
+  const request = wireView({ state: JSON.stringify(state), questions });
+  const routeQuestions = Object.fromEntries(Object.entries(questions).filter(([field]) => !detailFields.has(field)));
+  const routeRequest: JevChoiceInput = { state: request.state, questions: routeQuestions };
+  const routeIssueChoices: RouteIssueChoices = Object.fromEntries([...byScope.values()].flatMap(layout =>
+    [...layout.destinationFields].map(([kind, field]) => [
+      field, Object.fromEntries([...layout.branches.entries()].flatMap(([label, { root }]) =>
+        root.kind !== "stay" && root.kind === kind && root.destination?.kind === "issue" ? [[label, root.destination.issueId]] : [])),
+    ])));
+  const routePaging = retained ? { fullRequest: { state: JSON.stringify(fullState), questions: routeQuestions }, issueChoices: routeIssueChoices, waitingEvidence: retained } : undefined;
 
   function selectBranch(take: (field: string) => string) {
     const frame = fallback ? take("request_frame") : "recognized";
@@ -730,7 +748,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return { plan, frame: "recognized", branch: "ordinary", inactive: [] };
   }
 
-  return { request, routeRequest, ...revisitFacts, ordinary: ordinaryPlan(), decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
+  return { request, routeRequest, ...(routePaging && { routePaging }), ...revisitFacts, ordinary: ordinaryPlan(), decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
     const routeLabels = choiceLabels(raw, routeRequest.questions);
     const selections: Record<string, string> = {};
     const { branch, requests, chosen } = selectBranch(field => {
@@ -740,19 +758,33 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const fields = new Set(chosen.rows.map(row => row.field));
     if (chosen.source) fields.add(chosen.source);
     const worked = new Set<PlanSubject>();
+    const issueChoices = new Map<string, Set<string>>();
+    function addIssue(field: string, id: string) {
+      const ids = issueChoices.get(field) ?? new Set<string>();
+      ids.add(id);
+      issueChoices.set(field, ids);
+    }
     for (const field of [...fields]) {
       for (const { subject, basis } of Object.values(rows.get(field)!.byLabel)) {
         worked.add(subject);
-        if (basis) fields.add(basisFields.get(subject.id)![basis]);
+        if (retained) addIssue(field, subject.id);
+        if (basis) {
+          const citation = basisFields.get(subject.id)![basis];
+          fields.add(citation);
+          if (retained) addIssue(citation, subject.id);
+        }
       }
     }
-    if (chosen.arrival) fields.add(chosen.arrival.field);
+    if (chosen.arrival) {
+      fields.add(chosen.arrival.field);
+      if (retained && chosen.destinationSubject) addIssue(chosen.arrival.field, chosen.destinationSubject.id);
+    }
     const detailQuestions = Object.fromEntries(Object.entries(questions).filter(([field]) => fields.has(field)));
     const requestRecognition = normal ? state.requestRecognition : { status: "unavailable", selected: requests };
     // The detail stage works the issues in front of it. Destinations, return guidance, resolution bases and
     // comparisons of unrelated figures belong to the route stage or to the first stage.
     const { rootDestinations: _rootDestinations, destinations: _destinations, revisitContext: fullContext, ...detailState } = state;
-    const detailProgress = compaction.compacted ? compaction.detailProgress(subjects.filter(subject => worked.has(subject) && involved(subject)).map(subject => subject.id)) : detailState.progress;
+    const detailProgress = compaction?.compacted ? compaction.detailProgress(subjects.filter(subject => worked.has(subject) && involved(subject)).map(subject => subject.id)) : detailState.progress;
     const { guide: _guide, ...revisitContext } = fullContext;
     const targets = subjects.filter(subject => worked.has(subject) && involved(subject));
     const comparison = narrowComparisonForIssue(input.comparison, {
@@ -760,11 +792,14 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       allFigures: figures,
       publicClues: targets.flatMap(subject => subject.evidence.flatMap(id => evidence.quotes[id]?.text ?? [])),
     });
+    const fullRequest = {
+      state: JSON.stringify({ ...detailState, ...(compaction?.compacted && { relationAssessment: undefined }), progress: detailProgress, comparison,
+        revisitContext, requestRecognition, selectedPlan: { selections, branch, root: chosen.root } }),
+      questions: detailQuestions,
+    };
     return {
-      request: {
-        state: JSON.stringify({ ...detailState, ...(compaction.compacted && { relationAssessment: undefined }), progress: detailProgress, comparison, revisitContext, requestRecognition, selectedPlan: { selections, branch, root: chosen.root } }),
-        questions: detailQuestions,
-      },
+      request: wireView(fullRequest),
+      ...(retained && { fullRequest, waitingEvidence: retained, issueChoices: Object.fromEntries([...issueChoices].map(([field, ids]) => [field, [...ids]])) }),
       decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }),
     };
   } };

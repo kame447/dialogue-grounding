@@ -4,9 +4,8 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { JevChoiceInput } from "../../local-grounding/jev-local-test.ts";
 import type { PublicTurn } from "../../v26/contract.ts";
-import { jevChoiceAnswersValid } from "../../decision/jev-choice-response.ts";
-import { buildEvidenceTable, resolvePublicQuote, withIssueEvidenceLinks } from "../../jev-strategy-trial/evidence.ts";
-import type { EvidenceTable, IssueEvidenceLink, QuoteId, QuoteRef } from "../../jev-strategy-trial/evidence.ts";
+import { buildEvidenceTable, withIssueEvidenceLinks } from "../../jev-strategy-trial/evidence.ts";
+import type { EvidenceTable, IssueEvidenceLink, QuoteId } from "../../jev-strategy-trial/evidence.ts";
 import { assertJevLimits, JevLimitError, jevLimitEvent, jevRequestSize } from "../../jev-strategy-trial/jev-limit-guard.ts";
 import type { JevLimitEvent } from "../../jev-strategy-trial/jev-limit-guard.ts";
 import { JEV_COMPARISON_MODEL } from "../../jev-strategy-trial/jev-input-modes.ts";
@@ -18,7 +17,9 @@ import { preparePlan } from "../../jev-strategy-trial/plan.ts";
 import type { DecodedPlan, PlanInput, PlanSubject } from "../../jev-strategy-trial/plan.ts";
 import { prepareJevRecognition } from "../../jev-strategy-trial/prestage.ts";
 import type { RecognizedPrestage } from "../../jev-strategy-trial/prestage.ts";
-import { buildProgressFacts, projectProgressInput } from "../../jev-strategy-trial/progress.ts";
+import { buildProgressFacts } from "../../jev-strategy-trial/progress.ts";
+import { pagePlanDetails, pagePlanRoute, planTargetId, readPlanAnswers, waitingPlanEvidence } from "../../jev-strategy-trial/plan-paged.ts";
+import type { ChoiceAnswers } from "../../jev-strategy-trial/plan-paged.ts";
 import { MULTI_TURN_SCENES } from "./multi-turn-scenes.ts";
 import { quoteOf, S1, S2, S3, S4 } from "./scenes.ts";
 import type { Choices, Stage } from "./scenes.ts";
@@ -26,9 +27,7 @@ import type { Choices, Stage } from "./scenes.ts";
 export const REAL_RUNTIME_MODES = ["full", "compact_with_evidence", "paged_full"] as const;
 type Mode = typeof REAL_RUNTIME_MODES[number];
 type RequestStage = "route" | "route_page" | "route_final" | "details" | "details_page";
-type Questions = JevChoiceInput["questions"];
-type ChoiceAnswer = { type: "choice"; choice: string; probabilities: Record<string, number>; confidence?: number | null };
-type Answers = Record<string, ChoiceAnswer>;
+
 export type RuntimeComparisonPort = (request: JevChoiceInput, stage: RequestStage) => Promise<{ answers: unknown; costUsd: number | null }>;
 type Expected = Readonly<{ root: "stay" | "revisit"; destination?: string; action?: "hold" | "practical" | "repair_now" }>;
 export type RuntimeScene = Readonly<{
@@ -114,7 +113,7 @@ export function runtimeComparisonScenes(): RuntimeScene[] {
   }), crowdedScene(20), crowdedScene(50)];
 }
 
-function scriptedAnswers(request: JevChoiceInput, choices: Choices): Answers {
+function scriptedAnswers(request: JevChoiceInput, choices: Choices): ChoiceAnswers {
   return Object.fromEntries(Object.entries(request.questions).map(([field, question]) => {
     const options = Object.keys(question.criteria);
     const choice = choices[field] ?? options[0];
@@ -156,217 +155,18 @@ export function prepareRuntimeScene(scene: RuntimeScene) {
   const progress = buildProgressFacts({ evidence: recognition.evidence, memory, figures: FIGURES });
   const input: PlanInput = { task: TASK, figures: FIGURES, recognition, comparison, progress, memory, publicTurns };
   const prepared = preparePlan(input);
-  const projected = projectProgressInput(progress, recognition.evidence, publicTurns, recognition.referents);
-  const assessment = { status: "ok", assessed: recognition.relations.assessed };
-  const restore = (request: JevChoiceInput): JevChoiceInput => {
-    const state = readState(request);
-    return { ...request, state: JSON.stringify({ ...state, relationAssessment: assessment, progress: projected.progress }) };
-  };
-  // preparePlan's existing threshold is private. Recover the two fields it compacts from the same native projection.
-  // Keep the exact native request when compaction was inactive.
-  const compacted = readState(prepared.routeRequest).relationAssessment?.assessedGroups !== undefined;
-  const route = compacted ? restore(prepared.routeRequest) : prepared.routeRequest;
-  const details = (answers: Answers) => {
-    const next = prepared.prepareDetails(answers);
-    return { ...next, request: compacted ? restore(next.request) : next.request };
-  };
-  return { prepared, route, details, memory, publicTurns };
+  const compact = preparePlan({ ...input, planStateMode: "compact_with_evidence" });
+  const route = compact.routePaging!.fullRequest;
+  return { prepared, compact, route, memory, publicTurns };
 }
 
-type FullProgress = ReturnType<typeof projectProgressInput>["progress"];
-type Assessment = { status: string; assessed?: RecognizedPrestage["relations"]["assessed"]; assessedGroups?: unknown };
 type RuntimeState = {
   evidence: EvidenceTable; subjects: readonly PlanSubject[];
-  onIssues: readonly { id: string; involvedNow: boolean; aiHoldUsed: boolean }[];
-  destinations?: readonly { kind: string; issueId?: string }[];
-  rootDestinations?: Record<string, Record<string, Record<string, string>>>;
-  relationAssessment?: Assessment;
-  progress: FullProgress;
-  progressJudgments: RecognizedPrestage["judgments"];
-  waitingIssueCount: number;
-  selectedPlan?: { branch: string; root: DecodedPlan["plan"]["root"] };
+  onIssues: readonly { id: string; involvedNow: boolean }[];
 };
 type PreparedScene = ReturnType<typeof prepareRuntimeScene>;
 const readState = (request: JevChoiceInput) => JSON.parse(request.state) as RuntimeState;
-const toRequest = (state: object, questions: Questions): JevChoiceInput => ({ state: JSON.stringify(state), questions });
-const waitingIds = (state: RuntimeState) => state.onIssues.filter(row => !row.involvedNow).map(row => row.id);
-const quoteKey = /^q_[0-9]+_[0-9]+_[0-9]+$/u;
-
-function quoteReferences(value: unknown, found = new Set<string>()): Set<string> {
-  if (typeof value === "string" && quoteKey.test(value)) found.add(value);
-  else if (value && typeof value === "object") {
-    for (const [key, child] of Object.entries(value)) {
-      if (quoteKey.test(key)) found.add(key);
-      quoteReferences(child, found);
-    }
-  }
-  return found;
-}
-
-function trimQuoteTable(state: RuntimeState, unscoped: ReadonlySet<string> = new Set()): RuntimeState {
-  const { quotes, ...evidence } = state.evidence;
-  const referenced = quoteReferences({ ...state, evidence });
-  return { ...state, evidence: { ...evidence,
-    quotes: Object.fromEntries(Object.entries(quotes).filter(([id]) => referenced.has(id) || unscoped.has(id))),
-  } };
-}
-
-type WaitingEvidence = { anchor: QuoteRef | undefined; departure: TrialAttempt | undefined; departureQuote: QuoteRef | undefined };
-function waitingEvidence(prepared: PreparedScene) {
-  const waiting = new Set(waitingIds(readState(prepared.route)));
-  const turns = new Map(prepared.publicTurns.map(turn => [turn.turn, turn]));
-  return new Map(prepared.memory.issues.filter(issue => waiting.has(issue.id)).map(issue => {
-    const departure = [...issue.attempts].reverse().find(attempt => attempt.kind === "carry" || attempt.kind === "hold");
-    const anchor = [issue.gap?.quoteId, ...issue.evidence].flatMap(id => id ? resolvePublicQuote(turns, id) ?? [] : [])[0];
-    const publication = departure && turns.get(departure.turn);
-    const departureQuote = (publication?.speaker === "ai" && resolvePublicQuote(turns, quoteOf(publication.turn, publication.text))) ||
-      departure?.evidence.flatMap(id => resolvePublicQuote(turns, id) ?? [])[0] || undefined;
-    return [issue.id, { anchor, departure, departureQuote } satisfies WaitingEvidence];
-  }));
-}
-
-function compactWithEvidence(request: JevChoiceInput, retained: ReadonlyMap<string, WaitingEvidence>): JevChoiceInput {
-  for (const { anchor, departure, departureQuote } of retained.values()) {
-    if (!anchor || (departure && !departureQuote)) throw new TypeError("missing_runtime_waiting_evidence");
-  }
-  const state = readState(request);
-  const open = new Set(state.subjects.map(subject => subject.id));
-  const quoteTable = { ...state.evidence.quotes };
-  const restored = [...retained.values()].flatMap(({ anchor, departureQuote }) => [anchor, departureQuote]);
-  for (const quote of restored) if (quote) quoteTable[quote.id] = quote;
-  const openingOnly = <T extends { id: string; evidence: readonly QuoteId[]; unlocatedEvidence?: unknown }>(row: T) => {
-    const saved = retained.get(row.id);
-    if (!saved) return row;
-    const { unlocatedEvidence: _unlocated, ...rest } = row;
-    return { ...rest, evidence: saved.anchor ? [saved.anchor.id] : [] };
-  };
-  const fact = (row: FullProgress["issueFacts"][number]) => {
-    const saved = retained.get(row.issue.id);
-    if (!saved || !row.trial) return row;
-    const trial = row.trial;
-    const departure = saved.departure;
-    return {
-      issue: row.issue, quoteIds: saved.anchor ? [saved.anchor.id] : [],
-      trial: {
-        attemptCounts: trial.attemptCounts,
-        ...(departure && { lastDeparture: {
-          id: departure.id, action: departure.kind, turn: departure.turn, source: row.issue.id,
-          ...(departure.kind === "carry" && { destination: departure.destination }),
-          ...("origin" in departure && { origin: departure.origin?.kind }),
-          quoteId: saved.departureQuote?.id ?? null,
-        } }),
-      },
-    };
-  };
-  const group = new Map<QuoteId, string[]>();
-  for (const { issue, quoteId } of state.relationAssessment?.assessed ?? []) {
-    if (issue.kind !== "existing" || open.has(issue.id)) {
-      const ids = group.get(quoteId) ?? [];
-      ids.push(`${issue.kind}:${issue.id}`);
-      group.set(quoteId, ids);
-    }
-  }
-  const compact = {
-    ...state, subjects: state.subjects.map(openingOnly),
-    onIssues: state.onIssues.map(row => retained.has(row.id)
-      ? { id: row.id, involvedNow: false, aiHoldUsed: row.aiHoldUsed } : row),
-    evidence: { ...state.evidence, quotes: quoteTable, existingIssues: state.evidence.existingIssues.filter(row => open.has(row.id)).map(row =>
-      retained.has(row.id) ? { id: row.id, evidence: openingOnly(row).evidence } : row) },
-    relationAssessment: { status: "ok", assessedGroups: [...group].map(([quoteId, issues]) => ({ quoteId, issues })) },
-    progress: { ...state.progress, issueFacts: state.progress.issueFacts.filter(row => open.has(row.issue.id)).map(fact) },
-  };
-  // The diagnostic changes only the wire view; it never changes the source ledger or the native decoder.
-  const { quotes, ...evidence } = compact.evidence;
-  const needed = quoteReferences({ ...compact, evidence });
-  return toRequest({ ...compact, evidence: { ...evidence, quotes: Object.fromEntries(Object.entries(quotes).filter(([id]) => needed.has(id))) } }, request.questions);
-}
-
 const destinationIssueId = (criterion: string) => /論点 ([^\s]+) /u.exec(criterion)?.[1];
-function scopedState(state: RuntimeState, omit: ReadonlySet<string>, unscoped: ReadonlySet<string>) {
-  const retained = (id: string) => !omit.has(id);
-  const evidence = {
-    ...state.evidence,
-    existingIssues: state.evidence.existingIssues.filter(row => retained(row.id)),
-    links: state.evidence.links.filter(row => row.issue.kind !== "existing" || retained(row.issue.id)),
-  };
-  return trimQuoteTable({
-    ...state, evidence,
-    subjects: state.subjects.filter(row => retained(row.id)),
-    onIssues: state.onIssues.filter(row => retained(row.id)),
-    waitingIssueCount: waitingIds(state).filter(retained).length,
-    destinations: state.destinations?.filter(row => row.kind !== "issue" || !row.issueId || retained(row.issueId)),
-    relationAssessment: state.relationAssessment?.assessed ? {
-      ...state.relationAssessment,
-      assessed: state.relationAssessment.assessed.filter(row => row.issue.kind !== "existing" || retained(row.issue.id)),
-    } : state.relationAssessment,
-    progress: { ...state.progress, issueFacts: state.progress.issueFacts.filter(row => row.issue.kind !== "existing" || retained(row.issue.id)) },
-    progressJudgments: state.progressJudgments.filter(row => retained(row.issueId)),
-  }, unscoped);
-}
-
-function sharedQuotes(state: RuntimeState) {
-  const { quotes, ...evidence } = state.evidence;
-  const referenced = quoteReferences({ ...state, evidence });
-  return new Set(Object.keys(quotes).filter(id => !referenced.has(id)));
-}
-
-function projectedRoute(base: JevChoiceInput, page: readonly string[], all: readonly string[]) {
-  const state = readState(base);
-  const omit = new Set(all.filter(id => !page.includes(id)));
-  const filter = (criteria: Record<string, string>) => Object.fromEntries(Object.entries(criteria).filter(([, criterion]) => {
-    const id = destinationIssueId(criterion);
-    return !id || !omit.has(id);
-  }));
-  const rootDestinations = state.rootDestinations && Object.fromEntries(Object.entries(state.rootDestinations).map(([field, kinds]) =>
-    [field, Object.fromEntries(Object.entries(kinds).map(([kind, criteria]) => [kind, filter(criteria)]))]));
-  const questions = Object.fromEntries(Object.entries(base.questions).map(([field, question]) => [
-    field, field.endsWith("_destination") ? { ...question, criteria: filter(question.criteria) } : question,
-  ]));
-  if (Object.values(questions).some(({ criteria }) => !Object.keys(criteria).length)) throw new TypeError("empty_runtime_route_page");
-  return toRequest({ ...scopedState(state, omit, sharedQuotes(state)), rootDestinations }, questions);
-}
-
-function paginate<T>(ids: readonly string[], build: (page: readonly string[]) => T, request: (page: T) => JevChoiceInput) {
-  const pages: T[] = [];
-  for (let first = 0; first < ids.length;) {
-    let next = first + 1;
-    let current = build(ids.slice(first, next));
-    assertJevLimits(request(current));
-    while (next < ids.length) {
-      const expanded = build(ids.slice(first, next + 1));
-      if (jevLimitEvent(request(expanded))) break;
-      current = expanded;
-      next++;
-    }
-    pages.push(current);
-    first = next;
-  }
-  return pages;
-}
-
-function readAnswers(request: JevChoiceInput, answers: unknown): Answers {
-  const labels = Object.fromEntries(Object.entries(request.questions).map(([field, question]) => [field, Object.keys(question.criteria)]));
-  if (!jevChoiceAnswersValid(answers, labels)) throw new TypeError("incomplete_runtime_comparison_answers");
-  return answers as Answers;
-}
-
-function restoreRouteAnswers(base: JevChoiceInput, answers: Answers): Answers {
-  // The native decoder requires all original labels, including eliminated candidates.
-  return Object.fromEntries(Object.entries(base.questions).map(([field, { criteria }]) => {
-    const answer = answers[field];
-    const probabilities = Object.fromEntries(Object.keys(criteria).map(label => [label, answer.probabilities[label] ?? 0]));
-    return [field, { ...answer, probabilities }];
-  }));
-}
-
-function targetId(root: DecodedPlan["plan"]["root"]): string | null {
-  if (root.kind === "stay" || root.destination === null) return null;
-  const { destination } = root;
-  if (destination.kind === "issue") return destination.issueId;
-  if (destination.kind === "public_topic") return destination.quoteId;
-  if (destination.kind === "figure" || destination.kind === "aspect") return destination.figureId;
-  return destination.kind;
-}
 
 function scriptFor(scene: RuntimeScene): RuntimeComparisonPort {
   return async (request, stage) => {
@@ -398,9 +198,10 @@ function isLiveStop(error: unknown) {
 }
 
 export async function runRuntimeMode(scene: RuntimeScene, plan: PreparedScene, mode: Mode, port: RuntimeComparisonPort = scriptFor(scene)) {
-  const retained = waitingEvidence(plan);
-  const waiting = [...retained.keys()];
   const route = plan.route;
+  const initial = readState(route);
+  const waiting = initial.onIssues.filter(row => !row.involvedNow).map(row => row.id);
+  const retained = waitingPlanEvidence(waiting, plan.memory, plan.publicTurns, initial.evidence);
   let selection: DecodedPlan | null = null;
   let error: string | null = null;
   let limitEvent: JevLimitEvent | null = null;
@@ -422,66 +223,17 @@ export async function runRuntimeMode(scene: RuntimeScene, plan: PreparedScene, m
       throw failure;
     }
     costUsd = costUsd === null || result.costUsd === null ? null : costUsd + result.costUsd;
-    const answers = readAnswers(request, result.answers);
+    const answers = readPlanAnswers(request, result.answers);
     if (stage === "route" || stage === "route_page" || stage === "route_final") {
       const state = readState(request);
       for (const { id, evidence } of state.subjects) {
         for (const quote of evidence) if (state.evidence.quotes[quote]) linkedRouteQuotes.add(`${id}:${quote}`);
+        const departure = retained.get(id)?.departureQuote?.id;
+        if (departure && state.evidence.quotes[departure]) linkedRouteQuotes.add(`${id}:${departure}`);
       }
-      const offered = Object.entries(request.questions).filter(([field]) => field.endsWith("_destination"))
-        .flatMap(([, question]) => Object.values(question.criteria).map(destinationIssueId));
-      for (const id of stage === "route" ? waiting : issueIds) {
-        if (stage === "route" || offered.includes(id)) evaluatedWaiting.add(id);
-      }
+      for (const id of stage === "route" ? waiting : issueIds) evaluatedWaiting.add(id);
     }
     return answers;
-  }
-
-  async function pageRoute() {
-    const field = route.questions.revisit_destination ? "revisit_destination" : "advance_destination";
-    if (!route.questions[field] || !waiting.length) assertJevLimits(route);
-    const pages = paginate(waiting, ids => {
-      const projected = projectedRoute(route, ids, waiting);
-      const native = projected.questions[field];
-      const criteria = Object.fromEntries(Object.entries(native.criteria).filter(([, criterion]) =>
-        ids.includes(destinationIssueId(criterion) ?? "")));
-      if (Object.keys(criteria).length !== ids.length) throw new TypeError("unoffered_waiting_issue");
-      return { ids, request: { ...projected, questions: { [field]: { ...native, criteria } } } };
-    }, page => page.request);
-    const nominees: string[] = [];
-    for (const { ids, request } of pages) {
-      const answers = await send(request, "route_page", ids);
-      const id = destinationIssueId(request.questions[field].criteria[answers[field].choice]);
-      if (!id || !ids.includes(id)) throw new TypeError("invalid_runtime_nomination");
-      nominees.push(id);
-    }
-    if (waiting.some(id => !evaluatedWaiting.has(id))) throw new TypeError("unassessed_runtime_waiting_issue");
-    const final = projectedRoute(route, nominees, waiting);
-    return restoreRouteAnswers(route, await send(final, "route_final", nominees));
-  }
-
-  async function pageDetails(request: JevChoiceInput) {
-    const state = readState(request);
-    const chosen = state.selectedPlan?.root;
-    const pinned = chosen && targetId(chosen);
-    const select = (fields: readonly string[]) => {
-      const questions = Object.fromEntries(fields.map(field => [field, request.questions[field]]));
-      const ids = fields.flatMap(field => {
-        const match = /^row_.+_([0-9]+)(?:_protected)?$|^correction_basis_([0-9]+)$/u.exec(field);
-        const subject = match && state.subjects[Number(match[1] ?? match[2])];
-        return subject ? [subject.id] : [];
-      });
-      const included = new Set([...ids, pinned]);
-      const omit = new Set(waiting.filter(id => !included.has(id)));
-      return { ids, request: toRequest(scopedState(state, omit, sharedQuotes(state)), questions) };
-    };
-    const out: Answers = {};
-    for (const page of paginate(Object.keys(request.questions), select, page => page.request)) {
-      const answer = await send(page.request, "details_page", page.ids);
-      for (const field of Object.keys(answer)) if (Object.hasOwn(out, field)) throw new TypeError("duplicate_runtime_details_answer");
-      Object.assign(out, answer);
-    }
-    return readAnswers(request, out);
   }
 
   try {
@@ -489,12 +241,12 @@ export async function runRuntimeMode(scene: RuntimeScene, plan: PreparedScene, m
       selection = plan.prepared.ordinary;
     } else {
       const routeAnswers = mode === "paged_full" && jevLimitEvent(route)
-        ? await pageRoute()
-        : await send(mode === "compact_with_evidence" ? compactWithEvidence(route, retained) : route, "route");
-      const details = plan.details(routeAnswers);
-      const request = mode === "compact_with_evidence" ? compactWithEvidence(details.request, retained) : details.request;
+        ? (await pagePlanRoute(route, plan.compact.routePaging!.issueChoices, send, retained)).answers
+        : await send(mode === "compact_with_evidence" ? plan.compact.routeRequest : route, "route");
+      const details = plan.compact.prepareDetails(routeAnswers);
+      const request = mode === "compact_with_evidence" ? details.request : details.fullRequest!;
       const detailAnswers = !Object.keys(request.questions).length ? {} : mode === "paged_full" && jevLimitEvent(request)
-        ? await pageDetails(request) : await send(request, "details");
+        ? (await pagePlanDetails(request, details.issueChoices!, send, retained)).answers : await send(request, "details");
       selection = details.decode(detailAnswers);
     }
   } catch (failure) {
@@ -505,8 +257,9 @@ export async function runRuntimeMode(scene: RuntimeScene, plan: PreparedScene, m
   }
 
   const root = selection?.plan.root;
-  const selectedDestination = root ? targetId(root) : null;
-  const required = [...retained].flatMap(([id, item]) => item.anchor ? [`${id}:${item.anchor.id}`] : []);
+  const selectedDestination = root ? planTargetId(root) : null;
+  const required = [...retained].flatMap(([id, item]) =>
+    [item.anchor, item.departureQuote].flatMap(quote => quote ? [`${id}:${quote.id}`] : []));
   return {
     mode, selectedRoot: root?.kind ?? null, selectedDestination,
     selectedActions: selection?.plan.issues.map(({ subject, action }) => ({ issueId: subject.id, action: action.kind })) ?? [],

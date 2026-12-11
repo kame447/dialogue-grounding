@@ -13,13 +13,15 @@ import type { RecognizedRequests } from "./human-requests.ts";
 import type { TrialProgressMode } from "./local-trial.ts";
 import { buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueResolution, ParentCoverage, TrialMemory } from "./memory.ts";
-import { applyNamingChoices, buildNamingMenu, currentNamingAgreement, decodeNamingChoice } from "./naming.ts";
+import { applyNamingChoices, buildNamingMenu, currentNamingAgreement, decodeNamingChoice, namingSourceIds } from "./naming.ts";
 import type { NamingAuthority, NamingChoice, NamingLedger } from "./naming.ts";
 import {
   buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
   readNewIssues, resolutionBases,
 } from "./options.ts";
 import type { IssueRelationAssessment, RecognizedNewIssue, ResolutionBasis } from "./options.ts";
+import { planQuoteReferences } from "./plan-paged.ts";
+import type { PlanStateMode } from "./plan.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
 
@@ -32,6 +34,7 @@ export type RecognitionInput = Readonly<{
   progressMode: TrialProgressMode;
   namingAuthority?: NamingAuthority;
   disableAutoMerge?: boolean;
+  planStateMode?: PlanStateMode;
   progress: ProgressFacts;
   /** Prior memory. Naming, resolution and coverage are decided here, before any plan question. */
   memory: TrialMemory;
@@ -163,11 +166,23 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     return !!saved && issueStatus(saved, memory.naming) === "covered";
   };
   const hidden = (id: string) => isCovered(id) || background.has(id);
-  const asked: EvidenceTable = { ...evidence, existingIssues: evidence.existingIssues.filter(({ id }) => !hidden(id)) };
+  const askedIssues = evidence.existingIssues.filter(({ id }) => !hidden(id));
   const askedProgress = { ...input.progress, issueFacts: input.progress.issueFacts.filter(({ issue }) => issue.kind !== "existing" || !hidden(issue.id)) };
+  let modelEvidence = evidence;
+  if (input.planStateMode === "compact_with_evidence" && background.size) {
+    // The triage pages already saw these issue citations. Keep independent public context and
+    // quotes shared by visible issues, and return the original evidence table for the planner.
+    const backgroundQuotes = new Set(evidence.existingIssues.filter(({ id }) => background.has(id))
+      .flatMap(row => [...row.evidence, ...(row.unlocatedEvidence ?? []).flatMap(group => group.candidates)]));
+    const { quotes, existingIssues: _allIssues, ...context } = evidence;
+    const visible = planQuoteReferences({ ...context, askedIssues, askedProgress, naming: namingSourceIds(memory.naming) });
+    modelEvidence = { ...evidence, quotes: Object.fromEntries(Object.entries(quotes)
+      .filter(([id]) => !backgroundQuotes.has(id as QuoteId) || visible.has(id))) };
+  }
+  const asked: EvidenceTable = { ...modelEvidence, existingIssues: askedIssues };
   const attention = enumerateAttentionChoices(figures);
   const relations = buildIssueRelationQuestions(asked);
-  const projected = projectProgressInput(askedProgress, evidence, input.publicTurns ?? []);
+  const projected = projectProgressInput(askedProgress, modelEvidence, input.publicTurns ?? []);
   const relinks = buildSavedRelinkQuestions(asked, projected);
   const requests = buildHumanRequestQuestions(asked, figures);
   const replies = replyQuestions(evidence);
@@ -212,7 +227,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       } as Record<string, ChoiceQuestion>,
     };
   }) : [];
-  const namingMenu = buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
+  const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
     question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,

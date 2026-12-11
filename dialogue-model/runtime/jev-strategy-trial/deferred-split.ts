@@ -18,6 +18,8 @@ export type Publication = {
   text: string;
   plan: Json;
   planDetails: Json;
+  planInputMode?: "compact_with_evidence" | "paged_full";
+  planPageCount?: number;
   projection: Json;
   execution: { attempts: Json[]; holdUsed: boolean; declaredName: string | null };
 };

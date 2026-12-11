@@ -3,13 +3,16 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { PublicTurn } from "../dialogue-model/runtime/v26/contract.ts";
 import type { JevChoiceInput } from "../dialogue-model/runtime/local-grounding/jev-local-test.ts";
 import { V34_RUNTIME_VERSION } from "../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { runPostDialogueAnalysis } from "../dialogue-model/runtime/jev-strategy-trial/deferred-split.ts";
 import type { TerraGenerationRequest } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
 import type { PreparedLocalJevStrategyTrial } from "../dialogue-model/runtime/jev-strategy-trial/local-trial.ts";
+import type { TrialUpdates } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
+import { assertJevLimits } from "../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts";
 import { createTrialMemory } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
-import { createV36TurnSessionAdapter } from "../dialogue-model/runtime/jev-strategy-trial/trial-session-adapter.ts";
+import { createAutoRecoveryRunner, createV36TurnSessionAdapter } from "../dialogue-model/runtime/jev-strategy-trial/trial-session-adapter.ts";
 import { newTurnSession, openLocalTurnStore } from "../dialogue-model/runtime/jev-strategy-trial/turn-session.ts";
 import type { SessionState, TurnStore } from "../dialogue-model/runtime/jev-strategy-trial/turn-session.ts";
 import type { TrialTurnPorts } from "../dialogue-model/runtime/jev-strategy-trial/turn.ts";
@@ -348,4 +351,139 @@ test("the input-mode comparison returns completed rows when a later live transpo
   assert.equal(report.rows.length, 1);
   assert.equal(report.rows[0].scene, "stall-consult");
   assert.equal(report.rows[0].mode, "full");
+});
+
+function waitingFixture(count: number) {
+  const seed: PublicTurn[] = [];
+  const add = (speaker: PublicTurn["speaker"], text: string) => {
+    const turn = seed.length + 1;
+    seed.push({ turn, speaker, text });
+    const id = `q_${turn}_0_${text.length}` as const;
+    return { turn, id, text };
+  };
+  const newIssues: NonNullable<TrialUpdates["newIssues"]>[number][] = [];
+  const attempts: NonNullable<TrialUpdates["attempts"]>[number][] = [];
+  const expected = new Map<string, { anchor: ReturnType<typeof add>; departure?: ReturnType<typeof add> }>();
+  for (let index = 0; index < count; index++) {
+    const id = `waiting_${index}`;
+    const point = `輪郭の${index + 1}番目の角と隣の辺`;
+    const anchor = add("human", `${point}が違うようです。同じ向きで比べましょう。`);
+    const a = add("ai", "短い辺から順に角の向きを確かめましょう。");
+    const h = add("human", "私の図形の角からは、短くて斜めの辺が続きます。");
+    const a2 = add("ai", "私の図形で比較すると、そこには長い辺があります。");
+    const carried = index < 5;
+    const last = add("ai", carried ? `${point}は未決のまま置き、別の図形に移りましょう。` : "向きをそろえて、その角の先から見てみましょう。");
+    newIssues.push({ id, point, figures: [anchors[0].id], evidence: [anchor.id, a.id, h.id, a2.id, ...(carried ? [] : [last.id])],
+      gap: { origin: "explicit", quoteId: anchor.id, aspect: "contrast" } });
+    [a, h, a2].forEach(({ turn, id: evidence }, offset) => attempts.push({
+      issueId: id, attempt: { id: `${id}_${offset}`, kind: "repair_now", turn, evidence: [evidence] },
+    }));
+    const fourth = { id: `${id}_3`, turn: last.turn, evidence: [carried ? anchor.id : last.id] };
+    attempts.push({ issueId: id, attempt: carried
+      ? { ...fourth, kind: "carry", origin: { kind: "ai" }, destination: { kind: "figure", figureId: anchors[1].id } }
+      : { ...fourth, kind: "repair_now" } });
+    expected.set(id, { anchor, ...(carried && { departure: last }) });
+  }
+  const settled = add("human", "向きが一致しました。");
+  const lastAi = add("ai", "この点は解決しましたね。");
+  newIssues.push({ id: "settled", point: "向きの確認", figures: [anchors[1].id], evidence: [settled.id] });
+  const prior = createTrialMemory({ newIssues, attempts, resolutions: [{
+    issueId: "settled", resolution: { turn: lastAi.turn, evidence: [settled.id] },
+  }] });
+  return { seed, prior, expected };
+}
+
+for (const count of [1, 50, 70]) {
+  test(`v36 adapter uses the same adopted input mode in both conditions for ${count} waiting issues`, async () => {
+    const { seed, prior, expected } = waitingFixture(count);
+    const calls: string[][] = [];
+    for (const condition of ["bypass-enabled", "repair-first"] as const) {
+      const requests: JevChoiceInput[] = [];
+      let routeCalls = 0;
+      let detailCalls = 0;
+      const seen = new Set<string>();
+      const paged = count > 50;
+      const fixture = harness({
+        async jev(request, stage) {
+          assertJevLimits(request);
+          requests.push(request);
+          if (stage === "plan_details") detailCalls++;
+          if (stage !== "plan") return choiceAnswers(request);
+          routeCalls++;
+          const state = JSON.parse(request.state);
+          for (const { id } of state.subjects as Array<{ id: string }>) {
+            const original = expected.get(id)!;
+            const fact = state.progress.issueFacts.find((row: { issue: { id: string } }) => row.issue.id === id);
+            assert.ok(fact);
+            assert.equal(state.evidence.quotes[original.anchor.id].text, original.anchor.text);
+            if (original.departure) assert.equal(state.evidence.quotes[original.departure.id].text, original.departure.text);
+            assert.equal(fact.trial.attemptCounts.total, 4);
+            assert.equal(state.onIssues.find((row: { id: string }) => row.id === id).aiHoldUsed, false);
+            if (!paged) {
+              assert.deepEqual(fact.quoteIds, [original.anchor.id]);
+              assert.deepEqual(fact.trial.lastDeparture, original.departure && {
+                id: `${id}_3`, action: "carry", turn: original.departure.turn, source: id,
+                destination: { kind: "figure", figureId: anchors[1].id }, origin: "ai", quoteId: original.departure.id,
+              });
+            }
+            seen.add(id);
+          }
+          const destination = Object.entries(request.questions.revisit_destination?.criteria ?? {}).find(([, value]) =>
+            value.includes("論点 waiting_0 "))?.[0];
+          return choiceAnswers(request, {
+            ...(request.questions.turn_plan && { turn_plan: "revisit" }),
+            ...(destination && { revisit_destination: destination }),
+          });
+        },
+      }, { seed, prior }, condition);
+      fixture.runtime.submit("one", 1, "はい、そこは分かりました。");
+      await fixture.runtime.resume();
+      const status = fixture.store.read();
+      assert.equal(status.status, "idle_human_turn", JSON.stringify({
+        stage: status.turns[0].stage, limit: status.turns[0].limit, sent: requests.length,
+      }));
+      const record = status.turns[0];
+      assert.equal(record.planInputMode, paged ? "paged_full" : "compact_with_evidence");
+      assert.equal(status.publications[0].planInputMode, record.planInputMode);
+      assert.equal(status.publications[0].planPageCount, record.planPageCount);
+      if (paged) {
+        assert.ok(routeCalls > 1 && detailCalls > 1);
+        assert.equal(record.planPageCount, routeCalls - 1 + detailCalls);
+      } else {
+        assert.equal(routeCalls, 1);
+        assert.equal(detailCalls, 1);
+        assert.equal(record.planPageCount, 0);
+      }
+      assert.deepEqual(seen, new Set(expected.keys()), "every waiting issue was assessed with both quotes");
+      const projection = status.publications[0].projection as { execution: { root: unknown; issues: unknown[] } };
+      assert.deepEqual(projection.execution.root, { kind: "revisit", destination: { kind: "issue", issueId: "waiting_0" } });
+      assert.equal(projection.execution.issues.length, count - 1);
+      calls.push(requests.map(request => JSON.stringify(request)));
+      fixture.runtime.end();
+    }
+    assert.deepEqual(calls[0], calls[1]);
+  });
+}
+
+test("the recovery runner schedules another resume after the executor rejects during processing", async () => {
+  const clock = controlledTimer();
+  let count = 0;
+  let status: SessionState["status"] = "processing_ai_turn";
+  const runner = createAutoRecoveryRunner({
+    status: () => status,
+    async resume() {
+      if (++count < 3) throw new Error("synthetic store interruption");
+      status = "idle_human_turn";
+    },
+  }, { initialDelayMs: 4, maxDelayMs: 8, schedule: clock.schedule });
+  await assert.rejects(runner.resume(), /synthetic store interruption/);
+  assert.deepEqual(clock.delays, [4]);
+  clock.fire();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(clock.delays, [4, 8]);
+  clock.fire();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(status, "idle_human_turn");
+  assert.equal(count, 3);
+  assert.equal(clock.active(), false);
 });

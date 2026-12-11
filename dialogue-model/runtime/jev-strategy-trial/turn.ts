@@ -23,7 +23,9 @@ import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } f
 import { applyNamingChoices, namingSourceIds, recordNamingGrounds } from "./naming.ts";
 import type { NamingAuthority } from "./naming.ts";
 import { preparePlan } from "./plan.ts";
-import type { DecodedPlan, PreparedPlan } from "./plan.ts";
+import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
+import { pagePlanDetails, pagePlanRoute } from "./plan-paged.ts";
+import { assertJevLimits, jevLimitEvent } from "./jev-limit-guard.ts";
 import { callAll, mergeAnswers, sendJev } from "./jev-batch.ts";
 import { buildTriage, prepareJevRecognition } from "./prestage.ts";
 import type { PrestageResult } from "./prestage.ts";
@@ -81,6 +83,7 @@ export type PreparedTurn = Readonly<{
   recognition: PrestageResult;
   planRequest: JevChoiceInput;
   plan: PreparedPlan;
+  planStateMode: PlanStateMode;
   namingAuthority: NamingAuthority;
   progress: ProgressFacts;
   progressSha256: string;
@@ -98,7 +101,8 @@ type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "pr
 export type PreparedTrialCheckpoint = StageMemory & Readonly<{ observationMemo: ObservationMemo }>;
 type StagedTurn = StageMemory & Pick<PreparedTurn, "plan" | "generationContext">;
 
-export type PublishedTrialTurn = Readonly<{
+type PlannedInputRecord = Readonly<{ planInputMode?: "compact_with_evidence" | "paged_full"; planPageCount?: number }>;
+export type PublishedTrialTurn = PlannedInputRecord & Readonly<{
   status: "published";
   runtimeVersion: typeof V34_RUNTIME_VERSION;
   prepared: PreparedTurn;
@@ -110,7 +114,7 @@ export type PublishedTrialTurn = Readonly<{
   published: PublicTurn;
   state: TrialTurnState;
 }>;
-export type TrialTurnResult = PublishedTrialTurn | Readonly<{
+export type TrialTurnResult = PublishedTrialTurn | (PlannedInputRecord & Readonly<{
   status: "failed";
   runtimeVersion: typeof V34_RUNTIME_VERSION;
   stage: "plan" | "generation";
@@ -120,7 +124,7 @@ export type TrialTurnResult = PublishedTrialTurn | Readonly<{
   selected?: DecodedPlan;
   projection?: ProjectedExecution;
   generationRequest?: TerraGenerationRequest;
-}>;
+}>);
 export type DeferredTrialExtraction =
   | Readonly<{ status: "ok"; evidence: TrialPublicEvidence }>
   | Readonly<{ status: "unavailable" | "failed" }>;
@@ -255,10 +259,10 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
 export function createTrialTurns(
   trial: PreparedLocalJevStrategyTrial, ports: TrialTurnPorts,
   {
-    namingAuthority = trial.approval.namingAuthority ?? "jev_permit", strictPrestage = false,
+    namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
     disableAutoMerge = false, historyLimits, semanticOptions,
   }: Readonly<{
-    namingAuthority?: NamingAuthority; strictPrestage?: boolean; disableAutoMerge?: boolean;
+    namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
   }> = {},
 ) {
@@ -292,7 +296,7 @@ export function createTrialTurns(
     const { recognition, progress, prior, priorPublicTopics, observationMemo } = saved;
     const referents = recognition.status === "ok" ? Object.values(recognition.referents.values).flatMap(values => values ?? []) : [];
     const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
-    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority });
+    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode });
     return { ...saved, plan,
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
         ...(historyLimits && { historyLimits }) } };
@@ -349,7 +353,7 @@ export function createTrialTurns(
     });
 
     const recognitionInput = {
-      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority, disableAutoMerge,
+      task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority, disableAutoMerge, planStateMode,
       memory: prior,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],
@@ -414,29 +418,50 @@ export function createTrialTurns(
     }, task, publicTurns);
     return {
       ...staged, prestageRequest: front.request, prestageAnswers, ...(triage && { triage }), planRequest: staged.plan.request, observation,
-      progressSha256: researchHash(progress), namingAuthority,
+      progressSha256: researchHash(progress), namingAuthority, planStateMode,
       attentionChange: recognition.status === "ok" ? describeAttentionChange(previousAttention, recognition.attention) : null,
     };
   }
 
-  async function planRoute(prepared: StagedTurn, signal?: AbortSignal): Promise<unknown> {
-    if (prepared.plan.ordinary) return {};
-    const response = await sendJev(prepared.plan.routeRequest, callJev("plan", { timeoutMs: approval.timeouts.decisionMs, signal }));
-    prepared.plan.prepareDetails(response); // Attribute an invalid route to this stage.
-    return response;
+  const shouldPage = (request: JevChoiceInput) => jevLimitEvent(request)?.exceeded.some(key => key === "stateChars" || key === "questions");
+  async function sendPlanRoute(plan: PreparedPlan, options: CallOptions) {
+    const call = callJev("plan", options);
+    if (plan.routePaging) {
+      if (shouldPage(plan.routeRequest)) {
+        return pagePlanRoute(plan.routePaging.fullRequest, plan.routePaging.issueChoices, call, plan.routePaging.waitingEvidence);
+      }
+      assertJevLimits(plan.routeRequest);
+    }
+    return { answers: await sendJev(plan.routeRequest, call), pageCount: 0 };
+  }
+
+  async function sendPlanDetails(details: ReturnType<PreparedPlan["prepareDetails"]>, options: CallOptions) {
+    const call = callJev("plan_details", options);
+    if (details.fullRequest && details.issueChoices && details.waitingEvidence) {
+      if (shouldPage(details.request)) return pagePlanDetails(details.fullRequest, details.issueChoices, call, details.waitingEvidence);
+      assertJevLimits(details.request);
+    }
+    return { answers: await sendJev(details.request, call), pageCount: 0 };
+  }
+
+  async function planRoute(prepared: StagedTurn, signal?: AbortSignal) {
+    if (prepared.plan.ordinary) return { answers: {}, pageCount: 0 };
+    const result = await sendPlanRoute(prepared.plan, { timeoutMs: approval.timeouts.decisionMs, signal });
+    prepared.plan.prepareDetails(result.answers); // Attribute an invalid route to this stage.
+    return result;
   }
 
   function decodeStagedPlan(prepared: StagedTurn, route: unknown, details: unknown): DecodedPlan {
     return prepared.plan.ordinary ?? prepared.plan.prepareDetails(route).decode(details);
   }
 
-  async function planDetails(prepared: StagedTurn, route: unknown, signal?: AbortSignal): Promise<unknown> {
-    if (prepared.plan.ordinary) return {};
+  async function planDetails(prepared: StagedTurn, route: unknown, signal?: AbortSignal) {
+    if (prepared.plan.ordinary) return { answers: {}, pageCount: 0 };
     const details = prepared.plan.prepareDetails(route);
-    const answer = Object.keys(details.request.questions).length
-      ? await sendJev(details.request, callJev("plan_details", { timeoutMs: approval.timeouts.decisionMs, signal })) : {};
-    details.decode(answer);
-    return answer;
+    const result = Object.keys(details.request.questions).length
+      ? await sendPlanDetails(details, { timeoutMs: approval.timeouts.decisionMs, signal }) : { answers: {}, pageCount: 0 };
+    details.decode(result.answers);
+    return result;
   }
 
   async function generateForRequest(request: TerraGenerationRequest, signal?: AbortSignal): Promise<TrialGenerationOutput> {
@@ -468,28 +493,35 @@ export function createTrialTurns(
     const options = { timeoutMs: approval.timeouts.decisionMs, signal };
     let kind: "request_failed" | "invalid_response" = "request_failed";
     let selected: DecodedPlan;
+    let planPageCount = 0;
+    const planningRecord = (): PlannedInputRecord => planStateMode === "compact_with_evidence"
+      ? { planInputMode: planPageCount ? "paged_full" : "compact_with_evidence", planPageCount } : {};
     const { ordinary } = prepared.plan;
     if (ordinary) {
       // No open gap concerns this utterance: the plan is already determined and neither Jev stage is sent.
       selected = ordinary;
     } else {
       try {
-        planAnswers.route = await sendJev(prepared.plan.routeRequest, callJev("plan", options));
+        const route = await sendPlanRoute(prepared.plan, options);
+        planAnswers.route = route.answers;
+        planPageCount += route.pageCount;
         kind = "invalid_response";
         const details = prepared.plan.prepareDetails(planAnswers.route);
         if (Object.keys(details.request.questions).length) {
           kind = "request_failed";
-          planAnswers.details = await sendJev(details.request, callJev("plan_details", options));
+          const response = await sendPlanDetails(details, options);
+          planAnswers.details = response.answers;
+          planPageCount += response.pageCount;
           kind = "invalid_response";
         }
         selected = details.decode(Object.hasOwn(planAnswers, "details") ? planAnswers.details : {});
       } catch {
-        return { status: "failed", runtimeVersion, stage: "plan", kind, prepared, planAnswers };
+        return { status: "failed", runtimeVersion, stage: "plan", kind, prepared, planAnswers, ...planningRecord() };
       }
     }
     const projection = projectExecution(selected.plan, strategy);
     const generationRequest = captureGeneration(prepared.generationContext, projection.execution);
-    const trialPlan = { runtimeVersion, prepared, planAnswers, selected, projection, generationRequest } as const;
+    const trialPlan = { runtimeVersion, prepared, planAnswers, selected, projection, generationRequest, ...planningRecord() } as const;
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };
     let generation: TrialGenerationOutput;
     try {

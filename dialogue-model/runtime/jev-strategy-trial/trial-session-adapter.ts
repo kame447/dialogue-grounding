@@ -8,7 +8,7 @@ import { aiHoldUsed } from "./memory.ts";
 import type { TrialMemory } from "./memory.ts";
 import type { SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 import { createTurnExecutor, TurnLimitExceeded } from "./turn-session.ts";
-import type { SessionState, TurnPorts, TurnStore, WaitPolicy } from "./turn-session.ts";
+import type { PlanStageOutput, SessionState, TurnPorts, TurnStore, WaitPolicy } from "./turn-session.ts";
 import { createTrialTurns } from "./turn.ts";
 import type { PreparedTrialCheckpoint, TrialPublicEvidence, TrialTurnPorts, TrialTurnState } from "./turn.ts";
 
@@ -52,18 +52,23 @@ export function createAutoRecoveryRunner(target: RecoveryTarget, options: Recove
       stop();
       return;
     }
+    let rejected = false;
     try {
       await target.resume();
+    } catch (error) {
+      rejected = true;
+      throw error;
     } finally {
       const status = target.status();
       if (terminal(status)) stop();
-      if (!stopped && !cancel && status === "awaiting_recovery") {
+      const shouldRetry = status === "awaiting_recovery" || (rejected && status === "processing_ai_turn");
+      if (!stopped && !cancel && shouldRetry) {
         cancel = schedule(() => {
           cancel = undefined;
           void resume().catch(() => {});
         }, nextDelay);
         nextDelay = Math.min(maxDelayMs, nextDelay * 2);
-      } else if (status !== "awaiting_recovery") nextDelay = initialDelayMs;
+      } else if (!shouldRetry) nextDelay = initialDelayMs;
     }
   }
 
@@ -150,10 +155,11 @@ export function createV36TurnSessionAdapter(
       return evidence;
     };
   }
+  const planStateMode = trial.approval.planStateMode ?? "compact_with_evidence";
   const runtime = createTrialTurns(trial, {
     ...ports, extractHuman: validateExtraction(ports.extractHuman), assessUptake: validateExtraction(ports.assessUptake),
   }, {
-    strictPrestage: true, disableAutoMerge: true, historyLimits: options.historyLimits, semanticOptions: options.semanticOptions,
+    strictPrestage: true, disableAutoMerge: true, planStateMode, historyLimits: options.historyLimits, semanticOptions: options.semanticOptions,
   });
   const { stages } = runtime;
   type Context = Parameters<TurnPorts["prestage"]>[0];
@@ -185,7 +191,14 @@ export function createV36TurnSessionAdapter(
     return stages.restoreTurn(saved as unknown as PreparedTrialCheckpoint, options.task, publicTurns(context));
   }
 
+  function recordPlanStage({ answers, pageCount }: Awaited<ReturnType<typeof stages.planRoute>>): Json {
+    if (planStateMode === "legacy") return pack(answers);
+    const recorded: PlanStageOutput = { answers: pack(answers), planPageCount: pageCount };
+    return recorded;
+  }
+
   const sessionPorts: TurnPorts = {
+    ...(planStateMode === "compact_with_evidence" && { planInputMode: planStateMode }),
     async extract_units(context, signal) {
       return pack(await stages.prepareSemanticUnits(publicTurns(context), signal));
     },
@@ -203,10 +216,10 @@ export function createV36TurnSessionAdapter(
       });
     },
     async plan(context, signal) {
-      return withLimitClassification(async () => pack(await stages.planRoute(restore(context), signal)));
+      return withLimitClassification(async () => recordPlanStage(await stages.planRoute(restore(context), signal)));
     },
     async plan_details(context, signal) {
-      return withLimitClassification(async () => pack(await stages.planDetails(restore(context), context.turn.results.plan, signal)));
+      return withLimitClassification(async () => recordPlanStage(await stages.planDetails(restore(context), context.turn.results.plan, signal)));
     },
     async generation(context, signal) {
       return withLimitClassification(async () => {

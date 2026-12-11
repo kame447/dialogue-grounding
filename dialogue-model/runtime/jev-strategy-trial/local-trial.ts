@@ -18,6 +18,7 @@ import {
   V34_RUNTIME_VERSION, V34_STATE_VERSION, V34_STRATEGY_POLICY,
 } from "./contract.ts";
 import { createTrialTurns } from "./turn.ts";
+import type { PlanStateMode } from "./plan.ts";
 import type { NamingAuthority } from "./naming.ts";
 import type { TrialTurnPorts } from "./turn.ts";
 
@@ -38,6 +39,7 @@ export type LocalJevStrategyTrialSettings = Readonly<{
   terraServiceTierPolicy: TerraServiceTierPolicy | null;
   progressMode: TrialProgressMode;
   namingAuthority?: NamingAuthority;
+  planStateMode?: PlanStateMode;
   timeouts: Readonly<V26TurnOptions["timeouts"]>;
 }>;
 
@@ -73,10 +75,11 @@ const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes
 const approvalError = () => new TypeError("invalid_local_jev_strategy_approval");
 
 function validateSettings(input: LocalJevStrategyTrialSettings): LocalJevStrategyTrialSettings {
-  const { progressMode, terraServiceTierPolicy, namingAuthority } = input;
+  const { progressMode, terraServiceTierPolicy, namingAuthority, planStateMode } = input;
   const { localMs, observationMs, decisionMs, generationMs } = input.timeouts;
   const timeouts = { localMs, observationMs, decisionMs, generationMs };
   if ((progressMode !== "facts" && progressMode !== "facts_and_judgment") ||
+      (planStateMode !== undefined && planStateMode !== "legacy" && planStateMode !== "compact_with_evidence") ||
       (namingAuthority !== undefined && namingAuthority !== "jev_permit" && namingAuthority !== "jev_command") ||
       (terraServiceTierPolicy !== null && !isTerraServiceTierPolicy(terraServiceTierPolicy)) ||
       Object.values(timeouts).some(ms => !Number.isSafeInteger(ms) || ms < 1)) {
@@ -86,7 +89,8 @@ function validateSettings(input: LocalJevStrategyTrialSettings): LocalJevStrateg
   if (modelPin.schemaVersion !== "participant_model_pin_v3" || modelPin.jevModelId !== "typesafe/jev-1.14-20261014") {
     throw new TypeError("invalid_local_jev_strategy_model_pin");
   }
-  return { modelPin, terraServiceTierPolicy, progressMode, timeouts, ...(namingAuthority !== undefined && { namingAuthority }) };
+  return { modelPin, terraServiceTierPolicy, progressMode, timeouts,
+    ...(namingAuthority !== undefined && { namingAuthority }), ...(planStateMode !== undefined && { planStateMode }) };
 }
 
 function prepare(assets: LocalJevStrategyTrialAssets, pin: ComparisonPin) {
