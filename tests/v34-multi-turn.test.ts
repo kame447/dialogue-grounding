@@ -1,13 +1,93 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
+import type { TrialAttempt } from "../dialogue-model/runtime/jev-strategy-trial/memory.ts";
 import { DEFAULT_BUNDLE_DIR, DEFAULT_POSITIONS } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/board.ts";
 import { blindTerraReport } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn-engine.ts";
+import type { DialogueRecord, TurnRecord } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn-engine.ts";
 import { MULTI_TURN_SCENES } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn-scenes.ts";
 import { runOffline } from "../dialogue-model/runtime/diagnostics/jev-strategy-trial-4case/multi-turn.ts";
 
 // The prepared boards live in the researcher's private runs directory, so this runs only where they exist.
 const available = existsSync(DEFAULT_POSITIONS) && existsSync(DEFAULT_BUNDLE_DIR);
+
+const p20 = MULTI_TURN_SCENES.find(scene => scene.id === "P20")!;
+const emptyTurn: TurnRecord = {
+  aiTurn: 1, status: "published", branch: null, root: "stay", destination: null, actions: [], waiting: [], waitingIssueCount: 0,
+  revisitOpportunity: false, advanceOffered: false, practicalOffered: false,
+  namingAuthority: "jev_permit", planInputMode: "compact_with_evidence", planPageCount: 0,
+  jevPermittedNames: [], jevCommandedNames: [], practicalNameFigures: [], terraProposalStatus: null, terraProposedName: null,
+  practicalOrigins: [], issueStatuses: {}, planIssues: [], text: null, proposal: null, agreed: [], agreementModes: {},
+  holdUsed: false, retracted: 0, jev: [], humanReply: null, generationBytes: "",
+};
+
+function observeP20Second(record: DialogueRecord) {
+  const observation = p20.observe(record).find(({ name }) => name.startsWith("2 手番目："));
+  assert.ok(observation);
+  return observation;
+}
+
+function observeP20Fixture(overrides: Partial<TurnRecord>) {
+  return observeP20Second({
+    scene: p20.id, strategy: "bypass-enabled", namingAuthority: "jev_permit", failure: null, publicTurns: [],
+    turns: [emptyTurn, { ...emptyTurn, aiTurn: 2, ...overrides }],
+  });
+}
+
+test("P20 は通常行で o0 を修復した手番を通過と判定する", () => {
+  const observed = observeP20Fixture({ planIssues: [{ id: "o0", action: "repair_now" }] });
+  assert.equal(observed.ok, true);
+  assert.equal(observed.detail, "repair_now");
+});
+
+test("P20 は人が求めた行き先 o0 を通常行と同様に扱い、試行を記録する", { skip: !available }, async () => {
+  let attempt: TrialAttempt | undefined;
+  const [report] = await runOffline([{
+    ...p20,
+    offline: {
+      ...p20.offline,
+      choose(turn, stage, request) {
+        const defaults = p20.offline.choose(turn, stage, request);
+        if (turn !== 2) return defaults;
+        if (stage === "prestage" && request.questions.request_direction) {
+          const direction = Object.entries(request.questions.request_direction.criteria).find(([label, criterion]) =>
+            label.startsWith("advance_") && criterion.includes("論点 o0へ移るか"));
+          assert.ok(direction);
+          return { ...defaults, request_direction: direction[0] };
+        }
+        if (stage === "plan") return { turn_plan: "human" };
+        if (stage === "plan_details") return { at_human_0: "on_arrival_work" };
+        return defaults;
+      },
+    },
+    respond(context) {
+      if (context.aiTurns === 2) attempt = context.memory.issues.find(issue => issue.id === "o0")?.attempts.at(-1);
+      return p20.respond(context);
+    },
+  }]);
+  const [record] = report.records;
+  const second = record.turns[1];
+  assert.equal(record.failure, null);
+  assert.equal(second.root, "human");
+  assert.equal(second.destination, "o0");
+  assert.ok(!second.planIssues.some(row => row.id === "o0"));
+  assert.equal(attempt?.kind, "in_progress");
+  assert.equal(attempt.turn, record.publicTurns.at(-1)?.turn);
+  const observed = observeP20Second(record);
+  assert.equal(observed.ok, true);
+  assert.equal(observed.detail, "human→o0");
+});
+
+test("P20 は待機中、未処理、未公開の手番を通過と判定しない", () => {
+  for (const [reason, overrides] of [
+    ["待機中", { waiting: ["o0"], root: "human", destination: "o0" }],
+    ["未処理", { planIssues: [{ id: "o1", action: "repair_now" }] }],
+    ["対象外の通常行", { planIssues: [{ id: "o0", action: "unrelated_this_turn" }] }],
+    ["未公開", { status: "failed", root: "human", destination: "o0" }],
+  ] satisfies [string, Partial<TurnRecord>][]) {
+    assert.equal(observeP20Fixture(overrides).ok, false, reason);
+  }
+});
 
 test("M1 の応答器は実測の丁寧語と連用形から見立てを拾う", () => {
   for (const [id, expected] of [

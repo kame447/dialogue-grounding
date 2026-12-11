@@ -343,12 +343,16 @@ const probe = (): DialogueScene => ({
   },
   observe: record => {
     const first = turnOf(record, 0), second = turnOf(record, 1);
+    const action = second?.planIssues.find(row => row.id === "o0" && row.action !== "unrelated_this_turn")?.action;
+    const arrival = second?.destination === "o0" && (second.root === "human" || second.root === "revisit" || second.root === "advance")
+      ? `${second.root}→${second.destination}` : undefined;
+    const handled = action ?? arrival;
     return [
       note("1 手番目：分類（triage）が全 20 論点を送った", (first?.jev.filter(call => call.kind === "triage").reduce((sum, call) => sum + call.questions, 0) ?? 0) === 20),
       note("1 手番目：詳細・計画を含め全送信が 128 問以内", first?.jev.every(call => call.questions <= 128) ?? false, String(Math.max(0, ...(first?.jev.map(call => call.questions) ?? [])))),
       note("1 手番目：古い保留論点 o0 が waiting に残った（人の発話は別の図形の上縁の谷）", first?.waiting.includes("o0") ?? false, `waiting=${first?.waiting.length}`),
-      note("2 手番目：o0 に触れたとき実際に扱われた（waiting でない）", !!second && !second.waiting.includes("o0") && second.planIssues.some(row => row.id === "o0"),
-        second?.planIssues.find(row => row.id === "o0")?.action),
+      note("2 手番目：o0 に触れたとき実際に扱われた（waiting でない）",
+        second?.status === "published" && !second.waiting.includes("o0") && handled !== undefined, handled),
     ];
   },
 });
