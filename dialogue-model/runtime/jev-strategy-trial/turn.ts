@@ -25,6 +25,7 @@ import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } f
 import { applyNamingChoices, currentNamingAgreement, namingSourceIds, recordHumanProposalChoices, recordNamingGrounds,
   repeatsHumanProposal } from "./naming.ts";
 import type { NamingAuthority } from "./naming.ts";
+import { applyRelatedNaming, settleNaming } from "./naming-v38.ts";
 import { preparePlan } from "./plan.ts";
 import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
 import { pagePlanDetails, pagePlanRoute } from "./plan-paged.ts";
@@ -247,10 +248,13 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   const { agreedFixes } = generationContext;
   if (agreedFixes) {
     naming = recordHumanProposalChoices({ prior: prior.naming, ledger: naming, choices: execution.naming, evidence, publishedTurn: turn,
-      figures: generationContext.own.ownAnchors.map(({ id }) => id), adoption: generated.recordedAdoption });
+      figures: generationContext.own.ownAnchors.map(({ id }) => id), adoption: generated.recordedAdoption, v38: !!generationContext.v38 });
   }
+  const related = generationContext.v38 ? applyRelatedNaming(naming, execution.naming, turn, prior, resolutions) : null;
+  if (related) naming = related.ledger;
   const report = generated.recordedProposal;
-  if (report && (!agreedFixes || !currentNamingAgreement(naming, report.figure) && !repeatsHumanProposal(naming, evidence, report.name))) {
+  if (report && (!agreedFixes || !currentNamingAgreement(naming, report.figure) &&
+      !repeatsHumanProposal(naming, evidence, report.name, generationContext.v38 ? report.figure : undefined))) {
     const { figure, name } = report;
     const quoted = agreedFixes ? published.text.indexOf(`「${name}」`) : -1;
     const start = quoted >= 0 ? quoted + 1 : published.text.indexOf(name);
@@ -270,7 +274,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       newIssues: [...newIssues.values()].map(issue => issue.gap?.origin === "suspected" && raised.has(issue.id)
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
-      attempts, resolutions, parentCoverage: execution.parentCoverage,
+      attempts, resolutions, parentCoverage: related ? [...execution.parentCoverage, ...related.coverage] : execution.parentCoverage,
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
       ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
     }),
@@ -519,7 +523,7 @@ export function createTrialTurns(
     if (!ports.generate) throw new TypeError("v34_generation_unavailable");
     const raw = await ports.generate(request, { timeoutMs: approval.timeouts.generationMs, signal });
     if (typeof raw !== "string") throw new TypeError("invalid_v34_generation_response");
-    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes);
+    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38);
   }
 
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
@@ -528,7 +532,8 @@ export function createTrialTurns(
     const report = generation.recordedProposal;
     const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
       proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
-    return { generation: recorded ? generation : { ...generation, recordedProposal: null }, published, state };
+    const result = recorded ? generation : { ...generation, recordedProposal: null };
+    return { generation: v38 ? settleNaming(result, state.memory.naming, execution.naming, published.turn) : result, published, state };
   }
 
   async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal) {

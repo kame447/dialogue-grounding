@@ -202,9 +202,12 @@ export function captureGeneration(
     return { figure: id, agreed: agreement?.proposal.name ?? null };
   });
   const nextNaming = applyNamingChoices(naming, execution.naming, evidence.throughTurn + 1);
-  const adoptionChoices = context.agreedFixes ? execution.naming.filter(action => action.kind === "adopt_human_proposal") : [];
+  const available = availableHumanAdoptionFigures(own.ownAnchors.map(({ id }) => id), naming, nextNaming);
+  const adoptionChoices = context.agreedFixes ? execution.naming.filter(action => action.kind === "adopt_human_proposal")
+    .filter(choice => !context.v38 || choice.source?.span && (!choice.source.figureId || available.includes(choice.source.figureId))) : [];
   const hasHumanAdoption = adoptionChoices.length > 0;
-  const adoptionFigures = hasHumanAdoption ? availableHumanAdoptionFigures(own.ownAnchors.map(({ id }) => id), naming, nextNaming) : [];
+  const adoptionFigures = hasHumanAdoption ? available.filter(id =>
+    !context.v38 || adoptionChoices.some(choice => !choice.source?.figureId || id === choice.source.figureId)) : [];
   const practicalNameFigures = [...new Set(execution.issues.flatMap(({ subject, action }) =>
     action.kind === "practical" && subject.figures.length === 1 && !subject.targetUncertain &&
       !currentNamingAgreement(nextNaming, subject.figures[0]) ? [subject.figures[0]] : []))];
@@ -272,7 +275,8 @@ export function captureGeneration(
     名前への指示: namingActions,
     ...(adoptionFigures.length > 0 && { 相手の案の採用: {
       対象の候補: adoptionFigures,
-      採用できる案: adoptionChoices.map(({ quoteId, mode }) => ({ 公開引用: evidence.quotes[quoteId], 指示: namingAgreementInstruction[mode] })),
+      採用できる案: adoptionChoices.map(({ quoteId, mode, source }) => ({ 公開引用: evidence.quotes[quoteId],
+        ...(context.v38 && source && { 名称範囲: source.span, 対象: source.figureId }), 指示: namingAgreementInstruction[mode] })),
       申告: "採用できる案から一つ、その対象を候補の図形から一つ選んで自然に伝えてください。採った名前は公開引用の表記どおりにし、発話の後に私用行「##採用 引用ID 図形ID 名前」を付けてください。引用IDには採った案の公開引用の id を使ってください。採用した図形には別の新しい呼び名を提案しないでください。",
     } }),
     終わり方: finishing,
@@ -338,7 +342,9 @@ function reportedAdoption(report: string): HumanAdoptionReport | null {
 
 /** Separate private reports from the public wording. Validating the reports affects only the naming ledger. */
 export function readTrialGeneration(raw: string, permitted: readonly FigureId[], required: readonly FigureId[] = [],
-  agreedFixes = false): TrialGenerationOutput {
+  agreedFixes = false, deferAdoption = false): TrialGenerationOutput & {
+    pendingNaming?: { required: readonly FigureId[]; declaration: 'missing' | 'malformed' | 'reported'; declined: boolean };
+  } {
   const publicParts: string[] = [];
   const reports: string[] = [];
   const adoptions: string[] = [];
@@ -362,8 +368,12 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
   const text = removedPrivateRecord ? publicParts.join("").trimEnd() : raw;
   const adoption = adoptions.length && adoptions.every(report => report.trim() === adoptions[0].trim())
     ? reportedAdoption(adoptions[0]) : null;
-  const publication = { text, ...(agreedFixes && { recordedAdoption: adoption }) };
-  const requiredProposals = adoption ? required.filter(figure => figure !== adoption.figure) : required;
+  // In v38 a private line is only a declaration. The published ledger settles the obligation in recordPublication.
+  const publication = { text, ...(agreedFixes && { recordedAdoption: adoption }),
+    ...(deferAdoption && { pendingNaming: { required,
+      declaration: !adoptions.length ? 'missing' as const : adoption ? 'reported' as const : 'malformed' as const,
+      declined: reports.length > 0 && reports.every(line => /^[:：]?\s*なし\s*$/u.test(line)) } }) };
+  const requiredProposals = adoption && !deferAdoption ? required.filter(figure => figure !== adoption.figure) : required;
   if (!permitted.length) return { ...publication, proposal: "not_requested", recordedProposal: null };
   if (!reports.length) return { ...publication, proposal: required.length && !requiredProposals.length ? "not_requested" : "missing", recordedProposal: null };
   const proposal = reports[0].replace(/^[:：]/u, " ");

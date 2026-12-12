@@ -15,6 +15,7 @@ import { buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueResolution, ParentCoverage, TrialMemory } from "./memory.ts";
 import { applyNamingChoices, buildHumanProposalMenu, buildNamingMenu, currentNamingAgreement, decodeNamingChoice, namingSourceIds } from "./naming.ts";
 import type { NamingAuthority, NamingChoice, NamingLedger } from "./naming.ts";
+import { buildV38HumanProposalMenu, v38CoverageQuestion } from "./naming-v38.ts";
 import {
   buildIssueRelationQuestions, buildLocalGapQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
   readNewIssues, resolutionBases,
@@ -261,7 +262,8 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   }) : [];
   const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
     ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }) });
-  const humanProposals = input.agreedFixes ? buildHumanProposalMenu(modelEvidence, memory.naming) : null;
+  const humanProposals = input.v38 ? buildV38HumanProposalMenu(modelEvidence, memory.naming, figures)
+    : input.agreedFixes ? buildHumanProposalMenu(modelEvidence, memory.naming) : null;
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
     question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,
@@ -270,9 +272,11 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     if (!issueFigures.length || background.has(id)) return [];
     const reachable = issueFigures.every(figureId => currentNamingAgreement(memory.naming, figureId) ||
       Object.keys(namingMenu.find(row => row.figureId === figureId)?.byLabel ?? {}).some(label => label.startsWith("agree_")));
-    if (!reachable) return [];
+    if (!reachable && !input.v38) return [];
     // A covered issue only matters here if one of its upper-level names can be withdrawn in this call.
     if (isCovered(id) && !issueFigures.some(figureId => Object.keys(namingMenu.find(row => row.figureId === figureId)?.byLabel ?? {}).some(label => label.startsWith("retract_")))) return [];
+    if (input.v38) return [{ id, figures: issueFigures, field: `parent_coverage_${index}`,
+      question: v38CoverageQuestion(id, issueFigures, reachable, memory.naming) }];
     return [{ id, figures: issueFigures, field: `parent_coverage_${index}`, question: {
       type: "choice",
       instructions: `論点 ${id} は上位の名前の合意により、解消とは別に、今後この点を追及しなくても作業できますか。この手番で名前を撤回する図形の合意は使えません。`,
@@ -464,7 +468,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       return choice;
     });
     const ordered = [...selectedNaming.filter(choice => choice.kind === "retract"), ...selectedNaming.filter(choice => choice.kind !== "retract"),
-      ...humanProposals?.decode(field => choices[field]) ?? []];
+      ...humanProposals?.decode(field => choices[field], values, coverageRows) ?? []];
     const namingLedger = applyNamingChoices(memory.naming, ordered, evidence.throughTurn + 1);
     const parentCoverage = coverageRows.flatMap(({ id, figures: issueFigures, field }) => {
       if (resolved.has(id) || choices[field] !== "covered") return [];

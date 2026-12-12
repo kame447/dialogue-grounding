@@ -6,6 +6,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V37_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import type { V36FamilyParticipantProfile } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V38_GENERATION_VERSION, V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { createV36TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { V38_COMPARISON_BASE_VARIANT, V38_DEFAULT_VARIANT, validateV38Variant } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
+import { anchors, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { JevLimitError, jevLimitEvent, jevRequestHash } from '../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import type { TrialTurnPorts } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
@@ -160,10 +164,11 @@ function choices(request: JevChoiceInput, firstFigure: string, nextFigure: strin
   }));
 }
 
-async function fixture(figureCount: number, profile: V36FamilyParticipantProfile | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE) {
+async function fixture(figureCount: number, profile: V36FamilyParticipantProfile | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE,
+  rotationMode: ReceptionProtocolV3['rotationMode'] = 'relative_pm90') {
   const protocol = { schemaVersion: 'reception_protocol_v3', protocolId: '86858e4e-93d2-42f9-90ac-f47ccb8fc431', revision: 1,
     allowedOrders: [['repair-first', 'bypass-enabled']], seedPolicy: 'shared', referenceMemory: true,
-    betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode: 'relative_pm90', figureSetPolicy: 'shared',
+    betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode, figureSetPolicy: 'shared',
     figureSelection: { mode: 'custom', figureIds: ['F1','F2','F3','F4','F5','F6'].slice(0, figureCount) } } as ReceptionProtocolV3;
   const pending = createReception({ receptionId: '1cf03261-d957-43ca-bbef-20d991cae6e0', objectId: 'a'.repeat(64), createdAt: date, number: null });
   const reject = async (): Promise<never> => { throw new Error('Unexpected provider call'); };
@@ -946,4 +951,101 @@ test('v36 pauses before sending a request that the private Jev proxy would rejec
   assert.equal(saved.queueState.privateState.inFlightTurn.fault.code, 'invalid_request');
   assert.equal(saved.queueState.privateState.inFlightTurn.fault.kind, 'deterministic_fault');
   assert.equal(task.hasRecoveryWork(), false);
+});
+
+test('v38 commits a failed post-publication extraction and restores without repeating the turn', { timeout: 8000 }, async t => {
+  const h = await fixture(4, V38_PARTICIPANT_PROFILE, 'relative_90_180_270');
+  h.status.freezeRecovery = true;
+  const { task } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  task.message(firstHuman, 'first');
+  await eventually(() => h.queuedRecovery() > 0 || h.record().judgments.at(-1)?.extractionStatus === 'unassessed');
+  assert.equal(h.queuedRecovery(), 0);
+  await task.whenIdle();
+  const saved = h.record();
+  assert.equal(saved.judgments.at(-1).extractionFailure, 'transport');
+  assert.equal(saved.jevTraces.at(-1).extractionStatus, 'unassessed');
+  assert.equal(saved.queueState.privateState.deferredAiExtraction, null);
+  assert.equal(matchesWorkerDialogueProfile(V38_PARTICIPANT_PROFILE, saved), true);
+  task.stopForAdmin();
+  const calls = h.requests.terra.length;
+  const { task: restored } = await h.start(0, saved);
+  t.after(() => restored.stopForAdmin());
+  await restored.whenIdle();
+  assert.equal(h.requests.terra.length, calls);
+  assert.deepEqual(restored.getState().events, task.getState().events);
+  h.status.rejectPublished = false;
+  h.status.step = 2;
+  restored.message(practicalHuman, 'second');
+  await restored.whenIdle();
+  const next = h.record();
+  assert.equal(next.options.rotationMode, 'relative_90_180_270');
+  assert.deepEqual(next.judgments.map((row: { extractionStatus: string }) => row.extractionStatus), ['unassessed', 'assessed']);
+});
+
+for (const rotationMode of ['relative_0', 'relative_pm90', 'relative_90_180_270'] as const) {
+  test(`v38 Worker sends the reception's orientation premise to Jev and Terra in both conditions: ${rotationMode}`, { timeout: 8000 }, async t => {
+    const common = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
+    const expected = rotationMode === 'relative_0' ? common
+      : common + '相手の画面では、図形の向きが自分の画面と異なる。ある一枚で分かった向きの違いを、別の図形に当てはめない。';
+    const wire = [];
+    for (const index of [0, 1]) {
+      const h = await fixture(4, V38_PARTICIPANT_PROFILE, rotationMode);
+      h.status.rejectPublished = false;
+      assert.equal(h.plan.participantDialogueProfile, V38_PARTICIPANT_PROFILE);
+      assert.equal(h.plan.trials[index].rotationMode, rotationMode);
+      const { task } = await h.start(index);
+      t.after(() => task.stopForAdmin());
+      task.message(firstHuman, 'first');
+      await task.whenIdle();
+      const saved = h.record();
+      assert.equal(saved.options.rotationMode, rotationMode);
+      assert.equal(saved.stimulus.rotationMode, rotationMode);
+      assert.equal(saved.options.runtimeVersion, V38_RUNTIME_VERSION);
+      assert.equal(saved.options.generationVersion, V38_GENERATION_VERSION);
+      assert.equal(saved.jevTraces.at(-1).version, V38_RUNTIME_VERSION);
+      assert.equal(saved.jevTraces.at(-1).status, 'committed');
+      assert.equal(matchesWorkerDialogueProfile(V38_PARTICIPANT_PROFILE, saved), true);
+      assert.equal(matchesWorkerDialogueProfile(V37_PARTICIPANT_PROFILE, saved), false);
+
+      assert.ok(h.requests.jev.some(request => request.questions.attention));
+      for (const request of h.requests.jev) assert.equal(JSON.parse(request.state).task, expected);
+      const generations = h.requests.terra.filter(call => call.phase === 'generation');
+      assert.equal(generations.length, 1);
+      const messages = generations[0].messages;
+      const payload = messages.find(message => typeof message.content === 'string' && message.content.startsWith('{"課題"'));
+      assert.ok(payload);
+      assert.equal(JSON.parse(payload.content).課題, expected);
+      wire.push(JSON.stringify([h.requests.jev, messages]));
+    }
+    assert.ok(wire[0] === wire[1], 'same history and execution must produce identical requests');
+  });
+}
+
+test('v38 runtime requires a known reception rotation mode', () => {
+  const unused = async (): Promise<never> => assert.fail('unexpected provider call');
+  const options = {
+    participantDialogueProfile: V38_PARTICIPANT_PROFILE, strategy: 'repair-first', profileSha256: 'a'.repeat(64),
+    own: { ownAnchors: anchors, ownImage }, timeouts: { localMs: 30, decisionMs: 1000, generationMs: 1000, observationMs: 1000 },
+    client: { complete: unused }, jev: unused, observer: { observeAll: unused, reobserve: unused },
+  } as const;
+  assert.throws(() => createV36TurnRuntime(options), { code: 'invalid_state' });
+  assert.throws(() => createV36TurnRuntime({ ...options, rotationMode: 'unknown' }), { code: 'invalid_state' });
+  assert.doesNotThrow(() => createV36TurnRuntime({ ...options, rotationMode: 'relative_0' }));
+});
+
+test('v38 validates the default, comparison settings and information-gain dependency', () => {
+  const base = { info: 'with_actual', severity: 'emphasis_only', selection: 'v37', expression: 'v37', noProgressBasis: 'readme152' };
+  assert.deepEqual(V38_COMPARISON_BASE_VARIANT, base);
+  assert.deepEqual(V38_DEFAULT_VARIANT, { ...base, selection: 'prospect', expression: 'provisional' });
+  const comparisonI = { ...base, noProgressBasis: 'same_distinction' };
+  for (const input of [base, V38_DEFAULT_VARIANT, { ...base, severity: 'reasons' }, comparisonI, { ...comparisonI, info: 'without_actual' }]) {
+    const validated = validateV38Variant(input);
+    assert.deepEqual(validated, input);
+    assert.ok(Object.isFrozen(validated));
+  }
+  for (const input of [null, [], {}, { ...base, extra: true }, { ...base, info: 'without_actual' },
+    ...Object.keys(base).map(key => ({ ...base, [key]: 'unknown' }))]) {
+    assert.throws(() => validateV38Variant(input), /invalid_v38_variant/u);
+  }
 });

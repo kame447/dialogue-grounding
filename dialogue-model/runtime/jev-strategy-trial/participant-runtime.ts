@@ -30,6 +30,7 @@ import { readTrialGeneration } from './generation.ts';
 import { checkedJevAnswers, classifyTurnError, JevLimitError, jevRequestHash } from './jev-limit-guard.ts';
 import type { JevLimitEvent } from './jev-limit-guard.ts';
 import { currentNamingAgreement, namingSourceIds } from './naming.ts';
+import { validHumanSources } from './naming-v38.ts';
 import { buildRotationMemoryComparisonIndex } from './rotation-memory-comparison.ts';
 import { parseSemanticUnits } from './semantic-units.ts';
 import type { SemanticUnit } from './semantic-units.ts';
@@ -85,14 +86,18 @@ function isV36FamilyTrace(value: unknown): value is { version: V36FamilyRuntimeV
   return Boolean(value && typeof value === 'object' && isV36FamilyRuntimeVersion((value as Record<string, unknown>).version));
 }
 
-function validateUnadoptedHumanProposalQuotes(trial: TrialTurnState | null, runtimeVersion: V36FamilyRuntimeVersion,
-  events?: ReturnType<typeof v26Events>) {
+function validateHumanProposals(trial: TrialTurnState | null, runtimeVersion: V36FamilyRuntimeVersion,
+  events: ReturnType<typeof v26Events> | undefined, figures: readonly string[]) {
   const naming = trial?.memory?.naming;
-  if (!trial || !naming || !('unadoptedHumanProposalQuoteIds' in naming)) return;
+  if (!trial || !naming) return;
+  if (!('unadoptedHumanProposalQuoteIds' in naming) && runtimeVersion !== V38_RUNTIME_VERSION) return;
   const ids = naming.unadoptedHumanProposalQuoteIds;
-  if (runtimeVersion !== V37_RUNTIME_VERSION && runtimeVersion !== V38_RUNTIME_VERSION || !Array.isArray(ids)) return invalid();
+  if (runtimeVersion !== V37_RUNTIME_VERSION && runtimeVersion !== V38_RUNTIME_VERSION ||
+      'unadoptedHumanProposalQuoteIds' in naming && !Array.isArray(ids)) return invalid();
   const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
-  for (const id of ids) {
+  if (runtimeVersion === V38_RUNTIME_VERSION && !validHumanSources(naming, figures, trial.turn,
+    publicTurns && (id => resolvePublicQuote(publicTurns, id)))) invalid();
+  for (const id of ids ?? []) {
     const match = typeof id === 'string' && /^q_([1-9]\d*)_(\d+)_(\d+)$/u.exec(id);
     if (!match || Number(match[1]) > trial.turn || Number(match[2]) >= Number(match[3]) ||
         (publicTurns && resolvePublicQuote(publicTurns, id as QuoteId)?.speaker !== 'human')) return invalid();
@@ -134,7 +139,7 @@ export function validateV36Record(record: RecordData, strategy: unknown, profile
       !Object.hasOwn(record, 'aiPublicSettlement') || !record.jevLedger) return invalid();
   const pending = record.queueState!.pendingHumanEventIds;
   const events = v26Events(record.queueState!.events as readonly unknown[]);
-  validateUnadoptedHumanProposalQuotes(state.trialState, recordOptions.runtimeVersion, events);
+  validateHumanProposals(state.trialState, recordOptions.runtimeVersion, events, Object.keys(state.ledger));
   const flight = checkedInFlight(state, events);
   if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
       record.queueState!.closed === true && !flight.fault || flight.fault && record.queueState!.errorCode !== 'ai_unavailable')) return invalid();
@@ -168,7 +173,7 @@ type V36Commit = { turnIndex: number; lastEventId: string; status: 'committed'; 
   extractionFailure?: ExtractionFailure };
 
 function validExtractionFailure(judgment: V36Commit, runtimeVersion: V36FamilyRuntimeVersion): boolean {
-  return !Object.hasOwn(judgment, 'extractionFailure') || (runtimeVersion === V37_RUNTIME_VERSION &&
+  return !Object.hasOwn(judgment, 'extractionFailure') || ((runtimeVersion === V37_RUNTIME_VERSION || runtimeVersion === V38_RUNTIME_VERSION) &&
     judgment.extractionStatus === 'unassessed' && EXTRACTION_FAILURES.some(code => code === judgment.extractionFailure));
 }
 
@@ -466,7 +471,7 @@ export function createV36TurnRuntime(options: Options) {
         !Array.isArray(trial.memory.naming?.proposals) || !Array.isArray(trial.memory.naming.agreements) ||
         !Array.isArray(trial.memory.naming.withdrawals)) invalid();
     if (trial) {
-      validateUnadoptedHumanProposalQuotes(trial, runtimeVersion, events);
+      validateHumanProposals(trial, runtimeVersion, events, slots);
       const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
       const quote = (id: QuoteId) => typeof id === 'string' && (!publicTurns || Boolean(resolvePublicQuote(publicTurns, id)));
       const turn = (seq: unknown) => positive(seq) && seq <= trial.turn;
@@ -566,6 +571,10 @@ export function createV36TurnRuntime(options: Options) {
         naming: projection.execution.naming, jevPermittedNames: generated.permittedNameFigures, jevCommandedNames: generated.requiredNameFigures,
         practicalNameFigures: generated.practicalNameFigures, nameProposal: generation.recordedProposal, recordedProposal: generation.recordedProposal,
         proposalStatus: generated.requiredNameFigures.length && generation.proposal === 'missing' ? 'missing_report' : generation.proposal,
+        ...(v38 && 'adoption' in generation && { adoption: generation.adoption, variant: v38.variant,
+          appliedNameLinks: generated.state.memory.naming.humanLinks?.filter(link => link.turn === published.turn) ?? [],
+          appliedParentCoverage: generated.state.memory.issues.flatMap(issue => issue.parentCoverage
+            .filter(row => row.turn === last.seq).map(coverage => ({ issueId: issue.id, coverage }))) }),
         publicSpeech: published.text, extractionStatus: 'pending' };
       const judgment: V36Commit = { turnIndex: last.seq, lastEventId: last.id, status: 'committed',
         jevTurn: { version: runtimeVersion, attemptNumber: input.requestSeq }, extractionStatus: 'pending',

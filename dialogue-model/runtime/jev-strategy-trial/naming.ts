@@ -1,6 +1,7 @@
 import type { ChoiceQuestion } from '../local-grounding/jev-local-test.ts';
 import type { AgreementMode, FigureId, PublicTurn } from '../v26/contract.ts';
 import type { EvidenceTable, NamingGround, QuoteId, QuoteRef } from './evidence.ts';
+import type { HumanNameSource, HumanNameLink, RelatedNameDecision } from './naming-v38.ts';
 
 export type NamingAuthority = "jev_permit" | "jev_command";
 export type NamingProposal = Readonly<NamingGround & { turn: number; proposedBy: 'ai' | 'human' }>;
@@ -22,10 +23,16 @@ export type NamingLedger = Readonly<{
   agreements: readonly NamingAgreement[];
   withdrawals: readonly NamingWithdrawal[];
   unadoptedHumanProposalQuoteIds?: readonly QuoteId[];
+  humanSources?: readonly HumanNameSource[];
+  humanLinks?: readonly HumanNameLink[];
 }>;
-type HumanProposalChoice =
+export type HumanProposalChoice = Readonly<{
+  source?: HumanNameSource;
+  related?: RelatedNameDecision;
+  coverIfAdopted?: readonly { issueId: string; figureId: FigureId }[];
+}> & (
   | Readonly<{ kind: 'keep_human_proposal' | 'drop_human_proposal'; quoteId: QuoteId }>
-  | Readonly<{ kind: 'adopt_human_proposal'; quoteId: QuoteId; mode: AgreementMode }>;
+  | Readonly<{ kind: 'adopt_human_proposal'; quoteId: QuoteId; mode: AgreementMode }>);
 export type NamingChoice =
   | Readonly<{ kind: 'none' | 'may_propose' | 'propose_now'; figureId: FigureId }>
   | Readonly<{ kind: 'agree'; figureId: FigureId; proposal: NamingProposal; evidenceQuoteId: QuoteId; mode: AgreementMode }>
@@ -84,7 +91,7 @@ const MODES = {
 } satisfies Record<AgreementMode, string>;
 const MAY_PROPOSE = '対話の文脈から、相手とこの図形の対象共有が十分に成立している（同じ特徴や見立てを相手が受け止めた、消去法で対象を絞って共有できた、相手から呼び名やまとめを求められた等）ため、見立ての説明にとどまらず呼び名の提案へ進んでよい。完全な一致は要らず、消去法・相手の明示・実用上の呼び名も含む。初めて話題に出す図形や、対象共有がまだの段階ではこれを選ばず none を選ぶ。名前の内容はここでは決めない。';
 const COMMAND_PROPOSAL = MAY_PROPOSE.replace('呼び名の提案へ進んでよい', 'この手番でこの図形の呼び名を提案する');
-const nameKey = (name: string) => name.normalize('NFKC').trim();
+export const nameKey = (name: string) => name.normalize('NFKC').trim();
 
 function afterWithdrawal(quote: QuoteRef, withdrawal: NamingWithdrawal, source: QuoteRef | undefined): boolean {
   return source ? quote.turn > source.turn || quote.turn === source.turn && quote.start >= source.end
@@ -252,11 +259,13 @@ export function recordHumanProposalChoices(input: Readonly<{
   publishedTurn: number;
   figures: readonly FigureId[];
   adoption?: HumanAdoptionReport | null;
+  v38?: boolean;
 }>): NamingLedger {
   const { prior, choices, evidence, publishedTurn, figures, adoption } = input;
   let { ledger } = input;
   const pending = new Set(ledger.unadoptedHumanProposalQuoteIds);
-  const selected: { quote: QuoteRef; mode: AgreementMode }[] = [];
+  const selected: { quote: QuoteRef; mode: AgreementMode; source?: HumanNameSource }[] = [];
+  const sources = new Map(input.v38 ? ledger.humanSources?.map(source => [source.quoteId, source]) : []);
   for (const choice of choices) {
     if (choice.kind === 'drop_human_proposal') {
       pending.delete(choice.quoteId);
@@ -264,7 +273,8 @@ export function recordHumanProposalChoices(input: Readonly<{
       const quote = evidence.quotes[choice.quoteId];
       if (quote?.speaker !== 'human' || quote.turn >= publishedTurn) continue;
       pending.add(quote.id);
-      if (choice.kind === 'adopt_human_proposal') selected.push({ quote, mode: choice.mode });
+      if (input.v38 && choice.source) sources.set(quote.id, choice.source);
+      if (choice.kind === 'adopt_human_proposal') selected.push({ quote, mode: choice.mode, source: sources.get(quote.id) });
     }
   }
 
@@ -274,23 +284,33 @@ export function recordHumanProposalChoices(input: Readonly<{
     const previous = withdrawals.at(-1);
     const sameName = withdrawals.filter(row => nameKey(row.agreement.proposal.name) === nameKey(name)).at(-1);
     const withdrawnSource = sameName && evidence.quotes[sameName.evidenceQuoteId];
-    const candidates = selected.filter(({ quote }) =>
-      (quoteId === undefined || quote.id === quoteId) && quote.text.includes(name) &&
+    const candidates = selected.filter(({ quote, source }) =>
+      (quoteId === undefined || quote.id === quoteId) && (input.v38
+        ? source?.span && nameKey(source.span.name) === nameKey(name) && (!source.figureId || source.figureId === figureId)
+        : quote.text.includes(name)) &&
       (!previous || quote.turn > previous.agreement.turn) && (!sameName || afterWithdrawal(quote, sameName, withdrawnSource)));
     const source = candidates.length === 1 ? candidates[0] : undefined;
-    const proposal = source && verifiedProposal(evidence, { figureId, name, quoteId: source.quote.id });
+    const proposal = source && verifiedProposal(evidence, { figureId, name: source.source?.span?.name ?? name, quoteId: source.quote.id });
     if (source && proposal) {
+      if (input.v38 && source.source) sources.set(proposal.quoteId, { ...source.source, figureId });
       ledger = applyNamingChoices(ledger, [{ kind: 'agree', figureId, proposal, evidenceQuoteId: proposal.quoteId, mode: source.mode }], publishedTurn);
       pending.delete(proposal.quoteId);
     }
   }
 
+  if (input.v38 && sources.size) ledger = { ...ledger, humanSources: [...sources.values()] };
   if (!pending.size && !ledger.unadoptedHumanProposalQuoteIds) return ledger;
   return Object.freeze({ ...ledger, unadoptedHumanProposalQuoteIds: Object.freeze([...pending]) });
 }
 
-export function repeatsHumanProposal(ledger: NamingLedger, evidence: EvidenceTable, name: string): boolean {
+export function repeatsHumanProposal(ledger: NamingLedger, evidence: EvidenceTable, name: string, figureId?: FigureId): boolean {
   const normalized = nameKey(name);
+  if (figureId !== undefined) {
+    const pending = new Set(ledger.unadoptedHumanProposalQuoteIds);
+    return ledger.proposals.some(p => p.proposedBy === 'human' && p.figureId === figureId && nameKey(p.name) === normalized) ||
+      !!ledger.humanSources?.some(source => pending.has(source.quoteId) && (!source.figureId || source.figureId === figureId) &&
+        source.span && nameKey(source.span.name) === normalized);
+  }
   return ledger.proposals.some(proposal => proposal.proposedBy === 'human' && nameKey(proposal.name) === normalized) ||
     (ledger.unadoptedHumanProposalQuoteIds ?? []).some(quoteId => {
       const quote = evidence.quotes[quoteId];
