@@ -19,6 +19,8 @@ import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
 import type { V38Context } from "./v38-variant.ts";
+import type { GapLabel } from "./memory.ts";
+import { projectV38Judgment } from "./transition-v38.ts";
 
 export type PlanStateMode = "legacy" | "compact_with_evidence";
 
@@ -42,7 +44,7 @@ export type PlanSubject = EvidenceIssue & Readonly<{
   ref: IssueRef;
   targetUncertain?: true;
   /** Why this issue is open: a gap stated in the conversation, or one the AI noticed and has not said. */
-  gap?: Readonly<{ origin: "explicit" | "suspected"; quoteId: QuoteId; aspect: IssueAspect }>;
+  gap?: Readonly<{ origin: "explicit" | "suspected"; quoteId: QuoteId; aspect: IssueAspect; gapLabel?: GapLabel }>;
 }>;
 /** The trial removes consulting as a fallback. A refused hold or carry is repaired on the spot. */
 export type Alternative = "repair_now";
@@ -322,7 +324,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       const gap = memoryIssue(issue.id)?.gap;
       return {
         ...issue, ref: { kind: "existing", id: issue.id } as const,
-        ...(gap && { gap: { origin: gap.origin, quoteId: gap.quoteId, aspect: gap.aspect } }),
+        ...(input.v38 && gap?.targetUncertain && { targetUncertain: true }),
+        ...(gap && { gap: { origin: gap.origin, quoteId: gap.quoteId, aspect: gap.aspect,
+          ...(input.v38 && gap.gapLabel && { gapLabel: gap.gapLabel }) } }),
       };
     }),
     ...(normal?.newIssues ?? []).map((local): PlanSubject => {
@@ -334,12 +338,15 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         figures: local.figures ?? [],
         ...(local.figures === null && { targetUncertain: true } as const),
         ref,
-        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect },
+        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect,
+          ...(input.v38 && local.gapLabel && { gapLabel: local.gapLabel }) },
       };
     }),
   ];
   // An existing open issue the current utterance does not touch is waiting in the background.
   const involvedSubjects = subjects.filter(subject => !normal || subject.ref.kind === "local" ||
+    (input.v38 && (normal.requests.holds.some(item => sameIssue(item.issue, subject.ref)) ||
+      normal.requests.affectedScope.some(issue => sameIssue(issue, subject.ref)))) ||
     normal.requests.practical?.some(item => sameIssue(item.issue, subject.ref)) ||
     !canLeaveBackgroundIssue(normal.relations, subject.id, evidence.currentHuman));
   const involvedSet = new Set(involvedSubjects);
@@ -633,7 +640,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     revisitOpportunity: [...byScope.values()].some(({ destinationFields }) => destinationFields.has("revisit")),
   };
   const referents = normal?.referents ?? { status: "unavailable" } as const;
-  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? [], referents);
+  const projected = projectProgressInput(input.progress, evidence, input.publicTurns ?? [], referents, input.v38);
   const fullState = {
     task: input.task,
     figures,
@@ -654,7 +661,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     replies: normal?.replies ?? null,
     comparison: input.comparison,
     progress: projected.progress,
-    progressJudgments: normal?.judgments ?? [],
+    progressJudgments: normal?.judgments.map(row => input.v38 && row.transition
+      ? projectV38Judgment(row, input.v38.variant, id => !!projected.quotes[id]) : row) ?? [],
   };
   const retained = input.planStateMode === "compact_with_evidence"
     ? waitingPlanEvidence(waiting.map(subject => subject.id), memory, input.publicTurns ?? [], evidence) : null;

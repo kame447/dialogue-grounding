@@ -3,6 +3,8 @@ import type { FigureId } from "../v26/contract.ts";
 import type { EvidenceTable, IssueEvidenceLink, IssueRef, IssueRelation, LocalIssueId, QuoteId, QuoteRef } from "./evidence.ts";
 import type { IssueAspect } from "./memory.ts";
 import type { projectProgressInput } from "./progress.ts";
+import type { V38Context } from "./v38-variant.ts";
+import type { GapLabel } from "./memory.ts";
 
 export type ChoiceSet<T> = Readonly<{
   question: ChoiceQuestion;
@@ -140,8 +142,19 @@ export const newGapChoices = choiceSet<GapSource | null>(
   ],
 );
 
+export const orientationGuide = "図形ごとに向きが異なります。回転だけで説明できると双方が確かめた差は残さず、接続や個数などの食い違いは区別します。回せるだけで同じとは決めず、角度を決めつけたり他の図形に当てはめたりしないでください。";
+
 /** A local point either continues a specific existing issue or opens a new one. */
-export function buildLocalGapQuestions(evidence: EvidenceTable) {
+export function buildLocalGapQuestions(evidence: EvidenceTable, v38?: V38Context) {
+  const guide = v38
+    ? "相手の発話と自分側の観察・比較を照らし、まだそろっていないズレがあるかを選んでください。対象・特徴・見立て・呼び名を区別します。同定・理解・採否を一緒に判断する場面で、相手の提示と自側の候補を結ぶ根拠が足りなければ、一候補でもその点を拾います。" +
+      "段取り・雑談・相づち、素直に一つへ噛み合うやりとり、単なる語探しや命名探索、判断を求められていない個人的な迷い、説明途中の一言だけならズレなしです。同じ一枚を共有できていれば見立ての違いだけで取り違えとはしません。" +
+      (v38.orientation === "differs" ? orientationGuide : "")
+    : newGapChoices.question.instructions;
+  const criteria = v38 ? {
+    ...newGapChoices.question.criteria,
+    doubtful: newGapChoices.question.criteria.doubtful + "判断が求められているのに、一候補との対応も確かめられない場合を含む。",
+  } : newGapChoices.question.criteria;
   const routedQuotes = new Set(evidence.currentHuman.filter(quoteId => evidence.localIssues.some(row => row.quoteId === quoteId)));
   const rows = evidence.localIssues.map(({ id, quoteId }) => {
     const quote = evidence.quotes[quoteId];
@@ -150,9 +163,9 @@ export function buildLocalGapQuestions(evidence: EvidenceTable) {
       evidence.quotes[unit.id]?.turn === quote?.turn).map(unit => unit.id) : [];
     const instructions = `候補 ${id}（${quoteId}）。同じ点の補足・言い直し・応答は既存の論点に結ぶ。別の未解決点を扱う場合だけ新しい論点を立てる。` +
       (children.length ? ` 発話全体の候補。子の引用（${children.join("・")}）が拾った点と同じなら same_as_units。子が拾わなかった独立した点だけをここで扱う。` : "") +
-      ` ${newGapChoices.question.instructions}`;
+      ` ${guide}`;
     const menu = choiceSet<string | IssueEvidenceLink>(instructions, [
-      ...Object.entries(newGapChoices.question.criteria).map(([label, text]) => [label, text, label] as const),
+      ...Object.entries(criteria).map(([label, text]) => [label, text, label] as const),
       ...(children.length ? [["same_as_units", "子の引用ですでに扱う同じ点。全体からは起票しない。", "none"] as const] : []),
       ...(routedQuotes.has(quoteId) ? evidence.existingIssues.map(({ id: issueId }, index) => [
         `continues_${index}`, `既存の論点 ${issueId} の補足・言い直し・応答。この論点を継続する。`,
@@ -174,13 +187,15 @@ export function buildLocalGapQuestions(evidence: EvidenceTable) {
     },
     decode(choices: Readonly<Record<string, string>>) {
       const links: IssueEvidenceLink[] = [];
+      const continuations = v38 && new Map<LocalIssueId, IssueRef>();
       const gaps = Object.fromEntries(rows.map(({ id, field, menu }) => {
         const choice = menu.byLabel[choices[field]];
         if (typeof choice === "string") return [id, choice];
         links.push(choice);
+        continuations?.set(id, choice.issue);
         return [id, "none"];
       }));
-      return { gaps, links };
+      return { gaps, links, ...(continuations && { continuations }) };
     },
   };
 }
@@ -188,6 +203,7 @@ export function buildLocalGapQuestions(evidence: EvidenceTable) {
 export type RecognizedNewIssue = Readonly<{
   id: LocalIssueId;
   gap: GapSource;
+  gapLabel?: GapLabel;
   aspect: IssueAspect;
   quoteId: QuoteId;
   /** Candidate quotes merged into this issue. The first is the one Jev picked as the trigger. */
@@ -203,6 +219,7 @@ export function readNewIssues(
   evidence: EvidenceTable, gapLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
   aspectLabels: Readonly<Partial<Record<LocalIssueId, string>>>,
   ownTargets: Readonly<Partial<Record<LocalIssueId, readonly FigureId[] | null>>>,
+  v38?: V38Context,
 ): readonly RecognizedNewIssue[] {
   const picked = evidence.localIssues.flatMap(({ id, quoteId }) => {
     const gapLabel = gapLabels[id];
@@ -212,6 +229,9 @@ export function readNewIssues(
     const gap = newGapChoices.byLabel[gapLabel];
     return gap ? [{ id, gap, aspect: newIssueAspectChoices.byLabel[aspectLabel], quoteId, figures: ownTargets[id] ?? null }] : [];
   });
+  // v38 keeps Jev's independent decisions, including an independent whole utterance and its parts.
+  // Exact occurrences were deduplicated in the evidence table. Continuations and same_as_units have no new gap.
+  if (v38) return picked.map(row => ({ ...row, gapLabel: gapLabels[row.id] as GapLabel, evidence: [row.quoteId] }));
   const groups = new Map<string, typeof picked>();
   for (const row of picked) {
     const quote = evidence.quotes[row.quoteId]!;

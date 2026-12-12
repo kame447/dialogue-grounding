@@ -4,14 +4,19 @@ import { V34_MEMORY_VERSION } from './contract.ts';
 import type { EvidenceIssue, QuoteId, VerifiedQa } from './evidence.ts';
 import { currentNamingAgreement, emptyNamingLedger } from './naming.ts';
 import type { NamingLedger } from './naming.ts';
+import type { V38Judgment } from './transition-v38.ts';
 
 export type TrialOrigin =
   | Readonly<{ kind: 'ai' }>
   | Readonly<{ kind: 'human'; requestId: string; evidence: readonly QuoteId[] }>;
-type AttemptRecord = Readonly<{ id: string; turn: number; evidence: readonly QuoteId[] }>;
+type AttemptRecord = Readonly<{
+  id: string; turn: number; evidence: readonly QuoteId[];
+  /** The legacy repair bucket also contains confirmations of the scope of a human request. */
+  executedAs?: 'confirm_request' | 'repair_before_revisit';
+}>;
 export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
-  | Readonly<{ kind: 'in_progress' }>
+  | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
   // Older trial records predate origin attribution. New turns always record it.
   | Readonly<{ kind: 'practical'; origin?: TrialOrigin }>
@@ -27,8 +32,12 @@ export type ParentCoverage = Readonly<{
 }>;
 /** Where the gap came from. A suspected gap is the AI's own unspoken noticing, tied to the partner's quote that prompted it. */
 export type IssueAspect = 'whole' | 'contrast' | 'orientation' | 'naming' | 'other';
+export type GapLabel = 'explicit' | 'unnarrowed' | 'mismatch' | 'doubtful';
 export type IssueGap = Readonly<{
   origin: 'explicit' | 'suspected';
+  /** v38 preserves the original choice and distinguishes an unknown target from an empty set. */
+  gapLabel?: GapLabel;
+  targetUncertain?: true;
   quoteId: QuoteId;
   aspect: IssueAspect;
   /** Turn of the first published AI hold or repair on this gap. Absent until the gap has been raised in public. */
@@ -36,6 +45,7 @@ export type IssueGap = Readonly<{
 }>;
 export type TrialIssue = EvidenceIssue & Readonly<{
   attempts: readonly TrialAttempt[];
+  adjustments?: readonly V38Judgment[];
   resolution: IssueResolution | null;
   parentCoverage: readonly ParentCoverage[];
   gap?: IssueGap;
@@ -47,6 +57,7 @@ export type TrialMemory = Readonly<{
   naming: NamingLedger;
 }>;
 export type TrialUpdates = Readonly<{
+  adjustments?: readonly V38Judgment[];
   newIssues?: readonly (EvidenceIssue & Readonly<{ gap?: IssueGap }>)[];
   /** First public raising of a suspected gap (published hold or repair). */
   disclosures?: readonly Readonly<{ issueId: string; turn: number }>[];
@@ -69,12 +80,15 @@ function copyOrigin(origin: TrialOrigin): TrialOrigin {
 }
 
 function copyAttempt(attempt: TrialAttempt): TrialAttempt {
-  const base = { id: attempt.id, turn: attempt.turn, evidence: Object.freeze([...attempt.evidence]) };
+  const base = { id: attempt.id, turn: attempt.turn, evidence: Object.freeze([...attempt.evidence]),
+    ...(attempt.executedAs && { executedAs: attempt.executedAs }) };
   if (attempt.kind === 'carry') {
     return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin), destination: Object.freeze({ ...attempt.destination }) });
   }
   if (attempt.kind === 'hold') return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
-  if (attempt.kind === 'practical' && attempt.origin) return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
+  if ((attempt.kind === 'practical' || attempt.kind === 'in_progress') && attempt.origin) {
+    return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
+  }
   return Object.freeze({ ...base, kind: attempt.kind });
 }
 
@@ -103,6 +117,18 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
   }
   for (const { issueId, quoteIds } of updates.evidence ?? []) {
     update(issueId, issue => ({ evidence: Object.freeze([...new Set([...issue.evidence, ...quoteIds])]) }));
+  }
+  // Pair only a previously published action, before appending the actions of this publication.
+  for (const row of updates.adjustments ?? []) {
+    const { attempt } = row;
+    if (!attempt) continue;
+    update(row.issueId, issue => {
+      if (!issue.attempts.some(a => a.id === attempt.id && a.turn === attempt.turn)) return {};
+      const saved = Object.freeze({ ...row, attempt: Object.freeze({ ...attempt }),
+        response: Object.freeze({ ...row.response, links: Object.freeze(row.response.links.map(link => Object.freeze({ ...link }))) }) });
+      const previous = (issue.adjustments ?? []).filter(other => other.attempt?.id !== attempt.id);
+      return { adjustments: Object.freeze([...previous.slice(-1), saved]) };
+    });
   }
   for (const { issueId, attempt } of updates.attempts ?? []) {
     update(issueId, issue => issue.attempts.some(item => item.id === attempt.id)
@@ -175,6 +201,8 @@ export type TrialAttemptFact = Readonly<{
 }>;
 export type IssueTrialFacts = Readonly<{
   issueId: string;
+  gap?: IssueGap;
+  adjustments?: readonly V38Judgment[];
   attempts: readonly TrialAttemptFact[];
   lastWork: TrialAttempt | null;
   otherWorkSinceLast: readonly Readonly<{ issueId: string; attemptId: string; turn: number }>[];
@@ -194,5 +222,6 @@ export function issueTrialFacts(memory: TrialMemory, issueId: string, qa: readon
   const otherWorkSinceLast = lastWork ? memory.issues.flatMap(row => row.id === issueId ? [] : row.attempts
     .filter(attempt => attempt.kind !== 'observation' && attempt.kind !== 'hold' && attempt.kind !== 'carry' && attempt.turn > lastWork.turn)
     .map(attempt => ({ issueId: row.id, attemptId: attempt.id, turn: attempt.turn }))) : [];
-  return { issueId, attempts, lastWork, otherWorkSinceLast, parentCoverage: currentParentCoverage(issue, memory.naming) };
+  return { issueId, attempts, lastWork, otherWorkSinceLast, parentCoverage: currentParentCoverage(issue, memory.naming),
+    ...(issue.gap?.gapLabel && { gap: issue.gap }), ...(issue.adjustments && { adjustments: issue.adjustments }) };
 }

@@ -26,6 +26,9 @@ import type { PlanStateMode } from "./plan.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
 import type { V38Context } from "./v38-variant.ts";
+import { orientationGuide } from "./options.ts";
+import { v38ProgressQuestions } from "./transition-v38.ts";
+import type { V38Judgment } from "./transition-v38.ts";
 
 export type RecognitionInput = Readonly<{
   task: string;
@@ -70,13 +73,16 @@ export type RecognizedPrestage = Readonly<{
 
 export type PrestageResult = RecognizedPrestage | Readonly<{ status: "unavailable"; evidence: EvidenceTable }>;
 export type ReplyDuty = Readonly<{ quoteId: QuoteId; kind: "answer" | "clarify" | "uncertain" }>;
-export type ProgressJudgment = Readonly<{ issueId: string; actual: string; continueHere: string; benefitElsewhere: string }>;
+export type ProgressJudgment = V38Judgment | Readonly<{
+  issueId: string; actual: string; continueHere: string; benefitElsewhere: string; transition?: never;
+}>;
 
-export function replyQuestions(evidence: EvidenceTable) {
+export function replyQuestions(evidence: EvidenceTable, v38?: V38Context) {
   const rows = evidence.currentHuman.map((quoteId, index) => ({
     name: `reply_${index}`,
     menu: choiceSet<ReplyDuty | null>(
-      `公開の引用 ${quoteId} について、相手への直接の返答が必要かを選んでください。論点の保留・持ち越しとは独立です。`,
+      `公開の引用 ${quoteId} について、相手への直接の返答が必要かを選んでください。論点の保留・持ち越しとは独立です。` +
+        (v38 ? "説明の中の問いも含め、直接の問いを含む該当部分で選びます。発話全体では、部分の引用が拾わなかった問いだけを扱ってください。" : ""),
       [
         ["none", "直接答えるべき問いや確認の求めはない。", null],
         ["answer", "相手からの問いに、分かる範囲で直接答える。", { quoteId, kind: "answer" }],
@@ -122,6 +128,7 @@ function progressQuestions(input: RecognitionInput) {
     Object.entries(here).flatMap(([continueHere, first]) => Object.entries(elsewhere).map(([benefitElsewhere, second]) =>
       [`${continueHere}__${benefitElsewhere}`, `${first} ${second}`, { continueHere, benefitElsewhere }] as const)),
   );
+  if (input.v38) return v38ProgressQuestions(input.v38.variant, rows, outlook, input.memory);
   return {
     questions: Object.fromEntries(rows.flatMap(({ id }, index) => [
       [`progress_${index}`, { type: "choice", instructions: `論点 ${id} で実際に得られた進展を公開の事実から選ぶ。候補や手番の数だけでは判断しない。`, criteria: actual }],
@@ -206,12 +213,12 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   }
   const asked: EvidenceTable = { ...modelEvidence, existingIssues: askedIssues };
   const attention = enumerateAttentionChoices(figures);
-  const localGaps = input.agreedFixes ? buildLocalGapQuestions(asked) : null;
+  const localGaps = input.agreedFixes ? buildLocalGapQuestions(asked, input.v38) : null;
   const relations = buildIssueRelationQuestions(asked, localGaps?.routedQuotes);
-  const projected = projectProgressInput(askedProgress, modelEvidence, input.publicTurns ?? []);
+  const projected = projectProgressInput(askedProgress, modelEvidence, input.publicTurns ?? [], undefined, input.v38);
   const relinks = buildSavedRelinkQuestions(asked, projected);
-  const requests = buildHumanRequestQuestions(asked, figures);
-  const replies = replyQuestions(evidence);
+  const requests = buildHumanRequestQuestions(asked, figures, input.v38);
+  const replies = replyQuestions(evidence, input.v38);
   const progress = progressQuestions({ ...input, evidence: asked });
   const reobservation = buildReobservationQuestion(input);
   const qa = buildQaMenu(evidence);
@@ -234,7 +241,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       questions: {
         [`resolve_${index}`]: {
           type: "choice",
-          instructions: `論点 ${id} が公開の根拠で解消したかを選ぶ。解消したなら、共通の根拠表で示す実際の公開根拠を選ぶ。まだ解消していないなら none。`,
+          instructions: `論点 ${id} が公開の根拠で解消したかを選ぶ。解消したなら、共通の根拠表で示す実際の公開根拠を選ぶ。まだ解消していないなら none。` +
+            (input.v38 ? "同じ対象の共有と見立てや名称の一致は別々に判断してください。" : "") +
+            (input.v38?.orientation === "differs" ? orientationGuide : ""),
           criteria: { none: "解消していない。", ...Object.fromEntries(Object.entries(bases).map(([label, ids]) => [label, ids.join(" と ")])) },
         } satisfies ChoiceQuestion,
         ...(savedQuotes.length && { [`resolve_saved_quote_${index}`]: {
@@ -336,6 +345,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   for (const row of resolveRows) for (const field of Object.keys(row.questions)) issueByField.set(field, row.id);
   for (const row of coverageRows) issueByField.set(row.field, row.id);
   for (const [index, row] of askedIssues.entries()) {
+    if (input.v38) issueByField.set(`transition_${index}`, row.id);
     for (const prefix of ["relink_saved", "progress", "outlook", "hold_binding", "practical_binding"]) issueByField.set(`${prefix}_${index}`, row.id);
   }
   const namingByField = new Map(namingQuestions.map(row => [row.name, row.figureId]));
@@ -469,7 +479,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const sameFigures = (first: readonly string[], second: readonly string[]) =>
       first.length === second.length && [...first].sort().join("\u0000") === [...second].sort().join("\u0000");
     const joined: IssueEvidenceLink[] = [];
-    const newIssues = readNewIssues(updated, gaps as Partial<Record<LocalIssueId, string>>, aspects as Partial<Record<LocalIssueId, string>>, targets).filter(found => {
+    const newIssues = readNewIssues(updated, gaps as Partial<Record<LocalIssueId, string>>, aspects as Partial<Record<LocalIssueId, string>>, targets, input.v38).filter(found => {
       if (input.agreedFixes || input.disableAutoMerge || !found.figures || found.figures.length < 2) return true;
       const existing = memory.issues.find(issue => !resolved.has(issue.id) && issueStatus(issue, namingLedger) === "open" &&
         sameFigures(issue.figures, found.figures!));
@@ -488,9 +498,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       attention: selectedAttention,
       referents: { status: "recorded", throughTurn: updated.throughTurn, values, unknown },
       newIssues,
-      requests: requests.decode(choices),
+      requests: requests.decode(choices, localDisposition?.continuations),
       replies: replies.decode(choices),
-      judgments: progress.decode(choices),
+      judgments: progress.decode(choices, updated),
       reobserve: reobservation?.byLabel[choices.reobserve] ?? null,
       resolutions, naming: ordered, namingLedger, parentCoverage,
     };

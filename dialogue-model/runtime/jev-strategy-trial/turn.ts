@@ -14,6 +14,7 @@ import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa }
 import { captureGeneration, readTrialGeneration } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
+import type { V38Judgment } from "./transition-v38.ts";
 import { issuePlanId } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import { projectExecution } from "./intervention.ts";
@@ -181,7 +182,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   function addAttempt(issueId: string, action: Omit<Extract<TrialAttempt, { kind: "hold" }>, "id" | "turn" | "evidence"> |
     Omit<Extract<TrialAttempt, { kind: "carry" }>, "id" | "turn" | "evidence"> |
     Readonly<{ kind: "practical"; origin: TrialOrigin }> |
-    Readonly<{ kind: "in_progress" | "repair_now" | "consult" | "revisit" | "observation" }>,
+    Readonly<{ kind: "in_progress"; origin?: TrialOrigin }> |
+    Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation"; executedAs?: TrialAttempt["executedAs"] }>,
   quoteIds: readonly QuoteId[]): void {
     attempts.push({ issueId, attempt: { id: `attempt_${turn}_${attempts.length + 1}`, turn, evidence: quoteIds, ...action } });
   }
@@ -194,7 +196,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   function record({ subject, action }: ExecutedIssue): void {
     if (action.kind === "no_issue" || action.kind === "unrelated_this_turn") return;
     const { id, figures, point, evidence: sources } = subject;
-    if (subject.ref.kind === "local") newIssues.set(id, { id, figures, point, evidence: sources, ...(subject.gap && { gap: subject.gap }) });
+    if (subject.ref.kind === "local") newIssues.set(id, { id, figures, point, evidence: sources,
+      ...(subject.gap && { gap: generationContext.v38 && subject.targetUncertain ? { ...subject.gap, targetUncertain: true } : subject.gap }) });
     if ((action.kind === "hold" && action.origin.kind === "ai") || action.kind === "repair_now" || action.kind === "repair_before_revisit" || action.kind === "practical") raised.add(id);
     if (action.kind === "resolve") {
       resolutions.push({ issueId: id, resolution: { turn, evidence: action.evidence } });
@@ -212,7 +215,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
         action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
     } else if (action.kind === "repair_now" || action.kind === "repair_before_revisit" || action.kind === "confirm_request") {
       const extra = action.kind === "confirm_request" ? action.quoteId : "correctBefore" in action ? action.correctBefore : undefined;
-      addAttempt(id, { kind: "repair_now" }, extra ? [...sources, extra] : sources);
+      addAttempt(id, { kind: "repair_now", ...(generationContext.v38 && action.kind !== "repair_now" && { executedAs: action.kind }) },
+        extra ? [...sources, extra] : sources);
     } else if (action.kind === "practical") {
       addAttempt(id, action, action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
     } else if (action.kind === "consult" || action.kind === "in_progress") {
@@ -225,13 +229,16 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     if (local && !newIssues.has(destinationId)) {
       newIssues.set(destinationId, {
         id: destinationId, point: evidence.quotes[local.quoteId]!.text, figures: local.figures ?? [], evidence: local.evidence,
-        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect },
+        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect,
+          ...(generationContext.v38 && local.gapLabel && { gapLabel: local.gapLabel }),
+          ...(generationContext.v38 && local.figures === null && { targetUncertain: true }) },
       });
     }
   }
   if (destinationId && (prior.issues.some(issue => issue.id === destinationId) || newIssues.has(destinationId))) {
     const sources = root.kind === "human" ? root.origin.evidence : [];
-    addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress" }, sources);
+    addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
+      ...(generationContext.v38 && root.kind === "human" && { origin: root.origin }) }, sources);
   }
   if (execution.arrival?.kind === "issue") record(execution.arrival.issue);
 
@@ -265,6 +272,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
       attempts, resolutions, parentCoverage: execution.parentCoverage,
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
+      ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
     }),
   };
 }
@@ -310,7 +318,7 @@ export function createTrialTurns(
     const extract = ports.extractSemanticUnits;
     return (await Promise.all(human.map(async turn => {
       if (!extract) return fallbackSemanticUnits(turn, semanticOptions);
-      const result = await extractSemanticUnits(turn, turns, extract, { ...semanticOptions, signal });
+      const result = await extractSemanticUnits(turn, turns, extract, { ...semanticOptions, signal }, v38);
       return result.guard ? [...result.units, result.guard] : result.units;
     }))).flat();
   }
