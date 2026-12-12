@@ -36,6 +36,7 @@ import { parseSemanticUnits } from './semantic-units.ts';
 import type { SemanticUnit } from './semantic-units.ts';
 import { textBoundary } from './terra-history-window.ts';
 import { createTrialTurns } from './turn.ts';
+import { v38ChoiceLabels, v38DecisionTrace, v38PrestageTrace } from './turn.ts';
 import type { TrialTurnPorts, TrialTurnState } from './turn.ts';
 
 const TASK = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
@@ -516,13 +517,15 @@ export function createV36TurnRuntime(options: Options) {
     }
     const last = input.events.at(-1);
     let trace: object = {};
+    // Kept only in jevTraces. The retry journal and the next turn never consume these fields.
+    const research: Record<string, unknown> = {};
     let traceRecorded = false;
     function recordTrace() {
       traceRecorded = true;
       const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started } };
       attempts.push(saved);
-      options.onJevTurnTrace?.(saved);
+      options.onJevTurnTrace?.(v38 ? { ...saved, variant: v38.variant, orientation: v38.orientation, research } : saved);
     }
     try {
       const state = validate(input.privateState, input.events);
@@ -540,9 +543,11 @@ export function createV36TurnRuntime(options: Options) {
       const semanticUnits = cache.journal.semanticUnits ??
         await measured('semanticUnits', 'extract_units', () => stages.prepareSemanticUnits(turns, input.signal));
       if (!cache.journal.semanticUnits) await updateFlight(active, { semanticUnits });
+      if (v38) research.units = semanticUnits.map(({ id, kind, source }) => ({ id, kind, source }));
       const prepared = cache.prepared ??= await measured('prestage', 'prestage', () => runtime!.prepareTurn({ task: v38 ? v38Task(v38.orientation) : TASK,
         publicTurns: turns, semanticUnits, signal: input.signal, ...(state.trialState && { priorState: state.trialState }),
         ...(state.pendingEvidence?.status === 'assessed' && { publicEvidence: { quotes: state.pendingEvidence.quotes } }) }));
+      if (v38) research.prestage = v38PrestageTrace(prepared);
       const route = (cache.route ??= await measured('plan', 'plan', () => stages.planRoute(prepared, input.signal))) as
         Awaited<ReturnType<Stages['planRoute']>> & PlanPageMetadata;
       const routeMetadata = { planPageCount: route.pageCount,
@@ -551,6 +556,7 @@ export function createV36TurnRuntime(options: Options) {
           pagedEliminatedLabels: route.pagedEliminatedLabels, summaryFinalistComparison: route.summaryFinalistComparison }),
       };
       trace = routeMetadata;
+      if (v38) research.routeChoices = v38ChoiceLabels(route.answers);
       const details = (cache.details ??= await measured('planDetails', 'plan_details', () => stages.planDetails(prepared, route.answers, input.signal))) as
         Awaited<ReturnType<Stages['planDetails']>> & PlanPageMetadata;
       trace = { ...routeMetadata, planPageCount: route.pageCount + details.pageCount,
@@ -559,7 +565,13 @@ export function createV36TurnRuntime(options: Options) {
           summaryFinalistComparison: routeMetadata.summaryFinalistComparison || details.summaryFinalistComparison }),
       };
       const selected = stages.decodeStagedPlan(prepared, route.answers, details.answers);
-      const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal));
+      if (v38) research.detailChoices = v38ChoiceLabels(details.answers);
+      const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
+        v38 ? projection => {
+          Object.assign(research, v38DecisionTrace(selected, projection));
+          trace = { ...trace, intervention: projection.changes, naming: selected.plan.naming };
+        } : undefined));
+      if (v38 && generated.historyWindow) research.historyWindow = generated.historyWindow;
       const { published, projection, generation } = generated;
       input.signal?.throwIfAborted();
       const { root, issues } = projection.execution;

@@ -83,6 +83,7 @@ export type TrialTurnPorts = Readonly<{
 export type PreparedTurn = Readonly<{
   prestageRequest: JevChoiceInput;
   prestageAnswers: unknown;
+  prestagePaging?: Omit<Awaited<ReturnType<typeof boundedJevAnswers>>, "answers">;
   /** Present only when open issues exceeded the question limit and were sorted by a separate call first. */
   triage?: Readonly<{ requests: readonly JevChoiceInput[]; answers: unknown }>;
   recognition: PrestageResult;
@@ -155,6 +156,100 @@ function ownFact(figureId: FigureId, issue: string, turn: number, fits: readonly
     description: issue, fits, misfits, status: "current", source: "reobservation",
     triggerTurn: turn, publiclyStated: null, updatedTurn: turn,
   };
+}
+
+// Research-only projections. Keep selected labels and references, never the prompt, reasoning or a second transcript.
+export function v38ChoiceLabels(answers: unknown) {
+  return Object.fromEntries(Object.entries(answers ?? {}).flatMap(([field, value]) =>
+    value && typeof value === "object" && "choice" in value && typeof value.choice === "string" ? [[field, value.choice]] : []));
+}
+
+export function v38PrestageTrace(prepared: PreparedTurn) {
+  const { recognition, triage, observation, prestageAnswers, planStateMode } = prepared;
+  const { evidence } = recognition;
+  return {
+    status: recognition.status, planStateMode,
+    ...(prepared.prestagePaging && { paging: prepared.prestagePaging }),
+    ...(triage && { triage: v38ChoiceLabels(triage.answers), triagePages: triage.requests.length }),
+    choices: v38ChoiceLabels(prestageAnswers),
+    candidates: evidence.localIssues.map(({ id, quoteId }) => ({ id, quoteId })),
+    existing: evidence.existingIssues.map(({ id, figures, evidence }) => ({ id, figures, evidence })),
+    links: evidence.links,
+    ...(recognition.status === "ok" && {
+      newIssues: recognition.newIssues.map(issue => ({ ...issue,
+        issueId: issuePlanId({ kind: "local", id: issue.id }, evidence.throughTurn) })),
+      attention: recognition.attention, referents: recognition.referents, judgments: recognition.judgments,
+      requests: recognition.requests, replies: recognition.replies, resolutions: recognition.resolutions,
+      parentCoverage: recognition.parentCoverage, reobserve: recognition.reobserve,
+    }),
+    observation: observation.status === "updated" ? {
+      status: observation.status, updates: observation.updates.map(({ id, triggerQuoteIds }) => ({ id, triggerQuoteIds,
+        // Reference the append-only entry instead of copying its question and observation.
+        index: (prepared.generationContext.observationMemo.figures.find(row => row.id === id)?.reobservations.length ?? 0) - 1 })),
+    } : observation,
+  };
+}
+
+export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution) {
+  const { plan, frame, branch, inactive } = selected;
+  const { execution } = projection;
+  const issue = ({ subject, action }: DecodedPlan["plan"]["issues"][number] | ExecutedIssue) => ({
+    id: subject.id, figures: subject.figures, evidence: subject.evidence, gap: subject.gap,
+    targetUncertain: subject.targetUncertain, action,
+  });
+  const movement = (root: ExecutionPlan["root"]) => root.kind === "advance"
+    ? root.destination.kind === "partner_choice" ? "prompt_partner_choice" : "start_independent_work"
+    : root.kind;
+  const { arrival } = plan;
+  const after = execution.arrival;
+  return {
+    plan: {
+      frame, branch, inactive, root: plan.root, movement: movement(plan.root), destinationIssueId: plan.destinationSubject?.id,
+      issues: plan.issues.map(issue), ...(plan.severity && { severity: plan.severity }), close: plan.close, confirmDirection: plan.confirmDirection,
+      arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
+    },
+    execution: {
+      root: execution.root, movement: movement(execution.root), destinationIssueId: execution.destinationSubject?.id,
+      issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
+      arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
+    },
+  };
+}
+
+type SettlementState = {
+  judgments: readonly { turnIndex: number; lastEventId: string; status: string;
+    jevTurn: { attemptNumber: number }; aiPublic: { aiSeq: number }; extractionFailure?: string }[];
+  trialState: TrialTurnState | null;
+};
+
+/** Join only queue commits to the public event. Prompting, starting work and free boundaries are rated offline. */
+export function settleV38Publications<T extends { status: string; turnIndex: number | null; lastEventId: string | null;
+  attemptNumber: number; publication?: unknown }>(traces: readonly T[], state: SettlementState) {
+  const commits = new Map(state.judgments.filter(row => row.status === "committed").map(row => [row.jevTurn.attemptNumber, row]));
+  const memory = state.trialState?.memory;
+  const attempts = new Map<number, { issueId: string; attemptId: string }[]>();
+  for (const issue of memory?.issues ?? []) for (const attempt of issue.attempts) {
+    const rows = attempts.get(attempt.turn) ?? [];
+    rows.push({ issueId: issue.id, attemptId: attempt.id });
+    attempts.set(attempt.turn, rows);
+  }
+  function publicReference(commit: SettlementState["judgments"][number]) {
+    const turn = commit.aiPublic.aiSeq;
+    return {
+      eventId: `event-${turn}`, attemptNumber: commit.jevTurn.attemptNumber, attempts: attempts.get(turn) ?? [],
+      agreements: memory?.naming.agreements.filter(row => row.turn === turn).map(({ proposal, mode, evidenceQuoteId }) =>
+        ({ figureId: proposal.figureId, name: proposal.name, proposedBy: proposal.proposedBy,
+          proposalQuoteId: proposal.quoteId, mode, evidenceQuoteId })) ?? [],
+      ...(commit.extractionFailure && { extractionFailure: commit.extractionFailure }),
+    };
+  }
+  type Settled = Omit<T, "publication"> & { publication?: ReturnType<typeof publicReference> };
+  return traces.map<Settled>(({ publication: _previous, ...trace }) => {
+    const commit = commits.get(trace.attemptNumber);
+    if (trace.status !== "committed" || !commit || trace.turnIndex !== commit.turnIndex || trace.lastEventId !== commit.lastEventId) return trace;
+    commits.delete(trace.attemptNumber);
+    return { ...trace, publication: publicReference(commit) };
+  });
 }
 
 function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published: PublicTurn, generated: TrialGenerationOutput): TrialTurnState {
@@ -410,6 +505,7 @@ export function createTrialTurns(
     let front = prepareJevRecognition(recognitionInput);
     const prestageOptions = { timeoutMs: approval.timeouts.decisionMs, signal };
     let triage: PreparedTurn["triage"];
+    let prestagePaging: PreparedTurn["prestagePaging"];
     let prestageAnswers: unknown = null;
     let recognition: PrestageResult;
     try {
@@ -424,8 +520,11 @@ export function createTrialTurns(
         triage = { requests: sorting.requests, answers: merged };
       }
       const call = callJev("prestage", prestageOptions);
-      prestageAnswers = planStateMode === "compact_with_evidence" && jevLimitEvent(front.request)
-        ? (await boundedJevAnswers(front.request, call, front.scope)).answers : await sendJev(front.request, call);
+      if (planStateMode === "compact_with_evidence" && jevLimitEvent(front.request)) {
+        const { answers, ...paging } = await boundedJevAnswers(front.request, call, front.scope);
+        prestageAnswers = answers;
+        if (v38) prestagePaging = paging;
+      } else prestageAnswers = await sendJev(front.request, call);
       recognition = front.decode(prestageAnswers);
     } catch (error) {
       if (strictPrestage) throw error;
@@ -473,6 +572,7 @@ export function createTrialTurns(
     }, task, publicTurns);
     return {
       ...staged, prestageRequest: front.request, prestageAnswers, ...(triage && { triage }), planRequest: staged.plan.request, observation,
+      ...(prestagePaging && { prestagePaging }),
       progressSha256: researchHash(progress), namingAuthority, planStateMode,
       attentionChange: recognition.status === "ok" ? describeAttentionChange(previousAttention, recognition.attention) : null,
     };
@@ -536,8 +636,10 @@ export function createTrialTurns(
     return { generation: v38 ? settleNaming(result, state.memory.naming, execution.naming, published.turn) : result, published, state };
   }
 
-  async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal) {
+  async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal,
+    onProjection?: (projection: ProjectedExecution) => void) {
     const projection = projectExecution(selected.plan, strategy);
+    if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
     const generation = await generateForRequest(request, signal);
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");

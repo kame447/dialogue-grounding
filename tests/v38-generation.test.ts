@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildEvidenceTable } from "../dialogue-model/runtime/jev-strategy-trial/evidence.ts";
+import { captureGeneration } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
+import type { GenerationContext } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
+import { noRequests } from "../dialogue-model/runtime/jev-strategy-trial/human-requests.ts";
+import { projectExecution } from "../dialogue-model/runtime/jev-strategy-trial/intervention.ts";
+import { emptyNamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
+import type { PlanSubject, TrialPlan } from "../dialogue-model/runtime/jev-strategy-trial/plan.ts";
+import { buildRotationMemoryComparisonIndex } from "../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts";
+import { V38_DEFAULT_VARIANT } from "../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts";
+import type { V38Context, V38Variant } from "../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts";
+import type { Strategy } from "../dialogue-model/runtime/v26/contract.ts";
+import { anchors, observationMemo, ownImage, slots } from "./support/v26-scenarios/fixtures.ts";
+
+const question = "先の数とどこでつながるかを教えて。";
+const partner = "翼に見えるよ。";
+const publicTurns = [{ turn: 1, speaker: "human", text: question }, { turn: 2, speaker: "human", text: partner }] as const;
+const first = `q_1_0_${question.length}` as const;
+const second = `q_2_0_${partner.length}` as const;
+const x: PlanSubject = { id: "x", ref: { kind: "existing", id: "x" }, figures: [slots[0]], point: question, evidence: [first] };
+const y: PlanSubject = { id: "y", ref: { kind: "existing", id: "y" }, figures: [slots[1]], point: partner, evidence: [second] };
+const context: GenerationContext = {
+  agreedFixes: true, task: "図形の名前を決めよう。", publicTurns, own: { ownImage, ownAnchors: anchors },
+  observationMemo, comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo), naming: emptyNamingLedger(),
+  recognition: { status: "unavailable", evidence: buildEvidenceTable({ publicTurns, existingIssues: [x, y] }) },
+};
+const ai = { kind: "ai" } as const;
+const hold = { kind: "hold", origin: ai, ifRefused: "repair_now" } as const;
+const repair = { subject: x, action: { kind: "repair_now" } } as const;
+const base: TrialPlan = {
+  root: { kind: "stay" }, requests: noRequests, arrival: null, replies: [{ quoteId: first, kind: "answer" }],
+  confirmDirection: false, waitingIssueCount: 0, revisitOpportunity: false, naming: [], parentCoverage: [], close: "continue",
+  issues: [repair, { subject: y, action: hold }],
+  severity: { x: { reason: "premise_of_other_answers", quoteId: first }, y: { reason: "both", quoteId: second } },
+};
+function render(plan = base, strategy: Strategy = "bypass-enabled", variant: Partial<V38Variant> = {}, orientation: V38Context["orientation"] = "same") {
+  const { execution } = projectExecution(plan, strategy);
+  const request = captureGeneration({ ...context, v38: { orientation, variant: { ...V38_DEFAULT_VARIANT, severity: "reasons", ...variant } } }, execution);
+  const payload = JSON.parse(String(request.messages.filter(row => row.role === "user").at(-1)!.content));
+  return { request, common: String(request.messages[0].content), payload, rows: payload.論点への指示 };
+}
+
+test("T7/T9: answer the full question, distribute emphasis, and start the next task only at a free boundary", () => {
+  const { common, payload } = render();
+  assert.match(common, /具体的に聞かれたこと.*必要な内容を先に答え.*特徴一つ程度.*上限ではありません/);
+  assert.match(common, /誤った名前.*ほかの返答の前提.*ほかの点にも指示に沿った短い反応/);
+  assert.match(common, /ただし、この返信で名前が決まり、今扱うべき未決がなく、まだ作業が残り、相手が次を始めていない場合に限り.*次の作業を切り出し/);
+  assert.doesNotMatch(common, /回転|向きの違い|割程度|[%％]/);
+  assert.match(render(base, "bypass-enabled", {}, "differs").common, /回転で変わらない.*自分の画面に限.*別の図形に当てはめない/);
+  assert.equal(payload.直接の返答[0].公開の問い.text, question);
+  assert.match(payload.直接の返答[0].指示, /先に.*直接答える/);
+});
+
+for (const subject of [y, { ...y, figures: [] }, { ...y, figures: [], targetUncertain: true as const }]) {
+  test(`T7/T12: only the AI hold instruction changes, candidates=${subject.figures.length}, unknown=${!!subject.targetUncertain}`, () => {
+    const plan = { ...base, issues: [repair, { subject, action: hold }] };
+    const current = render(plan);
+    const control = render(plan, "bypass-enabled", { expression: "v37" });
+    const oldRequest = captureGeneration(context, projectExecution(plan, "bypass-enabled").execution);
+    const old = JSON.parse(String(oldRequest.messages.at(-1)!.content));
+    assert.equal(control.rows[1].指示, old.論点への指示[1].指示);
+    const instruction = current.rows[1].指示;
+    assert.match(instruction, /同定・理解・一致・不一致・採用は決めず.*新しい特徴や候補数、質問、確認、説明の催促を加えない.*暗に説明を求めることも避け/);
+    assert.doesNotMatch(instruction, /言いさし|…|考え中/);
+    if (subject.figures.length) assert.match(instruction, /観察で裏付けられる範囲.*留保つき.*候補があるだけで同意しない/);
+    else assert.match(instruction, /相手が示した内容だけ.*手元にそれらしい一枚がある、対象が分かった、とは言わない/);
+    control.rows[1].指示 = instruction;
+    assert.equal(JSON.stringify(control.payload), JSON.stringify(current.payload));
+    assert.deepEqual(control.request.messages.slice(0, -1), current.request.messages.slice(0, -1));
+  });
+}
+
+test("T7/T12: reason follows the repair and does not change the instruction on the other point", () => {
+  const enabled = render();
+  const replaced = render(base, "repair-first");
+  assert.deepEqual(enabled.rows[0], replaced.rows[0]);
+  assert.match(enabled.rows[0].説明配分の理由, /ほかの回答の前提/);
+  assert.equal("説明配分の理由" in enabled.rows[1], false);
+  assert.match(replaced.rows[1].説明配分の理由, /誤命名.*前提/);
+  assert.equal(replaced.rows[0].指示, replaced.rows[1].指示);
+  assert.match(replaced.rows[0].指示, /説明のたびに確認を足さず.*通じなかった聞き方.*繰り返さない/);
+  const direct = { ...base, issues: [repair, { subject: y, action: repair.action }] };
+  assert.match(render(direct).common, /どの手番でも指示のある点はその通り扱い、指示のない先送りや別の作業への移行の提案・促しを足さない/);
+  assert.match(replaced.rows[0].指示, /分かっている違いと自分の側で言える範囲を示し/);
+  assert.equal(JSON.stringify(replaced.request), JSON.stringify(render(direct).request));
+  const reverse = render({ ...direct, issues: [...direct.issues].reverse() });
+  assert.deepEqual(reverse.rows.reverse(), replaced.rows);
+  const control = render(direct, "repair-first", { severity: "emphasis_only" });
+  assert.equal(control.common, replaced.common);
+  assert.doesNotMatch(JSON.stringify(control.request), /説明配分の理由|premise_of_other_answers/);
+  assert.doesNotMatch(JSON.stringify(replaced.request), /repair-first|bypass-enabled|ifRefused|severity|premise_of_other_answers/);
+});
+
+test("T7/T12: human holds and practical agreement receive no AI hold wording or repair reason", () => {
+  for (const action of [{ kind: "hold", origin: { kind: "human", requestId: "requested", evidence: [second] } },
+    { kind: "practical", origin: ai }] as const) {
+    const plan = { ...base, issues: [repair, { subject: y, action }] };
+    const current = render(plan);
+    assert.equal(JSON.stringify(current.request), JSON.stringify(render(plan, "repair-first", { expression: "v37" }).request));
+    assert.doesNotMatch(current.rows[1].指示, /留保つき|言いさし/);
+    assert.equal("説明配分の理由" in current.rows[1], false);
+  }
+});
+
+test("T7/T12: carry starts independent work, and only surviving arrival repairs receive reasons", () => {
+  const plan: TrialPlan = { ...base, root: { kind: "advance", destination: { kind: "issue", issueId: y.id } }, destinationSubject: y,
+    issues: [{ subject: x, action: { kind: "carry", origin: ai, ifRefused: "repair_now" } }],
+    arrival: { kind: "hold", subject: y, dependency: "arrival", action: hold } };
+  const advance = render(plan);
+  assert.match(advance.rows[0].指示, /未決.*独立の作業に実際に着手/);
+  assert.match(advance.payload.次の作業.指示, /提案.*だけで終えず実際に取りかかって/);
+  assert.doesNotMatch(JSON.stringify(advance.payload), /説明配分の理由/);
+  const removed = render(plan, "repair-first");
+  assert.equal(removed.payload.次の作業, undefined);
+  assert.equal(removed.payload.着地後に扱う論点への指示, undefined);
+  assert.deepEqual(removed.rows[0], render().rows[0]);
+  const independent = render({ ...plan, arrival: { kind: "hold", subject: y, dependency: "independent", action: hold } }, "repair-first");
+  assert.deepEqual(independent.payload.独立に扱う論点への指示[0], render(base, "repair-first").rows[1]);
+  const revisit = render({ ...base, issues: [{ subject: x, action: { kind: "repair_before_revisit" } }] });
+  assert.deepEqual(revisit.rows[0], render().rows[0]);
+});

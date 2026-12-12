@@ -31,6 +31,8 @@ import { v26FailedDeferredExtraction } from "../v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
 import { createV36TurnRuntime, MAX_V36_TRANSIENT_AUTO_RETRIES, V36TurnPaused, v36RecordOptions } from "../jev-strategy-trial/participant-runtime.ts";
+import { V38_PARTICIPANT_PROFILE } from "../jev-strategy-trial/contract.ts";
+import { settleV38Publications } from "../jev-strategy-trial/turn.ts";
 
 export const VERSION = 2;
 const SCRIPTED_OPENING = "まず、どの図形から話しましょうか？";
@@ -486,7 +488,8 @@ export async function createNamingTaskV2({
       timing.finishedAtMs ??= now();
       const extractionStatus = assessed.pendingEvidence.status;
       timing.status = extractionStatus === "assessed" ? "complete" : priorFailure ?? "unassessed";
-      deferredCompletion = { privateState: assessed, traceIndex, trace: { ...trace, extractionStatus }, timing, failed: false };
+      deferredCompletion = { privateState: assessed, traceIndex, trace: { ...trace, extractionStatus,
+        ...(v36.participantDialogueProfile === V38_PARTICIPANT_PROFILE && { extractedQuoteIds: assessed.pendingEvidence.quotes }) }, timing, failed: false };
       return finalizeDeferredExtraction(replacePrivateState);
     }
     let pending;
@@ -682,6 +685,7 @@ export async function createNamingTaskV2({
     }
     const privateState = durableQueue.privateState;
     const savedTraces = completion ? jevTraces.map((trace, index) => index === completion.traceIndex ? completion.trace : trace) : jevTraces;
+    const settled = jev && settleJevTurnTraces(savedTraces, privateState);
     const record = {
       recordId, version: VERSION, trialId: trial.trialId, seed, strategy, startedAt, updatedAt: new Date(now()).toISOString(),
       options: { visualAid: false, ...(partObservationVersion ? { partObservationVersion } : {}), ...(openingMode ? { openingMode } : {}), referenceMemory, ...(memoryPruneVersion ? { memoryPruneVersion } : {}), decisionShadow: Boolean(decisionShadowClient), activeDecision: activeDecision?.purpose ?? null, utteranceStyle: style,
@@ -714,7 +718,8 @@ export async function createNamingTaskV2({
       judgments: privateState.judgments, attempts: allAttempts(), ownLedger: privateState.ledger,
       ...(grounding || groundingRecords.length ? { groundingShadow: clone(groundingRecords) } : {}),
       ...(referenceMemory ? { referenceGraph: dialogue.snapshotGraph(privateState) } : {}),
-      ...(jev ? { jevTraces: settleJevTurnTraces(savedTraces, privateState), aiPublicSettlement: clone(aiPublicSettlement),
+      ...(jev ? { jevTraces: v36?.participantDialogueProfile === V38_PARTICIPANT_PROFILE
+        ? settleV38Publications(settled, privateState) : settled, aiPublicSettlement: clone(aiPublicSettlement),
         initialObservation: clone(initialObservation), jevLedger: jev.ledger.snapshot() } : {}),
       humanSubmission, aiSubmission, closed, finalError,
       ...(dialogueInterruption ? { dialogueInterruption } : {}),
