@@ -21,6 +21,10 @@ import type { ProgressFacts } from "./progress.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { GapLabel } from "./memory.ts";
 import { projectV38Judgment } from "./transition-v38.ts";
+import { v38AdvanceCriterion } from "./transition-v38.ts";
+import type { V38Selection } from "./v38-variant.ts";
+import { buildSeverityQuestions } from "./severity-v38.ts";
+import type { V38IssueSeverity } from "./severity-v38.ts";
 
 export type PlanStateMode = "legacy" | "compact_with_evidence";
 
@@ -81,6 +85,7 @@ type RevisitFacts = Readonly<{
 }>;
 export type TrialPlan = RevisitFacts & Readonly<{
   root: PlanRoot;
+  severity?: Readonly<Record<string, V38IssueSeverity>>;
   destinationSubject?: PlanSubject;
   requests: RecognizedRequests;
   issues: readonly IssueSelection[];
@@ -132,12 +137,21 @@ const REVISIT_GUIDE = "再訪は、以前に扱った同じ論点からいった
   "直近の公開発話、evidence.quotes の引用、evidence.links と referents の前段判断、progress.issueFacts の trial にある保留・持ち越し・再訪や他の論点での作業を時系列で照らし合わせる。" +
   "保留だけでは離れたかどうかは決まらない。continues は引用と論点の関係で、人が離れていた論点を今取り上げ直した場合にも成立し得る。";
 
-function revisitContext(publicTurns: readonly PublicTurn[], throughTurn: number) {
+const proposalGuide = "partner_choice は処理上の行き先です。「ほかにする？」と移行を提案しただけでは、公開の場で別の作業に着手したとは確認できません。";
+
+function v38HoldCriterion(selection: V38Selection) {
+  const when = selection === "v37"
+    ? "対象を一図形に絞れていないか、上位の呼び名に進む確信がまだ持てないときで、相手が新しい見え方や説明を一区切りで出した直後に限ります。食い違いが明示された場合や一致の確認を求められた場合は除きます。"
+    : "相手が新しい説明や見立てを一区切りで示した直後で、対象・理解・呼び名について判断が求められているとき、相手が自分から説明を続ければ同じ点の判断がつきそうかを考えます。そう見込める場合に保留を検討します。全く見当がつかない、特定の情報を尋ねる必要がある、食い違いや一致確認が明示された場合は必要な回答や修復を行います。人の求めと実用的な合意はそれぞれの基準で扱います。";
+  return when + "同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）の場合に限ります。すでに実行していれば、新しい説明があっても同じ論点で再び選びません。";
+}
+
+function revisitContext(publicTurns: readonly PublicTurn[], throughTurn: number, v38?: V38Context) {
   const prefix = publicTurns.filter(({ turn }) => turn <= throughTurn);
   const turns = prefix.slice(-8).map(({ turn, speaker, text }) => ({
     turn, speaker, text: text.slice(0, 320), ...(text.length > 320 && { clipped: true }),
   }));
-  return { guide: REVISIT_GUIDE, earlierTurnsOmitted: prefix.length - turns.length, turns };
+  return { guide: REVISIT_GUIDE + (v38 ? proposalGuide : ""), earlierTurnsOmitted: prefix.length - turns.length, turns };
 }
 
 function humanOrigin(quoteId: QuoteId, suffix: string): HumanOrigin {
@@ -383,7 +397,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   const corrections = Object.values(evidence.quotes).flatMap(quote => quote?.speaker === "ai" ? [quote.id] : []);
   const subjectsWithCorrection = new Set<PlanSubject>();
   const fallback = normal ? null : buildUnavailableRequestChoices(evidence);
-  const replies = normal ? null : replyQuestions(evidence);
+  const replies = normal ? null : replyQuestions(evidence, input.v38);
   if (fallback) questions.request_frame = fallback.question;
   if (replies) Object.assign(questions, replies.questions);
 
@@ -401,8 +415,18 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     });
   }
 
-  const P1 = "この点のズレや迷いを解消するため、今ここで確認質問・訂正・言い換え・再説明を行う。そろえようとしている問いが同じならここにとどまる。食い違いが明示された場合も、双方で対象を一図形に絞って共有できており、残る細部の違いを許容して実用上の合意（practical）で進める場合を除き、ここを選ぶ。一致するかの確認を求められている場合もここを選ぶ。";
-  const P3 = "対象を一図形に絞れていないか、上位の呼び名に進む確信がまだ持てないとき。会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
+  const rootCriteria = input.v38 ? {
+    ...ROOT_CRITERIA,
+    stay: ROOT_CRITERIA.stay + "今の同定のための比較は、何枚と見比べても stay に含みます。",
+    advance: v38AdvanceCriterion(input.v38.variant),
+  } : ROOT_CRITERIA;
+  const P1 = input.v38
+    ? "同じ点を解くために、必要な回答・説明・訂正・確認を使い分けて修復を続けます。説明を終えるたびに確認を足さず、伝わらなかった聞き方は変えます。一致の確認を求められたら答えます。食い違いが明示された場合も、対象を一図形に絞って共有し、残る細部の違いを許容して実用上の合意（practical）で進める場合を除き、ここを選びます。"
+    : "この点のズレや迷いを解消するため、今ここで確認質問・訂正・言い換え・再説明を行う。そろえようとしている問いが同じならここにとどまる。食い違いが明示された場合も、双方で対象を一図形に絞って共有できており、残る細部の違いを許容して実用上の合意（practical）で進める場合を除き、ここを選ぶ。一致するかの確認を求められている場合もここを選ぶ。";
+  const holdCriterion = input.v38 ? v38HoldCriterion(input.v38.variant.selection) : "";
+  const P3 = input.v38
+    ? holdCriterion + "具体的に聞かれたことには先に答えます。保留する点では相手の示した説明や見立てに短く反応し、同定・一致・採用の結論、確認の質問、補足の催促は避けます。"
+    : "対象を一図形に絞れていないか、上位の呼び名に進む確信がまだ持てないとき。会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
   const P5 = "双方が対象を1図形に絞って共有できており、残る細部の違いが呼び名を決める妨げにならないとき、その違いを認めて作業に足りる呼び名を提案する。すでに呼び名がある場合は、その名で作業を進めてよいか確かめる。先に判断保留を試す必要はない。";
 
   function issueRow(subject: PlanSubject, root: PlanRoot, requests: RecognizedRequests, field: string, instruction: string) {
@@ -421,7 +445,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       add("unrelated_this_turn", "この手番と無関係の背景の論点。以前の状態を保つ。", { kind: "unrelated_this_turn" });
     } else {
       if (root.kind === "revisit") {
-        add("repair_before_revisit", "再訪の前に、この点のズレや迷いを短く解消する。", { kind: "repair_before_revisit" });
+        add("repair_before_revisit", "再訪の前に、この点のズレや迷いを短く解消する。" + (input.v38 ? P1 : ""), { kind: "repair_before_revisit" });
       } else {
         add("repair_now", P1, { kind: "repair_now" });
       }
@@ -500,7 +524,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
               ["independent", "independent", "着地がなくてもこの手番で独立にこの論点を"],
             ] as const) {
               for (const [ifRefused, description] of ALTERNATIVES) {
-                at.push([`${label}_hold_else_${ifRefused}`, `${text}保留する。保留できない場合は同じ点で${description}。`, {
+                at.push([`${label}_hold_else_${ifRefused}`, `${text}保留する。保留できない場合は同じ点で${description}。${holdCriterion}`, {
                   kind: "hold", subject, dependency, action: { kind: "hold", origin: AI, ifRefused },
                 }]);
               }
@@ -533,7 +557,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
           requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" : "移るという求めを受け止め、行き先を決めつけずに確認する。",
         { kind: "human", destination, origin }));
     } else {
-      branch("stay", ROOT_CRITERIA.stay, STAY);
+      branch("stay", rootCriteria.stay, STAY);
       // What this turn is already about is stay, not a place to move to: its own issues and the figures they concern.
       const involvedFigures = new Set(involvedSubjects.flatMap(subject => subject.figures));
       if (direction.kind !== "close") work.forEach((destination, index) => {
@@ -546,7 +570,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
           ? subject.figures.length === 1 && subject.figures[0] === destination.figureId && !!subject.gap && subject.gap.aspect !== destination.aspect
           : !isDestination(subject, destination));
         if (sources.length && !involvedIssue) {
-          branch(`advance_${index}`, `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`, { kind: "advance", destination }, sources);
+          const description = input.v38 && destination.kind === "partner_choice"
+            ? "一つ以上の未決を残して次の作業を相手に選ぶよう促す場合も、移行として partner_choice を選ぶ。提案だけで別の作業に着手したとは扱わない。"
+            : `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`;
+          branch(`advance_${index}`, description, { kind: "advance", destination }, sources);
         }
         if (atBoundary && destination.kind === "issue" && waiting.some(subject => subject.id === destination.issueId)) {
           branch(`revisit_${index}`, `以前に扱ってからいったん離れた ${targetLabel(destination)} に戻り、解消に取り組む。`, { kind: "revisit", destination });
@@ -555,8 +582,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     }
     const revisitInstruction = " 継続と再訪は state の revisitContext.guide と公開発話を参照して判断する。";
     questions[rootField] = choiceSet(
-      `${premise} この手番の進め方を一つ選ぶ。方略ごとの行き先は state の rootDestinations.${rootField} を参照する。判断保留は未決の具体の点に応じつつ判断を置く場合。相手への直接の返答は別に維持する。行き先とその先の条件付き欄は、それぞれその仮定に沿って答える。${byStrategy.has("revisit") ? revisitInstruction : ""}`,
-      [...byStrategy.keys()].map(kind => [kind, ROOT_CRITERIA[kind], kind]),
+      `${premise} この手番の進め方を一つ選ぶ。方略ごとの行き先は state の rootDestinations.${rootField} を参照する。判断保留は未決の具体の点に応じつつ判断を置く場合。相手への直接の返答は別に維持する。行き先とその先の条件付き欄は、それぞれその仮定に沿って答える。${byStrategy.has("revisit") ? revisitInstruction : ""}${input.v38 ? proposalGuide : ""}`,
+      [...byStrategy.keys()].map(kind => [kind, rootCriteria[kind], kind]),
     ).question;
     for (const [kind, options] of byStrategy) {
       if (kind === "stay") continue;
@@ -650,7 +677,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     onIssues: subjects.map(subject => onIssueFact(subject, memoryIssue(subject.id), involved(subject))),
     destinations,
     rootDestinations: Object.fromEntries([...byScope.values()].map(({ rootField, destinationCriteria }) => [rootField, destinationCriteria])),
-    revisitContext: revisitContext(input.publicTurns ?? [], evidence.throughTurn),
+    revisitContext: revisitContext(input.publicTurns ?? [], evidence.throughTurn, input.v38),
     ...(input.priorPublicTopics?.length && {
       priorPublicTopics: input.priorPublicTopics.filter(topic => evidence.quotes[topic.quoteId]),
     }),
@@ -690,7 +717,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return { frame, requests, branch, chosen };
   }
 
-  function decodeLabels(labels: Readonly<Record<string, string>>): DecodedPlan {
+  function decodeLabels(labels: Readonly<Record<string, string>>, severity?: ReturnType<typeof buildSeverityQuestions>): DecodedPlan {
     const active = new Set<string>();
     const take = (field: string) => {
       active.add(field);
@@ -725,6 +752,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       ? { ...selectedArrival, action: bindHold(selectedArrival.action, selectedArrival.subject) } : selectedArrival;
     const plan: TrialPlan = {
       root: chosen.root,
+      ...(severity && { severity: severity.decode(take) }),
       ...revisitFacts,
       ...(chosen.destinationSubject && { destinationSubject: chosen.destinationSubject }),
       issues,
@@ -805,6 +833,16 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     const detailProgress = compaction?.compacted ? compaction.detailProgress(subjects.filter(subject => worked.has(subject) && involved(subject)).map(subject => subject.id)) : detailState.progress;
     const { guide: _guide, ...revisitContext } = fullContext;
     const targets = subjects.filter(subject => worked.has(subject) && involved(subject));
+    // Count an issue selected as the destination, but not the other issues waiting in the background.
+    // A waiting issue's compact view retains its opening citation only.
+    const severity = input.v38?.variant.severity === "reasons" && fields.size > 0
+      ? buildSeverityQuestions(subjects.filter(subject => (worked.has(subject) && involved(subject)) || subject === chosen.destinationSubject)
+        .map(subject => {
+          const saved = retained?.get(subject.id);
+          return saved ? { id: subject.id, evidence: saved.anchor ? [saved.anchor.id] : [] } : subject;
+        }), evidence, addIssue)
+      : undefined;
+    if (severity) Object.assign(detailQuestions, severity.questions);
     const comparison = narrowComparisonForIssue(input.comparison, {
       candidates: targets.flatMap(subject => subject.figures),
       allFigures: figures,
@@ -818,7 +856,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return {
       request: wireView(fullRequest),
       ...(retained && { fullRequest, waitingEvidence: retained, issueChoices: Object.fromEntries([...issueChoices].map(([field, ids]) => [field, [...ids]])) }),
-      decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }),
+      decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }, severity),
     };
   } };
 }

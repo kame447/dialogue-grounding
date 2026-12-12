@@ -149,6 +149,7 @@ export function buildLocalGapQuestions(evidence: EvidenceTable, v38?: V38Context
   const guide = v38
     ? "相手の発話と自分側の観察・比較を照らし、まだそろっていないズレがあるかを選んでください。対象・特徴・見立て・呼び名を区別します。同定・理解・採否を一緒に判断する場面で、相手の提示と自側の候補を結ぶ根拠が足りなければ、一候補でもその点を拾います。" +
       "段取り・雑談・相づち、素直に一つへ噛み合うやりとり、単なる語探しや命名探索、判断を求められていない個人的な迷い、説明途中の一言だけならズレなしです。同じ一枚を共有できていれば見立ての違いだけで取り違えとはしません。" +
+      "「あとで形も書くね」「いま探してる」のような段取りだけなら普通に受け、既存論点の継続や関連の欄でも背景の未決を勝手に再開しません。" +
       (v38.orientation === "differs" ? orientationGuide : "")
     : newGapChoices.question.instructions;
   const criteria = v38 ? {
