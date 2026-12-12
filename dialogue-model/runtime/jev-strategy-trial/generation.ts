@@ -10,6 +10,7 @@ import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreeme
 import type { HumanAdoptionReport, NamingAuthority, NamingLedger } from "./naming.ts";
 import type { PrestageResult } from "./prestage.ts";
 import { windowTerraHistory } from "./terra-history-window.ts";
+import type { V38Context } from "./v38-variant.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -82,6 +83,8 @@ export type GenerationContext = Readonly<{
   naming: NamingLedger;
   namingAuthority?: NamingAuthority;
   agreedFixes?: boolean;
+  /** Next-version (v38) behaviour only. Absent for v34–v37, whose requests stay byte-identical. */
+  v38?: V38Context;
   historyLimits?: TerraHistoryLimits;
 }>;
 export type TerraGenerationRequest = Readonly<{

@@ -13,6 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
 import { captureGeneration, readTrialGeneration } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
+import type { V38Context } from "./v38-variant.ts";
 import { issuePlanId } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import { projectExecution } from "./intervention.ts";
@@ -274,16 +275,19 @@ export function createTrialTurns(
   }, ports: TrialTurnPorts,
   {
     namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
-    disableAutoMerge = false, agreedFixes, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
+    disableAutoMerge = false, agreedFixes, v38, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
   }: Readonly<{
     namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
     agreedFixes?: boolean;
+    /** Next-version (v38) behaviour; it builds on v37's agreed fixes. */
+    v38?: V38Context;
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
     comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
     jevCallCache?: JevCallCache;
   }> = {},
 ) {
   const { own, approval } = trial;
+  if (v38 && !agreedFixes) throw new TypeError("invalid_v38_options");
   const comparisonFor = (memo: ObservationMemo) => comparisonFromMemo?.(memo) ?? trial.comparisonIndex;
   const figures = own.ownAnchors.map(({ id }) => id);
 
@@ -326,10 +330,10 @@ export function createTrialTurns(
     const comparisonIndex = comparisonFor(observationMemo);
     const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
     const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode,
-      ...(agreedFixes && { agreedFixes }) });
+      ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }) });
     return { ...saved, plan,
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
-        ...(agreedFixes && { agreedFixes }),
+        ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(historyLimits && { historyLimits }) } };
   }
 
@@ -386,7 +390,7 @@ export function createTrialTurns(
 
     const recognitionInput = {
       task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority, disableAutoMerge, planStateMode,
-      ...(agreedFixes && { agreedFixes }),
+      ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
       memory: prior,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],

@@ -18,6 +18,7 @@ import { replyQuestions } from "./prestage.ts";
 import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
+import type { V38Context } from "./v38-variant.ts";
 
 export type PlanStateMode = "legacy" | "compact_with_evidence";
 
@@ -27,6 +28,8 @@ export type PlanInput = Readonly<{
   recognition: PrestageResult;
   namingAuthority?: NamingAuthority;
   agreedFixes?: boolean;
+  /** Next-version (v38) behaviour only. Absent for v34–v37, whose requests stay byte-identical. */
+  v38?: V38Context;
   planStateMode?: PlanStateMode;
   memory: TrialMemory;
   comparison: ComparisonProjection;

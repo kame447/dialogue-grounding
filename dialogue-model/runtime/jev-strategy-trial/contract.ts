@@ -17,17 +17,23 @@ export const V37_PARTICIPANT_PROFILE = "participant_dialogue_v37_jev_strategy";
 export const V37_RUNTIME_VERSION = "dialogue_v37_jev_strategy_v1";
 export const V37_GENERATION_VERSION = "terra_generation_v37_jev_strategy_v1";
 
-export type V36FamilyParticipantProfile = typeof V36_PARTICIPANT_PROFILE | typeof V37_PARTICIPANT_PROFILE;
-export type V36FamilyRuntimeVersion = typeof V36_RUNTIME_VERSION | typeof V37_RUNTIME_VERSION;
+// Next version (provisional internal name v38; the formal version name is undecided). It reuses the v36 state and
+// strategy policy like v37, and is told apart by the runtime and generation versions recorded in every trace.
+export const V38_PARTICIPANT_PROFILE = "participant_dialogue_v38_jev_strategy";
+export const V38_RUNTIME_VERSION = "dialogue_v38_jev_strategy_v1";
+export const V38_GENERATION_VERSION = "terra_generation_v38_jev_strategy_v1";
+
+export type V36FamilyParticipantProfile = typeof V36_PARTICIPANT_PROFILE | typeof V37_PARTICIPANT_PROFILE | typeof V38_PARTICIPANT_PROFILE;
+export type V36FamilyRuntimeVersion = typeof V36_RUNTIME_VERSION | typeof V37_RUNTIME_VERSION | typeof V38_RUNTIME_VERSION;
 
 export function isV36ParticipantProfile(value: unknown): value is typeof V36_PARTICIPANT_PROFILE {
   return value === V36_PARTICIPANT_PROFILE;
 }
 
 export function isV36FamilyParticipantProfile(value: unknown): value is V36FamilyParticipantProfile {
-  return isV36ParticipantProfile(value) || value === V37_PARTICIPANT_PROFILE;
+  return isV36ParticipantProfile(value) || value === V37_PARTICIPANT_PROFILE || value === V38_PARTICIPANT_PROFILE;
 }
 
 export function isV36FamilyRuntimeVersion(value: unknown): value is V36FamilyRuntimeVersion {
-  return value === V36_RUNTIME_VERSION || value === V37_RUNTIME_VERSION;
+  return value === V36_RUNTIME_VERSION || value === V37_RUNTIME_VERSION || value === V38_RUNTIME_VERSION;
 }

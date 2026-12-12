@@ -19,7 +19,9 @@ import { PARTICIPANT_PRODUCTION_PROFILE } from '../web/participant-usage-policy.
 import { isTerraServiceTierPolicy } from '../web/terra-service-tier.ts';
 import { isV36FamilyParticipantProfile, isV36FamilyRuntimeVersion, V34_MEMORY_VERSION, V34_STATE_VERSION, V36_GENERATION_VERSION,
   V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V36_STRATEGY_POLICY, V37_GENERATION_VERSION,
-  V37_PARTICIPANT_PROFILE, V37_RUNTIME_VERSION } from './contract.ts';
+  V37_PARTICIPANT_PROFILE, V37_RUNTIME_VERSION, V38_GENERATION_VERSION, V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } from './contract.ts';
+import { V38_DEFAULT_VARIANT, v38Context } from './v38-variant.ts';
+import type { V38Context, V38Orientation, V38Variant } from './v38-variant.ts';
 import type { V36FamilyParticipantProfile, V36FamilyRuntimeVersion } from './contract.ts';
 import { bounded } from './deferred-split.ts';
 import { resolvePublicQuote } from './evidence.ts';
@@ -36,13 +38,21 @@ import { createTrialTurns } from './turn.ts';
 import type { TrialTurnPorts, TrialTurnState } from './turn.ts';
 
 const TASK = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
+// v38 states the orientation premise only as far as the participants were told it (the reception's rotation mode).
+// The per-figure angle is never given. The exact participant instruction is still to be checked before the main study.
+const v38Task = (orientation: V38Orientation) => orientation === 'same' ? TASK
+  : `${TASK}相手の画面では、図形の向きが自分の画面と異なる。ある一枚で分かった向きの違いを、別の図形に当てはめない。`;
 const mode = { namingAuthority: 'jev_permit', planStateMode: 'compact_with_evidence', progressMode: 'facts_and_judgment',
   strictPrestage: true, disableAutoMerge: true } as const;
-const runtimeMode = (profile: V36FamilyParticipantProfile) => ({ ...mode, ...(profile === V37_PARTICIPANT_PROFILE && { agreedFixes: true }) });
+type RuntimeMode = typeof mode & { agreedFixes?: true; v38Variant?: V38Variant };
+const runtimeMode = (profile: V36FamilyParticipantProfile): RuntimeMode => ({ ...mode,
+  ...((profile === V37_PARTICIPANT_PROFILE || profile === V38_PARTICIPANT_PROFILE) && { agreedFixes: true as const }),
+  ...(profile === V38_PARTICIPANT_PROFILE && { v38Variant: V38_DEFAULT_VARIANT }) });
 export const v36RecordOptions = (profile: V36FamilyParticipantProfile = V36_PARTICIPANT_PROFILE) => ({
-  runtimeVersion: profile === V37_PARTICIPANT_PROFILE ? V37_RUNTIME_VERSION : V36_RUNTIME_VERSION,
+  runtimeVersion: profile === V38_PARTICIPANT_PROFILE ? V38_RUNTIME_VERSION : profile === V37_PARTICIPANT_PROFILE ? V37_RUNTIME_VERSION : V36_RUNTIME_VERSION,
   strategyPolicy: V36_STRATEGY_POLICY,
-  generationVersion: profile === V37_PARTICIPANT_PROFILE ? V37_GENERATION_VERSION : V36_GENERATION_VERSION,
+  generationVersion: profile === V38_PARTICIPANT_PROFILE ? V38_GENERATION_VERSION
+    : profile === V37_PARTICIPANT_PROFILE ? V37_GENERATION_VERSION : V36_GENERATION_VERSION,
 } as const);
 export const v36ParticipantProfileHash = (profile: unknown, participantDialogueProfile: V36FamilyParticipantProfile = V36_PARTICIPANT_PROFILE) =>
   researchHash({ profile, participantDialogueProfile, ...v36RecordOptions(participantDialogueProfile),
@@ -80,7 +90,7 @@ function validateUnadoptedHumanProposalQuotes(trial: TrialTurnState | null, runt
   const naming = trial?.memory?.naming;
   if (!trial || !naming || !('unadoptedHumanProposalQuoteIds' in naming)) return;
   const ids = naming.unadoptedHumanProposalQuoteIds;
-  if (runtimeVersion !== V37_RUNTIME_VERSION || !Array.isArray(ids)) return invalid();
+  if (runtimeVersion !== V37_RUNTIME_VERSION && runtimeVersion !== V38_RUNTIME_VERSION || !Array.isArray(ids)) return invalid();
   const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
   for (const id of ids) {
     const match = typeof id === 'string' && /^q_([1-9]\d*)_(\d+)_(\d+)$/u.exec(id);
@@ -94,6 +104,7 @@ export function hasV36RecordMarker(record: RecordData) {
   const state = record.queueState?.privateState as Partial<V36PrivateState> | undefined;
   return isV36FamilyParticipantProfile(options?.participantDialogueProfile) || isV36FamilyRuntimeVersion(options?.runtimeVersion) ||
     options?.strategyPolicy === V36_STRATEGY_POLICY || options?.generationVersion === V36_GENERATION_VERSION || options?.generationVersion === V37_GENERATION_VERSION ||
+    options?.generationVersion === V38_GENERATION_VERSION ||
     state?.schemaVersion === V36_STATE_VERSION || state?.strategyPolicy === V36_STRATEGY_POLICY || Boolean(state && Object.hasOwn(state, 'trialState')) ||
     [record.jevTraces, record.attempts].some(rows => Array.isArray(rows) && rows.some(isV36FamilyTrace)) ||
     [record.judgments, state?.judgments].some(rows => Array.isArray(rows) && rows.some(row => isV36FamilyTrace(row?.jevTurn)));
@@ -255,6 +266,8 @@ export type V36PrivateState = {
 
 type Options = Pick<V26TurnOptions, 'own' | 'strategy' | 'profileSha256' | 'observer' | 'timeouts'> & {
   participantDialogueProfile?: V36FamilyParticipantProfile;
+  /** The reception's rotation mode. Required by v38 for the orientation premise; v36/v37 ignore it. */
+  rotationMode?: string;
   client: { complete(messages: readonly RequestMessage[], options: { phase: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ text: string }> };
   jev: TrialTurnPorts['jev']; onJevTurnTrace?: (trace: object) => void;
   onPersistInFlight?: (state: V36PrivateState) => void | Promise<void>;
@@ -281,7 +294,9 @@ function generationMessages(messages: readonly RequestMessage[]): RequestMessage
 export function createV36TurnRuntime(options: Options) {
   const { strategy, client, observer, profileSha256, timeouts, participantDialogueProfile = V36_PARTICIPANT_PROFILE } = options;
   const { runtimeVersion } = v36RecordOptions(participantDialogueProfile);
-  const turnMode = runtimeMode(participantDialogueProfile);
+  const { v38Variant, ...turnMode } = runtimeMode(participantDialogueProfile);
+  let v38: V38Context | undefined;
+  try { v38 = v38Variant && v38Context(v38Variant, options.rotationMode); } catch { invalid(); }
   const own = snapshotObservationInput(options.own);
   const slots = own.ownAnchors.map(anchor => anchor.id);
   const attempts: object[] = [];
@@ -395,7 +410,7 @@ export function createV36TurnRuntime(options: Options) {
           throw new JevTurnError('unsafe_generation');
         return text;
       },
-    }, { ...turnMode, comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
+    }, { ...turnMode, ...(v38 && { v38 }), comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
       jevCallCache: {
         get: key => active?.cache.answers.get(key),
         set: (key, answer) => active ? remember(active, key, answer) : invalid(),
@@ -520,7 +535,7 @@ export function createV36TurnRuntime(options: Options) {
       const semanticUnits = cache.journal.semanticUnits ??
         await measured('semanticUnits', 'extract_units', () => stages.prepareSemanticUnits(turns, input.signal));
       if (!cache.journal.semanticUnits) await updateFlight(active, { semanticUnits });
-      const prepared = cache.prepared ??= await measured('prestage', 'prestage', () => runtime!.prepareTurn({ task: TASK,
+      const prepared = cache.prepared ??= await measured('prestage', 'prestage', () => runtime!.prepareTurn({ task: v38 ? v38Task(v38.orientation) : TASK,
         publicTurns: turns, semanticUnits, signal: input.signal, ...(state.trialState && { priorState: state.trialState }),
         ...(state.pendingEvidence?.status === 'assessed' && { publicEvidence: { quotes: state.pendingEvidence.quotes } }) }));
       const route = (cache.route ??= await measured('plan', 'plan', () => stages.planRoute(prepared, input.signal))) as

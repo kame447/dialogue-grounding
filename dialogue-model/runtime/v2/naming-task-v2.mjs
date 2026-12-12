@@ -265,6 +265,7 @@ export async function createNamingTaskV2({
       ownAnchors: model.anchors.map(({ id, bbox, centroid }) => ({ id, bbox: { ...bbox }, centroid: { ...centroid } })) },
     strategy, client: trackingClient, observer: jev.observer, jev: v36.jev,
     profileSha256: jev.v36ProfileSha256, timeouts: jev.profile.timeouts, participantDialogueProfile: v36.participantDialogueProfile,
+    rotationMode: rotation.mode,
     async onPersistInFlight(state) {
       checkAdminInterruption();
       if (closed || queue.getSnapshot().lastEventId !== state.inFlightTurn?.humanEventId) throw new NamingTaskError("invalid_options");

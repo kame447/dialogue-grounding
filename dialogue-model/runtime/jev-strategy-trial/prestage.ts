@@ -25,6 +25,7 @@ import { jevLimitEvent } from "./jev-limit-guard.ts";
 import type { PlanStateMode } from "./plan.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
+import type { V38Context } from "./v38-variant.ts";
 
 export type RecognitionInput = Readonly<{
   task: string;
@@ -35,6 +36,8 @@ export type RecognitionInput = Readonly<{
   progressMode: TrialProgressMode;
   namingAuthority?: NamingAuthority;
   agreedFixes?: boolean;
+  /** Next-version (v38) behaviour only. Absent for v34–v37, whose requests stay byte-identical. */
+  v38?: V38Context;
   disableAutoMerge?: boolean;
   planStateMode?: PlanStateMode;
   progress: ProgressFacts;
