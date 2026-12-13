@@ -42,6 +42,7 @@ export type PlanInput = Readonly<{
   progress: ProgressFacts;
   publicTurns?: readonly PublicTurn[];
   priorPublicTopics?: readonly Extract<TrialWorkTarget, { kind: "public_topic" }>[];
+  previousFocus?: FigureId | null;
 }>;
 
 export type PlanSubject = EvidenceIssue & Readonly<{
@@ -374,6 +375,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     memory.issues.some(issue => issue.resolution?.turn === latestAiTurn));
   const atBoundary = !involvedSubjects.length && (settledNow || settledJustBefore);
   const named = new Set(figures.filter(id => currentNamingAgreement(ledger, id)));
+  // Jev has already decided which human offers to adopt. They have not been
+  // published yet, so the naming ledger alone cannot tell the planner about them.
+  const pendingAdoptions = input.v38 ? normal?.naming.flatMap(choice =>
+    choice.kind === "adopt_human_proposal" && choice.source?.figureId && choice.source.span
+      ? [{ figureId: choice.source.figureId, quoteId: choice.quoteId, mode: choice.mode }] : []) ?? [] : [];
   // Moving within a figure needs a figure the issue is already about. An issue spread over candidates has none.
   const aspectTargets = [...new Map(subjects.filter(subject => subject.figures.length === 1 && subject.gap).flatMap(subject =>
     ASPECTS.filter(aspect => aspect !== subject.gap!.aspect).map(aspect => {
@@ -546,12 +552,19 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     if (direction.kind === "advance") {
       const origin = humanOrigin(direction.quoteId, "advance");
       const requested = direction.requestedWork;
-      const delegated = [
-        ...figures.map(figureId => ({ kind: "figure", figureId } as const)),
-        ...subjects.filter(subject => !holdOrigin(requests, subject)).map(({ id }) => ({ kind: "issue", issueId: id } as const)),
-      ];
+      // An explicit destination or revisit may still name a settled figure. Delegation
+      // asks us to pick a different one, including when the preceding name was only pending.
+      const focus = input.previousFocus ?? normal?.attention.center;
+      const delegated: (TrialWorkTarget | null)[] = input.v38
+        ? figures.filter(id => !named.has(id) && id !== focus && !pendingAdoptions.some(row => row.figureId === id))
+          .map(figureId => ({ kind: "figure", figureId }))
+        : [
+          ...figures.map(figureId => ({ kind: "figure", figureId } as const)),
+          ...subjects.filter(subject => !holdOrigin(requests, subject)).map(({ id }) => ({ kind: "issue", issueId: id } as const)),
+        ];
       const destinations = requested.kind === "specified" ? [requested.destination] :
-        requested.kind === "delegate_to_ai" ? delegated : [null];
+        requested.kind === "delegate_to_ai" && delegated.length ? delegated :
+        input.v38 && requested.kind === "unspecified" ? [null, ...delegated] : [null];
       destinations.forEach((destination, index) => branch(`human_${index}`,
         destination ? `相手の現在の求めに応じて ${targetLabel(destination)} へ。` :
           requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" : "移るという求めを受け止め、行き先を決めつけずに確認する。",
@@ -589,7 +602,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       if (kind === "stay") continue;
       const field = destinationField(kind);
       questions[field] = choiceSet(
-        `${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。${kind === "revisit" ? revisitInstruction : ""}`,
+        `${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。${kind === "revisit" ? revisitInstruction : ""}` +
+          (input.v38 && kind === "human" && direction.kind === "advance" && direction.requestedWork.kind === "unspecified"
+            ? "直近のやり取りから次の候補を求められているなら別の図形を一つ選ぶ。進め方自体が曖昧なら確認を選ぶ。" : ""),
         options,
       ).question;
       destinationFields.set(kind, field);
@@ -683,6 +698,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     }),
     relationAssessment: normal ? { status: "ok", assessed: normal.relations.assessed } : { status: "unavailable" },
     requestRecognition: normal ? { status: "ok", ...normal.requests } : { status: "unavailable" },
+    ...(pendingAdoptions.length && { pendingAdoptions,
+      adoptionGuide: "今回採る予定の相手案。full は対象と名前の理解がそろった判断です。同じ対象の同定を再び保留する必要があるか、別に残る細部の論点と区別してください。採用はまだ記録前です。" }),
     attention: normal?.attention ?? null,
     referents,
     replies: normal?.replies ?? null,

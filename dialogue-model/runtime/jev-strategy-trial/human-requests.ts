@@ -66,15 +66,23 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
         ? `${targetLabel(destination)}へ移るか、以前のその論点へ戻るよう求めた`
         : `${targetLabel(destination)}へ移るよう求めた`,
     })),
-    { work: { kind: "delegate_to_ai" }, description: "次へ移るよう求め、行き先をAIに明示的に委任した" },
-    { work: { kind: "human_selects_next" }, description: "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
-    { work: { kind: "unspecified" }, description: "次へ移るよう求め、行き先やその選択者は指定しなかった" },
+    { work: { kind: "delegate_to_ai" }, description: v38
+      ? "次の別図形をこちらに選んでほしい。人が「そっち」「あなた」に選択を頼む場合、直前の委任の継続、次の候補をこちらに尋ねた場合を含む"
+      : "次へ移るよう求め、行き先をAIに明示的に委任した" },
+    { work: { kind: "human_selects_next" }, description: v38
+      ? "次へ移るよう求め、行き先は相手が自分で選ぶと明言した。人が自分から話す場合だけ。AIに選んでと頼む場合は除く"
+      : "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
+    { work: { kind: "unspecified" }, description: v38
+      ? "移行だけを求めた。直近のやり取りを含めても、次の候補をこちらに尋ねたのか自分で選ぶのか本当に不明"
+      : "次へ移るよう求め、行き先やその選択者は指定しなかった" },
   ];
   const directionHelp = "相手自身が明示的に求めた今の進行（以前の論点へ戻る求めを含む）を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。同じ図形にとどまったまま、細部の違いを許容して実用上の合意や呼び名で折り合いたい求めは、進行の移行（advance）ではなく none とし、practical_binding 欄で扱います。";
   const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
     [`uncertain_${index}`, `${quoteId} に進行の求めがあるか不明。`, { kind: "uncertain", quoteId }],
-    [`assent_${index}`, `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
-    [`close_${index}`, `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
+    [`assent_${index}`, v38 ? `${quoteId} はAIが提案した進め方に賛同した。呼び名の提案や採否だけなら none。`
+      : `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
+    [`close_${index}`, v38 ? `${quoteId} で全図形の課題そのものを終えたいと明言した。一つの名前の確定・確認は除く。`
+      : `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
   ];
   // One question holds every destination for every quote. With many open issues that passes the choice limit of one
   // question, so then the destination moves to its own question per quote; nothing is left out.
@@ -88,7 +96,8 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
   }));
   const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
   const directions = choiceSet<DirectionChoice>(
-    directionHelp + (v38 ? "求めの分かる部分の引用を選び、部分だけでは表せないときに発話全体を使います。移る先と未決で置く点は区別してください。" : ""),
+    directionHelp + (v38 ? "求めの分かる部分の引用を選び、部分だけでは表せないときに発話全体を使います。移る先と未決で置く点は区別してください。" +
+      "一つの呼び名を決めたいだけなら none として命名欄で採否を判断します。短い問いは直近の対話から誰に次を選んでほしいかを読み、直前の委任が続けばAIへの委任を選びます。" : ""),
     [
       ["none", "新しい移行・終了の求めはない。", { kind: "none" }],
       ...evidence.currentHuman.flatMap((quoteId, index): [string, string, DirectionChoice][] => [

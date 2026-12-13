@@ -177,7 +177,8 @@ function buildReobservationQuestion(input: RecognitionInput) {
       { figureId, quoteId }] as const);
   });
   return choices.length ? choiceSet<RecognizedPrestage["reobserve"]>(
-    "自側の見え方を画像で確かめる必要がある場合、照合したい今回の相手の記述の引用と自側の図形一つを選んでください。応答・依頼・名前の案だけなら none。記述を伴う場合も照合する記述の部分だけを選び、発話全体は全体が一つの照合記述である場合だけ選んでください。",
+    "自側の見え方を画像で確かめる必要がある場合、照合したい今回の相手の記述の引用と自側の図形一つを選んでください。応答・依頼・名前の案だけなら none。記述を伴う場合も照合する記述の部分だけを選び、発話全体は全体が一つの照合記述である場合だけ選んでください。" +
+      (input.v38 ? "名前の確定・過去の合意・同じものかという問いだけなら画像からは判定できません。新たに照合すべき形の記述がなければ none。" : ""),
     [["none", "追加観察なし。", null], ...choices],
   ) : null;
 }
@@ -266,7 +267,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     : input.agreedFixes ? buildHumanProposalMenu(modelEvidence, memory.naming) : null;
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
-    question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,
+    question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。` +
+      (input.v38 ? "自分の提案への合意には、その名前を相手が受け入れた引用が必要。似た別名の希望や次へ移る求めだけなら合意にしない。相手の案の採否は partner 欄で選ぶ。" : ""),
+      criteria } satisfies ChoiceQuestion,
   }));
   const coverageRows = evidence.existingIssues.flatMap(({ id, figures: issueFigures }, index) => {
     if (!issueFigures.length || background.has(id)) return [];
@@ -292,7 +295,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   });
   const newTargets = evidence.localIssues.map(({ id, quoteId }) => ({
     id, name: `new_target_${id}`, menu: figureChoices(
-      `候補 ${id}（${quoteId}）にズレがある場合、手元で同定できていない候補の図形集合を選んでください。比較の物差しに言及しただけの図形は含めません。`,
+      input.v38
+        ? `候補 ${id}（${quoteId}）で新規・継続の論点が扱う図形を選ぶ。意見や名前が未確定でも、指す図形が一つならその図形。比較に使っただけの図形は除く。対象が分からなければ unknown。`
+        : `候補 ${id}（${quoteId}）にズレがある場合、手元で同定できていない候補の図形集合を選んでください。比較の物差しに言及しただけの図形は含めません。`,
       figures, "特定の図形を対象としない論点。",
     ),
   }));
@@ -328,6 +333,8 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   };
   const wireState = {
     task: input.task,
+    ...(input.v38 && { recentDialogue: input.publicTurns?.filter(row => row.turn <= evidence.throughTurn)
+      .slice(-6).map(({ turn, speaker, text }) => ({ turn, speaker, text: text.slice(0, 320) })) ?? [] }),
     evidence: { quotes: projected.quotes },
     currentHuman: evidence.currentHuman,
     ...(evidence.semanticUnits && { semanticUnits: evidence.semanticUnits }),
@@ -388,6 +395,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const makeState = (compact: boolean) => {
       const scoped = {
         task: input.task, currentHuman: wireState.currentHuman, semanticUnits: wireState.semanticUnits, latestAi: wireState.latestAi,
+        ...(input.v38 && fields.request_direction && { recentDialogue: wireState.recentDialogue }),
         figures: wireState.figures, previousAttention: wireState.previousAttention,
         comparison: compact && !visualChoice ? { ...wireState.comparison,
           figures: Object.fromEntries(Object.entries(wireState.comparison.figures).filter(([id]) => relevantFigures.has(id))) } : wireState.comparison,
@@ -446,7 +454,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const rebound = Object.keys(addedQuotes).length
       ? { ...evidence, quotes: Object.freeze({ ...evidence.quotes, ...addedQuotes }) } : evidence;
     const withLinks = (links: readonly IssueEvidenceLink[]) => withQaAnswers(withIssueEvidenceLinks(rebound, links), answers);
-    const updated = withLinks(quoteLinks);
+    let updated = withLinks(quoteLinks);
     // Order: corrections and withdrawals, resolution of existing issues, naming, coverage by upper-level names, new gaps.
     const resolutions = resolveRows.flatMap(({ id, basis, add, exclude, savedQuotes }) => {
       const label = choices[basis];
@@ -478,6 +486,24 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const gaps = localDisposition?.gaps ?? Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_gap_${id}`]]));
     const aspects = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_aspect_${id}`]]));
     const targets = Object.fromEntries(newTargets.map(({ id, name, menu }) => [id, menu.byLabel[choices[name]]]));
+    // A continuation can locate an unknown issue. Require the same single target in both
+    // Jev decisions for this citation. A competing target keeps the issue open as unknown.
+    if (input.v38 && localDisposition?.continuations?.size) {
+      const continued = localDisposition.continuations;
+      updated = { ...updated, existingIssues: updated.existingIssues.map(issue => {
+        if (issue.figures.length || !memory.issues.find(row => row.id === issue.id)?.gap?.targetUncertain) return issue;
+        const ids = new Set<FigureId>();
+        let grounded = false;
+        for (const { id, quoteId } of evidence.localIssues) {
+          if (continued.get(id)?.id !== issue.id) continue;
+          const target = targets[id];
+          const mention = values[`m_${quoteId.slice(2)}`];
+          for (const figure of [...(target ?? []), ...(mention ?? [])]) ids.add(figure);
+          if (target?.length === 1 && mention?.length === 1 && target[0] === mention[0]) grounded = true;
+        }
+        return grounded && ids.size === 1 ? { ...issue, figures: [...ids] } : issue;
+      }) };
+    }
     // A gap over the same two or more candidates as an issue that is still open continues that issue instead of
     // starting a second one, so what already happened on it (a hold already used) is not forgotten.
     const sameFigures = (first: readonly string[], second: readonly string[]) =>

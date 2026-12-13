@@ -47,6 +47,8 @@ export type TrialTurnState = Readonly<{
   turn: number;
   memory: TrialMemory;
   attention: Attention | null;
+  /** A figure selected by the plan can differ from the focus before the reply. */
+  destinationFigure?: FigureId;
   referents: ReferentSnapshot;
   observationMemo: ObservationMemo;
   publicTopics: readonly PublicTopic[];
@@ -98,11 +100,12 @@ export type PreparedTurn = Readonly<{
   attentionChange: ReturnType<typeof describeAttentionChange>;
   prior: TrialMemory;
   previousAttention: Attention | null;
+  previousDestination?: FigureId;
   previousReferents: ReferentSnapshot;
   approvalSha256: string;
   priorPublicTopics: readonly PublicTopic[];
 }>;
-type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "previousAttention" |
+type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "previousAttention" | "previousDestination" |
   "previousReferents" | "priorPublicTopics" | "approvalSha256">;
 export type PreparedTrialCheckpoint = StageMemory & Readonly<{ observationMemo: ObservationMemo }>;
 type StagedTurn = StageMemory & Pick<PreparedTurn, "plan" | "generationContext">;
@@ -368,6 +371,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     approvalSha256: prepared.approvalSha256,
     turn,
     attention: recognition.status === "ok" ? recognition.attention : prepared.previousAttention,
+    ...(generationContext.v38 && destination?.kind === "figure" && { destinationFigure: destination.figureId }),
     referents: recognition.status === "ok" ? recognition.referents : prepared.previousReferents,
     observationMemo: generationContext.observationMemo,
     publicTopics: destination?.kind === "public_topic" ? [...prepared.priorPublicTopics, destination] : prepared.priorPublicTopics,
@@ -431,6 +435,7 @@ export function createTrialTurns(
   function checkpointTurn(prepared: StagedTurn): PreparedTrialCheckpoint {
     const { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256 } = prepared;
     return { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256,
+      ...(prepared.previousDestination && { previousDestination: prepared.previousDestination }),
       observationMemo: prepared.generationContext.observationMemo };
   }
 
@@ -443,6 +448,7 @@ export function createTrialTurns(
     const comparisonIndex = comparisonFor(observationMemo);
     const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
     const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode,
+      ...(v38 && { previousFocus: saved.previousDestination ?? saved.previousAttention?.center }),
       ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }) });
     return { ...saved, plan,
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
@@ -453,7 +459,7 @@ export function createTrialTurns(
   async function prepareTurn(input: TrialTurnInput): Promise<PreparedTurn> {
     const publicTurns = verifiedInput(input.publicTurns);
     const { task, signal } = input;
-    const prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
+    let prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
       issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn) ||
@@ -566,6 +572,16 @@ export function createTrialTurns(
         observation = { status: "unavailable" };
       }
     }
+    if (v38 && recognition.status === "ok") {
+      const located = new Map(recognition.evidence.existingIssues.map(issue => [issue.id, issue.figures]));
+      // Stage the refinement for this plan and publish it with its evidence, never mutate priorState.
+      prior = { ...prior, issues: prior.issues.map(issue => {
+        const targets = located.get(issue.id);
+        if (!issue.gap?.targetUncertain || issue.figures.length || targets?.length !== 1) return issue;
+        const { targetUncertain, ...gap } = issue.gap;
+        return { ...issue, figures: targets, gap };
+      }) };
+    }
     const afterReferents = recognition.status === "ok" ? recognition.referents : noReferents;
     const progress = buildProgressFacts({
       evidence: recognition.evidence, memory: prior, previousQa: prior.qa, figures,
@@ -574,6 +590,7 @@ export function createTrialTurns(
     });
     const staged = restoreTurn({
       recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics,
+      ...(v38 && input.priorState?.destinationFigure && { previousDestination: input.priorState.destinationFigure }),
       approvalSha256: approval.sha256, observationMemo,
     }, task, publicTurns);
     return {
