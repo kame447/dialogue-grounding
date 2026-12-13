@@ -567,7 +567,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         input.v38 && requested.kind === "unspecified" ? [null, ...delegated] : [null];
       destinations.forEach((destination, index) => branch(`human_${index}`,
         destination ? `相手の現在の求めに応じて ${targetLabel(destination)} へ。` :
-          requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" : "移るという求めを受け止め、行き先を決めつけずに確認する。",
+          requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" :
+          input.v38 && delegated.length ? "選択を任されたか確認しないと進められない理由がある。候補を尋ねられただけなら図形を選ぶ。" :
+          "移るという求めを受け止め、行き先を決めつけずに確認する。",
         { kind: "human", destination, origin }));
     } else {
       branch("stay", rootCriteria.stay, STAY);

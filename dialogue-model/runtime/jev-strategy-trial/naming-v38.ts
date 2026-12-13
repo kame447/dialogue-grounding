@@ -222,10 +222,19 @@ export function buildV38HumanProposalMenu(evidence: EvidenceTable, ledger: Namin
   const boundaries = current.length ? nameBoundaries(current) : null;
   const questions: Record<string, ChoiceQuestion> = { ...menu.questions, ...boundaries?.questions };
   const pending = (ledger.humanSources ?? []).filter(source => questions['partner_proposal_' + source.quoteId]);
+  const offerCriteria = {
+    keep: '対象や呼び名がまだ曖昧、同意できない、または今回は話題に出ていないので保留する。',
+    adopt_full: '同じ図形の名前として相手がこの案を決めようとしており、ここで賛成できる。今回の返答で合意する。',
+    adopt_practical: '同じ図形を指し、細部の違いを残して相手の呼び名で進められる。別名を提案せずこの案で折り合う。',
+  };
   if (questions.partner_name_proposal) {
-    questions.partner_name_proposal.instructions += ' 見立ての紹介だけなら none。相手が名前を決めようとし、同じ図形を共有できたら adopt_full。' +
-      '形の細部だけに違いが残っても、この名前で進めるなら adopt_practical。単にまだ合意の返答をしていないことは保留の理由にならない。' +
-      '以前の案の確認なら新案を立てず、その旧案の欄で採否を決める。';
+    const row = questions.partner_name_proposal;
+    row.instructions += ' 以前の案の確認なら新案を立てず、その旧案の欄で採否を決める。まだ返答していないことだけで保留しない。';
+    const criteria = { ...row.criteria };
+    for (const quote of current) {
+      for (const [action, label] of Object.entries(offerCriteria)) criteria[action + '_' + quote.id] = quote.id + ' ' + label;
+    }
+    row.criteria = criteria;
   }
   if (pending.length) {
     questions.partner_update_basis = { type: 'choice',
@@ -239,7 +248,7 @@ export function buildV38HumanProposalMenu(evidence: EvidenceTable, ledger: Namin
     row.instructions += ` 原案の名称・対象: ${JSON.stringify({ span: source.span, figureId: source.figureId })}。null は未特定。同名だけで関連付けない。` +
       ' 相手がこの案の確定を求め、対象と名前がそろったら adopt_full。形の細部に違いが残っても実用上採るなら adopt_practical。' +
       '対象不明・不同意なら採らない。既存の合意がなければ same_agreement は使わない。';
-    const criteria: Record<string, string> = { ...row.criteria, drop: '今回、成立を待たずに相手が明示的に取り下げた。' };
+    const criteria: Record<string, string> = { ...row.criteria, ...offerCriteria, drop: '今回、成立を待たずに相手が明示的に取り下げた。' };
     figures.forEach((figureId, index) => {
       if (source.figureId && source.figureId !== figureId) return;
       for (const basis of ['agreement', 'adoption'] as const) {
