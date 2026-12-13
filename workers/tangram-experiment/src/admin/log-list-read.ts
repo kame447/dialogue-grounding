@@ -43,7 +43,12 @@ export async function readLogListOwners(items: readonly AdminSummary[],
 /** Native DO multi-get avoids serial per-record reads. Keep large archives
  * only for one bounded batch and retain only the interruption projection.
  * Older synthetic adapters can lack the overload; real errors propagate. */
-export async function readLogListInterruptions(storage: Pick<DurableObjectStorage, "get">, recordIds: readonly string[]) {
+type ArchiveReadStorage = {
+  get<T = unknown>(keys: string[]): Promise<Map<string, T>>;
+  get<T = unknown>(key: string): Promise<T | undefined>;
+};
+
+export async function readLogListInterruptions(storage: ArchiveReadStorage, recordIds: readonly string[]) {
   const ids = [...new Set(recordIds)];
   const interrupted: { recordId: string; at: string }[] = [];
   const batchSize = 12;
