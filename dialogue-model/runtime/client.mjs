@@ -32,52 +32,6 @@ export function responseText(content) {
   return "";
 }
 
-function cancelOnceBody(response) {
-  try { response?.body?.cancel?.().catch(() => {}); }
-  catch { /* Best effort only, including synchronous failures from adapters. */ }
-}
-
-function onceEnvelope(raw, options, empty) {
-  const base = { postCount: 1, httpStatus: 200 };
-  const invalid = { ...base, kind: "envelope_invalid", ...empty };
-  let data;
-  try { data = JSON.parse(raw); }
-  catch { return invalid; }
-  const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
-  if (!record(data) || typeof data.model !== "string" || !data.model.trim()) return invalid;
-  if (options.expectedModel != null && data.model !== options.expectedModel) {
-    return { ...base, kind: "model_mismatch", ...empty };
-  }
-
-  const tokens = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-  const served = data.serviceTier?.served ?? data.service_tier;
-  const receipt = {
-    usage: { inputTokens: tokens(data.usage?.prompt_tokens), outputTokens: tokens(data.usage?.completion_tokens) },
-    serviceTier: {
-      requested: data.serviceTier?.requested === "fast" ? "fast" : empty.serviceTier.requested,
-      served: typeof served === "string" && /^[a-z_]{1,32}$/u.test(served) ? served : null,
-    },
-  };
-  const malformed = { ...invalid, ...receipt };
-  const choice = Array.isArray(data.choices) && data.choices[0];
-  if (!record(choice) || !record(choice.message)) return malformed;
-  const { content, refusal } = choice.message;
-  const refused = refusal != null || (Array.isArray(content) &&
-    content.some(part => record(part) && part.type === "refusal"));
-  const finish = choice.finish_reason;
-  const finishReason = finish === "stop" || finish === "length" ? finish :
-    typeof finish === "string" && finish.length ? "other" : null;
-  const ok = { ...base, ...receipt, kind: "ok", model: data.model, finishReason };
-  if (refused) return { ...ok, refusal: "present", text: null };
-
-  let text = content ?? null;
-  if (Array.isArray(content)) {
-    if (!content.every(part => record(part) && part.type === "text" && typeof part.text === "string")) return malformed;
-    text = content.map(part => part.text).join("");
-  } else if (text !== null && typeof text !== "string") return malformed;
-  return { ...ok, refusal: options.refusalReported === true ? "absent" : "unknown", text };
-}
-
 export function createChatClient(config, fetchImpl = globalThis.fetch, {
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
@@ -136,59 +90,6 @@ export function createChatClient(config, fetchImpl = globalThis.fetch, {
   }
 
   return {
-    /** @returns {Promise<import("./jev-strategy-trial/extraction-contract.ts").ExtractionSendResult>} */
-    async completeOnce(messages, options) {
-      if (!Array.isArray(messages) || !messages.length) throw new Error("At least one chat message is required");
-      if (options?.singleAttempt !== true) throw new Error("singleAttempt required");
-      const { signal, now = () => performance.now() } = options;
-      const empty = {
-        usage: { inputTokens: null, outputTokens: null },
-        serviceTier: { requested: options.requestedServiceTier === "fast" ? "fast" : null, served: null },
-      };
-      const unsent = { ...empty, postCount: 0, httpStatus: null };
-      if (signal?.aborted) return { ...unsent, kind: "aborted" };
-      const remaining = Math.floor(options.deadlineAt - now());
-      if (!Number.isSafeInteger(remaining) || remaining < 1 || !Number.isFinite(options.timeoutMs)) {
-        return { ...unsent, kind: "timeout" };
-      }
-      const timeout = Math.min(remaining, Math.floor(options.timeoutMs), config.timeoutMs ?? 45000);
-      if (!Number.isSafeInteger(timeout) || timeout < 1) return { ...unsent, kind: "timeout" };
-      const body = JSON.stringify({
-        ...(config.purpose ? { purpose: config.purpose } : { model: config.model }), messages,
-        ...(config.maxCompletionTokens !== undefined ? { max_completion_tokens: config.maxCompletionTokens } : {}),
-      });
-      const controller = new AbortController();
-      const onParentAbort = () => controller.abort(signal.reason);
-      const timer = setTimeout(() => controller.abort(new Error("timeout")), timeout);
-      const deadlineOrAbort = new Promise((_, reject) => controller.signal.addEventListener("abort",
-        () => reject(controller.signal.reason), { once: true }));
-      // A fetch adapter can abort and throw synchronously before Promise.race attaches.
-      deadlineOrAbort.catch(() => {});
-      signal?.addEventListener("abort", onParentAbort, { once: true });
-      let response;
-      try {
-        if (signal?.aborted) return { ...unsent, kind: "aborted" };
-        response = await Promise.race([fetchImpl(endpoint, {
-          method: "POST", headers: { Authorization: "Bearer " + config.apiKey, "Content-Type": "application/json" },
-          body, signal: controller.signal, redirect: "error",
-        }), deadlineOrAbort]);
-        controller.signal.throwIfAborted();
-        if (response.status !== 200) {
-          cancelOnceBody(response);
-          return { ...empty, kind: "http_error", postCount: 1, httpStatus: response.status };
-        }
-        const raw = await Promise.race([response.text(), deadlineOrAbort]);
-        controller.signal.throwIfAborted();
-        return onceEnvelope(raw, options, empty);
-      } catch {
-        if (controller.signal.aborted) cancelOnceBody(response);
-        const kind = signal?.aborted ? "aborted" : controller.signal.aborted ? "timeout" : "network";
-        return { ...empty, kind, postCount: 1, httpStatus: response?.status ?? null };
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onParentAbort);
-      }
-    },
     async getModelPolicy() {
       if (config.provider !== "cloudflare") throw new Error("Model policy is only available through Cloudflare");
       return request(new URL(config.baseUrl + "/model-policy"), {

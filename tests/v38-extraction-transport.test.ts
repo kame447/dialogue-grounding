@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createChatClient } from "../dialogue-model/runtime/client.mjs";
+import { createExtractionClient } from "../dialogue-model/runtime/jev-strategy-trial/extraction-client.ts";
 import { MAC_CANDIDATE_EXTRACTION_SPEC as spec } from "../dialogue-model/runtime/jev-strategy-trial/extraction-contract.ts";
 import type {
   ExtractionInput, ExtractionPorts,
@@ -188,15 +188,17 @@ const envelope = (content: unknown, finish: unknown = "stop", refusal?: unknown)
   model: "m", choices: [{ finish_reason: finish, message: { content, refusal } }],
 });
 function receive(data: unknown) {
-  return createChatClient(config, async () => new Response(JSON.stringify(data))).completeOnce(messages, options);
+  return createExtractionClient(config, async () => new Response(JSON.stringify(data))).completeOnce(messages, options);
 }
 
 test("pre-fetch checks never round up or dispatch after cancellation", async () => {
   let calls = 0;
-  const client = createChatClient(config, async () => { calls++; return new Response("", { status: 201 }); });
+  const client = createExtractionClient(config, async () => { calls++; return new Response("", { status: 201 }); });
   await assert.rejects(client.completeOnce([], options));
+  // @ts-expect-error Exercise invalid input from untyped callers.
   await assert.rejects(client.completeOnce(messages, { ...options, singleAttempt: false }));
   for (const extra of [{ deadlineAt: 0.9 }, { timeoutMs: 0.9 }, { timeoutMs: Infinity }, { timeoutMs: "1" }]) {
+    // @ts-expect-error Include a non-numeric timeout from an untyped caller.
     assert.deepEqual(await client.completeOnce(messages, { ...options, ...extra }), unsent);
   }
   const parent = new AbortController();
@@ -208,9 +210,11 @@ test("pre-fetch checks never round up or dispatch after cancellation", async () 
   assert.equal(calls, 1);
 });
 
-test("single POST, no sleep, error body never read or awaited", { timeout: 2000 }, async () => {
+test("single POST, no sleep, error body never read or awaited", { timeout: 2000 }, async (t) => {
+  const timers = t.mock.method(globalThis, "setTimeout");
   for (const status of [201, 204, 422, 429, 502, 503, null]) {
-    let calls = 0, reads = 0, cancels = 0, sleeps = 0;
+    let calls = 0, reads = 0, cancels = 0;
+    timers.mock.resetCalls();
     const fetchMock = async () => {
       calls++;
       if (!status) throw Object.assign(new Error(), { code: "ECONNREFUSED" });
@@ -220,17 +224,17 @@ test("single POST, no sleep, error body never read or awaited", { timeout: 2000 
       response.text = async () => { reads++; return ""; };
       return response;
     };
-    const client = createChatClient(config, fetchMock, { sleep: async () => { sleeps++; } });
+    const client = createExtractionClient(config, fetchMock);
     const result = await client.completeOnce(messages, options);
     assert.deepEqual(result, { ...receipt, kind: status ? "http_error" : "network", postCount: 1, httpStatus: status });
-    assert.deepEqual([calls, reads, cancels, sleeps], [1, 0, status && status !== 204 ? 1 : 0, 0]);
+    assert.deepEqual([calls, reads, cancels, timers.mock.callCount()], [1, 0, status && status !== 204 ? 1 : 0, 1]);
   }
 });
 
 test("parent abort before the first race or at body completion leaves no unhandled rejection", async () => {
   for (const stage of ["fetch", "body"]) {
     const parent = new AbortController();
-    const client = createChatClient(config, () => {
+    const client = createExtractionClient(config, () => {
       if (stage === "fetch") {
         parent.abort();
         throw parent.signal.reason;
@@ -258,7 +262,7 @@ test("deadline and parent abort release signal-ignoring headers and body", { tim
         if (abort) queueMicrotask(() => parent.abort());
         return pending();
       }
-      const client = createChatClient({ ...config, timeoutMs: 15 }, async () => {
+      const client = createExtractionClient({ ...config, timeoutMs: 15 }, async () => {
         calls++;
         if (!body) return hang();
         const response = new Response(new ReadableStream({ cancel() { cancels++; return pending(); } }));
@@ -271,7 +275,7 @@ test("deadline and parent abort release signal-ignoring headers and body", { tim
     }
   }
   for (const broken of [true, false]) {
-    const client = createChatClient(config, async () => new Response(broken ?
+    const client = createExtractionClient(config, async () => new Response(broken ?
       new ReadableStream({ start(controller) { controller.error(new SyntaxError()); } }) : "{"));
     assert.deepEqual(await client.completeOnce(messages, options),
       { ...receipt, kind: broken ? "network" : "envelope_invalid", postCount: 1, httpStatus: 200 });
@@ -280,7 +284,7 @@ test("deadline and parent abort release signal-ignoring headers and body", { tim
 
 test("adapter keeps control fields local and fixes refusal, tier and model", async () => {
   let init: RequestInit | undefined;
-  const client = createChatClient({ ...config, purpose: "dialogue_turn", maxCompletionTokens: 42 }, async (_, request) => {
+  const client = createExtractionClient({ ...config, purpose: "dialogue_turn", maxCompletionTokens: 42 }, async (_, request) => {
     init = request;
     return new Response(JSON.stringify(envelope([{ type: "text", text: "a" }, { type: "text", text: "b" }])));
   });
