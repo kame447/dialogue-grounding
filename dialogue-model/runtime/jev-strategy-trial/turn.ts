@@ -10,6 +10,8 @@ import { projectComparisonForPlan, projectComparisonForRecognition } from "./com
 import type { ComparisonRecognition } from "./comparison.ts";
 import { V34_MEMORY_VERSION, V34_RUNTIME_VERSION, V34_STATE_VERSION } from "./contract.ts";
 import { buildEvidenceTable } from "./evidence.ts";
+import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
+import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
 import { captureGeneration, readTrialGeneration } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
@@ -53,7 +55,7 @@ export type TrialTurnState = Readonly<{
   observationMemo: ObservationMemo;
   publicTopics: readonly PublicTopic[];
 }>;
-export type TrialTurnInput = Readonly<{
+type TrialTurnBaseInput = Readonly<{
   task: string;
   publicTurns: readonly PublicTurn[];
   prior?: TrialMemory;
@@ -61,9 +63,12 @@ export type TrialTurnInput = Readonly<{
   previousReferents?: ReferentSnapshot;
   priorState?: TrialTurnState;
   publicEvidence?: TrialPublicEvidence;
-  semanticUnits?: readonly SemanticUnit[];
   signal?: AbortSignal;
 }>;
+export type TrialTurnInput = TrialTurnBaseInput & (
+  | Readonly<{ extractionVersion?: never; semanticUnits?: readonly SemanticUnit[] }>
+  | Readonly<{ extractionVersion: typeof EXTRACTION_CONTRACT_VERSION; semanticUnits: readonly CandidateHumanUnit[] }>
+);
 export type TrialRecognitionMaterial = Readonly<{
   task: string;
   publicTurns: readonly PublicTurn[];
@@ -480,8 +485,10 @@ export function createTrialTurns(
     }
     const recognitionComparison = projectComparisonForRecognition(comparisonFor(observationMemo));
     const localMaterial: TrialRecognitionMaterial = { publicTurns, task, own, observationMemo, comparison: recognitionComparison };
-    const semanticUnits = input.semanticUnits ?? (ports.extractSemanticUnits
-      ? await prepareSemanticUnits(publicTurns, signal) : undefined);
+    const unitInput = input.extractionVersion === EXTRACTION_CONTRACT_VERSION
+      ? { extractionVersion: EXTRACTION_CONTRACT_VERSION, semanticUnits: input.semanticUnits } as const
+      : { semanticUnits: input.semanticUnits ?? (ports.extractSemanticUnits
+        ? await prepareSemanticUnits(publicTurns, signal) : undefined) };
     const [extracted, uptake] = await Promise.allSettled([
       Promise.resolve().then(() => ports.extractHuman?.(localMaterial, { timeoutMs: approval.timeouts.localMs, signal })),
       Promise.resolve().then(() => ports.assessUptake?.(localMaterial, { timeoutMs: approval.timeouts.localMs, signal })),
@@ -497,7 +504,7 @@ export function createTrialTurns(
       }
     }
     const evidence = buildEvidenceTable({
-      publicTurns, semanticUnits,
+      publicTurns, ...unitInput,
       existingIssues: prior.issues.filter(issue => issue.resolution === null).map(({ id, point, figures, evidence, unlocatedEvidence }) =>
         ({ id, point, figures, evidence, unlocatedEvidence })),
       quotes: [...namingSourceIds(prior.naming), ...priorPublicTopics.map(topic => topic.quoteId), ...additional.flatMap(input => input?.quotes ?? [])],
