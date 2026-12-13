@@ -420,7 +420,8 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
     ...(deferAdoption && { pendingNaming: { required,
       declaration: !adoptions.length ? 'missing' as const : adoption ? 'reported' as const : 'malformed' as const,
       declined: reports.length > 0 && reports.every(line => /^[:：]?\s*なし\s*$/u.test(line)) } }) };
-  const requiredProposals = adoption && !deferAdoption ? required.filter(figure => figure !== adoption.figure) : required;
+  const afterDeclaration = adoption ? required.filter(figure => figure !== adoption.figure) : required;
+  const requiredProposals = deferAdoption ? required : afterDeclaration;
   if (!permitted.length) return { ...publication, proposal: "not_requested", recordedProposal: null };
   if (!reports.length) return { ...publication, proposal: required.length && !requiredProposals.length ? "not_requested" : "missing", recordedProposal: null };
   const proposal = reports[0].replace(/^[:：]/u, " ");
@@ -432,7 +433,8 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
   if (!report) return { ...publication, proposal: "malformed", recordedProposal: null };
   const { figure, name } = report;
   const recordedProposal = permitted.includes(figure) && text.includes(name) ? report : null;
-  if (requiredProposals.length && (!requiredProposals.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
+  // Preserve an optional proposal on another figure until v38 can verify the adoption.
+  if (afterDeclaration.length && (!afterDeclaration.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
     return { ...publication, proposal: "malformed", recordedProposal: null };
   }
   return { ...publication, proposal: "named", recordedProposal };

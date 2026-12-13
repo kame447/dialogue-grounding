@@ -168,9 +168,13 @@ export function settleNaming(generation: ReturnType<typeof readTrialGeneration>,
     if (proposal === 'missing') proposal = 'not_requested';
     if (pendingNaming?.declined) proposal = 'none';
   }
-  const proposed = result.recordedProposal?.figure;
-  if (remaining.length && (!proposed || !remaining.includes(proposed)) && proposal === 'named') proposal = 'malformed';
-  return { ...result, proposal, recordedAdoption: established ? report : null,
+  const proposed = result.recordedProposal;
+  if (remaining.length && proposal === 'named' &&
+      (!proposed || !remaining.includes(proposed.figure) || !result.text.includes(`「${proposed.name}」`))) {
+    proposal = 'malformed';
+  }
+  return { ...result, proposal, recordedProposal: proposal === 'malformed' ? null : proposed,
+    recordedAdoption: established ? report : null,
     adoption: {
       permitted: choices.flatMap(choice => choice.kind === 'adopt_human_proposal' ? [choice.quoteId] : []),
       declaration: pendingNaming?.declaration, report: report ?? null, established: established?.proposal ?? null,

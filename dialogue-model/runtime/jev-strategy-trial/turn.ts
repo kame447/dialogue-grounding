@@ -347,7 +347,10 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   }
   const related = generationContext.v38 ? applyRelatedNaming(naming, execution.naming, turn, prior, resolutions) : null;
   if (related) naming = related.ledger;
-  const report = generated.recordedProposal;
+  // Check a provisional proposal before adding it to the ledger. Publication also checks
+  // whether the ledger actually accepted it (e.g. a repeat of the human's name).
+  const report = generationContext.v38 && generated.recordedProposal
+    ? settleNaming(generated, naming, execution.naming, turn).recordedProposal : generated.recordedProposal;
   if (report && (!agreedFixes || !currentNamingAgreement(naming, report.figure) &&
       !repeatsHumanProposal(naming, evidence, report.name, generationContext.v38 ? report.figure : undefined))) {
     const { figure, name } = report;
