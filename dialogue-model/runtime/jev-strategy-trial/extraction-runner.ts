@@ -26,8 +26,9 @@ type Built = Extract<BuiltExtractionMessages, { ok: true }>;
 type Posted = Extract<ExtractionSendResult, { postCount: 1 }>;
 
 function contextCopy(value: unknown, input: ExtractionInput, context: Built["context"]) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || !("units" in value)) return null;
-  return Array.isArray(value.units) ? value.units.some(unit =>
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "units")) return null;
+  const { units } = value as { units: unknown };
+  return Array.isArray(units) ? units.some(unit =>
     typeof unit === "string" && !isBlankUnitText(unit) && !input.target.text.includes(unit) &&
     context.some(turn => turn.text.includes(unit))) : null;
 }

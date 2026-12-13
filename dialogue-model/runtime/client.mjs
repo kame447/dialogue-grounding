@@ -162,7 +162,9 @@ export function createChatClient(config, fetchImpl = globalThis.fetch, {
       const timer = setTimeout(() => controller.abort(new Error("timeout")), timeout);
       const deadlineOrAbort = new Promise((_, reject) => controller.signal.addEventListener("abort",
         () => reject(controller.signal.reason), { once: true }));
-      signal?.addEventListener("abort", onParentAbort);
+      // A fetch adapter can abort and throw synchronously before Promise.race attaches.
+      deadlineOrAbort.catch(() => {});
+      signal?.addEventListener("abort", onParentAbort, { once: true });
       let response;
       try {
         if (signal?.aborted) return { ...unsent, kind: "aborted" };

@@ -227,6 +227,28 @@ test("single POST, no sleep, error body never read or awaited", { timeout: 2000 
   }
 });
 
+test("parent abort before the first race or at body completion leaves no unhandled rejection", async () => {
+  for (const stage of ["fetch", "body"]) {
+    const parent = new AbortController();
+    const client = createChatClient(config, () => {
+      if (stage === "fetch") {
+        parent.abort();
+        throw parent.signal.reason;
+      }
+      const response = new Response();
+      response.text = async () => {
+        parent.abort();
+        return JSON.stringify(envelope("valid"));
+      };
+      return Promise.resolve(response);
+    });
+    const result = await client.completeOnce(messages, { ...options, signal: parent.signal });
+    assert.deepEqual(result, { ...receipt, kind: "aborted", postCount: 1, httpStatus: stage === "fetch" ? null : 200 });
+    // Keep the test active until node:test has checked for unhandled rejections.
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+});
+
 test("deadline and parent abort release signal-ignoring headers and body", { timeout: 2000 }, async () => {
   for (const body of [true, false]) {
     for (const abort of [true, false]) {
