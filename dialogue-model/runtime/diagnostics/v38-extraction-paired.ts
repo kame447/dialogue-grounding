@@ -10,6 +10,7 @@ import { EXTRACTION_DETAILED_FAILURES, MAC_CANDIDATE_EXTRACTION_SPEC as spec, is
 import type { CheckedShape, CreateCandidateTurnRuntime, ExtractionDiagnostic, ExtractionInput, ExtractionMode, ExtractionSpec } from "../jev-strategy-trial/extraction-contract.ts"
 import { alignPartition, checkShape, decodeEnvelope } from "../jev-strategy-trial/extraction-partition.ts"
 import { buildExtractionMessages, EXTRACTION_REPAIR_SENTENCES } from "../jev-strategy-trial/extraction-prompt.ts"
+import { createExtractionClient } from "../jev-strategy-trial/extraction-client.ts"
 import { createClientExtractionSendOnce, createExtractionRunner } from "../jev-strategy-trial/extraction-runner.ts"
 import { buildSemanticPrompt, extractSemanticUnits, parseSemanticUnits } from "../jev-strategy-trial/semantic-units.ts"
 import { V38_DEFAULT_VARIANT, v38Context } from "../jev-strategy-trial/v38-variant.ts"
@@ -269,23 +270,29 @@ function transport(p:Ports,meta:Row) {
     return job
   }
   let httpStatus:number|null=null,logicalAttempts=0,lastStatusAttempt=0
-  function client(attempt:number,signal:AbortSignal|undefined,phase:string){
+  function trackedFetch(attempt:number,signal:AbortSignal|undefined,phase:string):typeof fetch{
     const tags={...meta,phase:choices.phase.includes(phase)?phase:"other"}
     let postCount=0
-    return createChatClient({...p.config,purpose:"visual_observation",maxCompletionTokens:undefined,timeoutMs:85000},
-      (url,init)=>track((async()=>{
-        p.budget.post()
-        const start=now()
-        let status=null
-        try {
-          const response=await p.fetch(url,{...init,redirect:"error"})
-          status=response.status
-          return response
-        } finally {
-          if(attempt>=lastStatusAttempt){httpStatus=status;lastStatusAttempt=attempt}
-          emit(p,{...tags,kind:"post",attempt,postSeq:++postCount,postCount:1,httpStatus:status,elapsedMs:now()-start,late:!!signal?.aborted})
-        }
-      })()),{sleep:p.sleep})
+    return (url,init)=>track((async()=>{
+      p.budget.post()
+      const start=now()
+      let status=null
+      try {
+        const response=await p.fetch(url,{...init,redirect:"error"})
+        status=response.status
+        return response
+      } finally {
+        if(attempt>=lastStatusAttempt){httpStatus=status;lastStatusAttempt=attempt}
+        emit(p,{...tags,kind:"post",attempt,postSeq:++postCount,postCount:1,httpStatus:status,elapsedMs:now()-start,late:!!signal?.aborted})
+      }
+    })())
+  }
+  const clientConfig={...p.config,purpose:"visual_observation",maxCompletionTokens:undefined,timeoutMs:85000}
+  function client(attempt:number,signal:AbortSignal|undefined,phase:string){
+    return createChatClient(clientConfig,trackedFetch(attempt,signal,phase),{sleep:p.sleep})
+  }
+  function extractionClient(attempt:number,signal:AbortSignal|undefined,phase:string){
+    return createExtractionClient(clientConfig,trackedFetch(attempt,signal,phase))
   }
   const calls:Row[]=[]
   const complete:Legacy["client"]["complete"]=(messages,opts)=>{
@@ -308,7 +315,7 @@ function transport(p:Ports,meta:Row) {
     }))
   }
   const sendOnce:import("../jev-strategy-trial/extraction-contract.ts").ExtractionSendOnce=(messages,opts)=>
-    track(createClientExtractionSendOnce(client(++logicalAttempts,opts.signal,opts.phase),{expectedModel:terra})(messages,opts).then(result=>{
+    track(createClientExtractionSendOnce(extractionClient(++logicalAttempts,opts.signal,opts.phase),{expectedModel:terra})(messages,opts).then(result=>{
       if(result.kind==="model_mismatch") return p.budget.abort()
       return result
     }))
