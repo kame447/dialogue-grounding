@@ -8,7 +8,7 @@ import type { AuditEntry, DeletionReason, IndexStorage } from "./index-store.ts"
 import { OBJECT_ID, RECORD_ID } from "./summary.ts";
 import { formatReceptionNumber, receptionNumberDay } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionSummary } from '../../../../dialogue-model/runtime/v2/reception.ts';
-import { migrateRotationDefault, modeHistory, protocolHistory, readSettings, saveMode, savePostGenerationCheck, saveProtocol, saveProtocolFromForm } from './reception-settings.ts';
+import { migrateRotationDefault, modeHistory, protocolHistory, readSettings, saveDialogueProfile, saveMode, savePostGenerationCheck, saveProtocol, saveProtocolFromForm } from './reception-settings.ts';
 import type { ModeEntry, ProtocolEntry, ReceptionSettings, SaveResult } from './reception-settings.ts';
 import { listFigurePresets, readFigurePreset, saveFigurePreset } from './figure-presets.ts';
 import type { FigurePresetMutation } from './figure-presets.ts';
@@ -108,6 +108,9 @@ export class AdminIndex extends DurableObject<ParticipantConfigurationEnv> {
       if (settings.protocol) await this.observations.prepare({ expectedProtocolRevision: settings.protocol.revision });
     }
     return result;
+  }
+  async saveReceptionDialogueProfile(input: { expectedRevision: unknown; value: unknown }): Promise<SaveResult> {
+    return this.ctx.storage.transaction(tx => saveDialogueProfile(tx, input, Date.now()));
   }
   async saveReceptionPostGenerationCheck(input: { expectedRevision: unknown; value: unknown }): Promise<SaveResult> {
     return this.ctx.storage.transaction(tx => savePostGenerationCheck(tx, input, Date.now()));

@@ -126,10 +126,12 @@ export const RECEPTIONS_BULK_JS = `(function () {
         item.fields[name] = input ? input.getAttribute('value') || '' : '';
       });
       if (mode === 'approve') {
+        var profile = form.querySelector('input[name="dialogueProfileRevision"]');
+        if (profile) item.fields.dialogueProfileRevision = profile.getAttribute('value') || '';
         var own = Array.prototype.slice.call(form.querySelectorAll('option')).filter(function (node) { return node.getAttribute('value') !== ''; })
           .map(function (node) { return [node.getAttribute('value'), node.textContent]; });
-        var key = JSON.stringify([item.fields.protocolId, item.fields.protocolRevision, item.fields.protocolSha256, own]);
-        // One choice list for every row: only when all rows were shown with the same protocol version.
+        var key = JSON.stringify([item.fields.protocolId, item.fields.protocolRevision, item.fields.protocolSha256, item.fields.dialogueProfileRevision, own]);
+        // All selected rows must share the displayed protocol and dialogue settings.
         if (identity === null) { identity = key; orders = own; }
         else if (identity !== key) problem = '選んだ受付の設定の版が異なります。選択を解除し、一覧の更新を待ってから選び直してください。';
       }
@@ -189,7 +191,7 @@ export const RECEPTIONS_BULK_JS = `(function () {
 
   function send(item) {
     var body = new URLSearchParams();
-    FIELDS[mode].forEach(function (name) { body.append(name, item.fields[name]); });
+    Object.keys(item.fields).forEach(function (name) { body.append(name, item.fields[name]); });
     if (mode === 'approve') body.append('order', item.order);
     body.append('confirm', item.label);
     var options = { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },

@@ -37,7 +37,7 @@ import { ReceptionError, validateReception, createReception, approveReception, v
 import { isAdminTermination, isIncompleteTrialStatus } from '../../../dialogue-model/runtime/v2/admin-termination.ts';
 import type { AdminTermination } from '../../../dialogue-model/runtime/v2/admin-termination.ts';
 import { isSubmittedQuestionnaire } from '../../../dialogue-model/runtime/v2/questionnaire-gate.ts';
-import { receptionOpen, validateReceptionSettings } from './admin/reception-settings.ts';
+import { receptionOpen, validateReceptionSettings, withDialogueProfileOverride } from './admin/reception-settings.ts';
 import type { ProtocolEntry, ReceptionSettings } from './admin/reception-settings.ts';
 import type { RotationMode } from '../../../dialogue-model/runtime/v2/reception.ts';
 import type { Reception } from '../../../dialogue-model/runtime/v2/reception.ts';
@@ -311,18 +311,23 @@ export class TangramSession extends DurableObject<Env> {
       return { receptionId, failedStarts, ...(preobservations.length ? { preobservations } : {}), ...(timing ? { timing } : {}) };
     });
   }
-  async adminApproveReception(input: { expectedRevision: number; order: number; protocol: unknown }): Promise<Reception> {
+  async adminApproveReception(input: { expectedRevision: number; order: number; protocol: unknown; dialogueProfileRevision?: number }): Promise<Reception> {
     return this.receptionSerial(async () => {
       // One settings read is the fixed point: the same snapshot is compared and copied into the plan.
       const settings = await this.settings();
       if (!receptionOpen(settings.mode)) throw new ReceptionError('reception_closed');
       if (!settings.protocol) throw new ReceptionError('protocol_unconfigured');
+      // Legacy forms without a profile revision are valid only before the first profile save.
+      const currentProfileRevision = settings.dialogueProfile?.revision ?? 0;
+      const shown = input?.dialogueProfileRevision;
+      if (shown === undefined ? currentProfileRevision !== 0 :
+          !Number.isSafeInteger(shown) || shown < 0 || shown !== currentProfileRevision) throw new ReceptionError('protocol_changed');
       const protocol = settings.protocol.protocol, expected = input?.protocol;
       const existing = await this.readReception();
       if (!existing) throw new ReceptionError('reception_unavailable');
       const approval = { expectedRevision: input.expectedRevision, order: input.order, protocol, expected };
       validateReceptionApprovalInput(existing, approval);
-      const { participant } = await resolveParticipantConfiguration(this.env, protocol);
+      const { participant } = await resolveParticipantConfiguration(withDialogueProfileOverride(this.env, settings.dialogueProfile), protocol);
       const check = hasPostGenerationCheckProfile(participant.participantDialogueProfile)
         ? { postGenerationCheck: settings.postGenerationCheck?.value ?? 'off' as const } : {};
       // A new reception freezes the rotation-memory bundle and reads it at the start: it claims no prepared Terra memo, so approval never waits for stock.

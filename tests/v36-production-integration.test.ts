@@ -10,6 +10,7 @@ import { V38_GENERATION_VERSION, V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } 
 import { createV36TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { V38_COMPARISON_BASE_VARIANT, V38_DEFAULT_VARIANT, validateV38Variant } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { anchors, ownImage } from './support/v26-scenarios/fixtures.ts';
+import { FakeDocument } from './support/i159-fake-dom.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { JevLimitError, jevLimitEvent, jevRequestHash } from '../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import type { TrialTurnPorts } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
@@ -20,7 +21,7 @@ import { createRotationMemoryObserver } from '../dialogue-model/runtime/observat
 import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../dialogue-model/runtime/observation/initial-observation-generation.ts';
 import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
-import { approveReception, canonicalReceptionProtocolV3, createReception, PILOT012_V36_PARTICIPANT_PROFILE, receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
+import { approveReception, canonicalReceptionProtocolV3, createReception, PILOT012_V36_PARTICIPANT_PROFILE, receptionProtocolSha256, receptionSummary, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionPlanV3, ReceptionProtocolV3 } from '../dialogue-model/runtime/v2/reception.ts';
 import { V30_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/v26/contract.ts';
 import { isV26ParticipantProfile } from '../dialogue-model/runtime/v26/profile.ts';
@@ -33,6 +34,10 @@ import { resolveParticipantConfiguration } from '../workers/tangram-experiment/s
 import { createWorkerParticipantRuntime, matchesWorkerDialogueProfile } from '../workers/tangram-experiment/src/participant-runtime.ts';
 import { projectOwnFigures, rotationMemoryFor, rotationMemorySource } from '../workers/tangram-experiment/src/rotation-memory-source.ts';
 import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
+import { createReceptionAdminPort, createReceptionSettingsPort } from '../workers/tangram-experiment/src/admin/reception-adapter.ts';
+import { handleAdmin, type AdminDeps } from '../workers/tangram-experiment/src/admin/routes.ts';
+import { renderDetail } from '../workers/tangram-experiment/src/admin/render.ts';
+import { summarizeRecord } from '../workers/tangram-experiment/src/admin/summary.ts';
 import { renderTurnSheet } from '../workers/tangram-experiment/src/admin/turn-sheet.ts';
 import { trialTerminationExpectation } from '../workers/tangram-experiment/src/admin/trial-termination.ts';
 
@@ -164,8 +169,8 @@ function choices(request: JevChoiceInput, firstFigure: string, nextFigure: strin
   }));
 }
 
-async function fixture(figureCount: number, profile: V36FamilyParticipantProfile | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE,
-  rotationMode: ReceptionProtocolV3['rotationMode'] = 'relative_pm90') {
+function approvalInputs(figureCount: number, profile: string,
+  rotationMode: ReceptionProtocolV3['rotationMode']) {
   const protocol = { schemaVersion: 'reception_protocol_v3', protocolId: '86858e4e-93d2-42f9-90ac-f47ccb8fc431', revision: 1,
     allowedOrders: [['repair-first', 'bypass-enabled']], seedPolicy: 'shared', referenceMemory: true,
     betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode, figureSetPolicy: 'shared',
@@ -176,13 +181,20 @@ async function fixture(figureCount: number, profile: V36FamilyParticipantProfile
     participantUsagePolicyV3: async () => pin, participantInitialObservationPolicy: async () => INITIAL_OBSERVATION_STRUCTURED_V2,
     participantChat: reject, participantChoices: reject, participantUsageChat: reject,
     participantUsageGeneration: reject, participantUsageChoices: reject };
-  const { participant } = await resolveParticipantConfiguration({ PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
+  const env = { PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
     PARTICIPANT_TERRA_PROFILE: PARTICIPANT_PRODUCTION_PROFILE, PARTICIPANT_DIALOGUE_PROFILE: profile,
-    PARTICIPANT_TERRA_SERVICE_TIER_POLICY: TERRA_TIER_PRE_PUBLICATION_FAST_V1, PARTICIPANT_AI_PROXY: noopProxy }, protocol);
+    PARTICIPANT_TERRA_SERVICE_TIER_POLICY: TERRA_TIER_PRE_PUBLICATION_FAST_V1, PARTICIPANT_AI_PROXY: noopProxy };
+  return { protocol, pending, env, noopProxy, reject };
+}
+
+async function fixture(figureCount: number, profile: V36FamilyParticipantProfile | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE,
+  rotationMode: ReceptionProtocolV3['rotationMode'] = 'relative_pm90', approved?: ReceptionPlanV3) {
+  const { protocol, pending, env, noopProxy, reject } = approvalInputs(figureCount, approved?.participantDialogueProfile ?? profile, rotationMode);
+  const { participant } = await resolveParticipantConfiguration(env, protocol);
   const frozenRotation = rotationMemoryFor(participant, true);
   assert.ok(frozenRotation);
   const expected = { protocolId: protocol.protocolId, revision: protocol.revision, sha256: receptionProtocolSha256(canonicalReceptionProtocolV3(protocol)) };
-  const reception = await approveReception(pending, { ...participant, rotationMemory: frozenRotation, expectedRevision: 0,
+  const reception = approved ? { plan: validateReceptionPlan(approved) } : await approveReception(pending, { ...participant, rotationMemory: frozenRotation, expectedRevision: 0,
     order: 0, protocol, expected, approvedAt: date, randomSeed: () => 211 });
   assert.equal(reception.plan?.schemaVersion, 'reception_plan_v3');
   const plan = reception.plan as ReceptionPlanV3;
@@ -266,7 +278,7 @@ async function fixture(figureCount: number, profile: V36FamilyParticipantProfile
     };
     const serviceTier = { policy: plan!.terraServiceTierPolicy!, calls: [] };
     const runtime = createWorkerParticipantRuntime({ pin, own, proxy, usage, initialObservationGeneration: plan!.initialObservationGeneration,
-      participantDialogueProfile: profile, terraServiceTier: serviceTier, cache: { read: reject, putIfAbsent: reject } });
+      participantDialogueProfile: plan.participantDialogueProfile, terraServiceTier: serviceTier, cache: { read: reject, putIfAbsent: reject } });
     const observer = createRotationMemoryObserver({ base: runtime.jevResearch.observer, own,
       project: restore ? () => { throw new Error('A restore must use the saved memo'); } :
         () => projectOwnFigures(trial, own.ownAnchors, rotationMemorySource()!), now: () => new Date(date) });
@@ -407,6 +419,137 @@ for (const condition of [0, 1]) test(`v36 multi-turn publication, restore, P5 an
   assert.match(html, /計画入力方式.*compact_with_evidence/su);
   assert.match(html, /論点の扱い.*practical.*human/su);
   assert.match(html, /前段のJev判断の時間/u);
+});
+
+test('admin profile selection freezes both trials and survives reset, publication and naming restore', { timeout: 15000 }, async t => {
+  const TangramSession = await loadTangramSession();
+  const { AdminIndex } = await import(new URL('../workers/tangram-experiment/src/index.ts', import.meta.url).href);
+  const { protocol, env } = approvalInputs(4, V36_PARTICIPANT_PROFILE, 'relative_90_180_270');
+  function storage() {
+    const map = new Map<string, unknown>();
+    return {
+      async get(key: string) { return structuredClone(map.get(key)); },
+      async put(entries: Record<string, unknown>) { for (const [k,v] of Object.entries(entries)) map.set(k, structuredClone(v)); },
+      async list({ prefix }: { prefix: string }) { return new Map([...map].filter(([k]) => k.startsWith(prefix))); },
+      async transaction(fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
+    };
+  }
+  const index = new AdminIndex({ storage: storage() }, env);
+  const { schemaVersion, protocolId, revision, ...fields } = protocol;
+  const owners = new Map<string, InstanceType<typeof TangramSession>>();
+  const receptions = createReceptionAdminPort({ index, owner: id => owners.get(id) ?? null, readSettings: () => index.readReceptionSettings() });
+  const token = 'synthetic-admin-test-token-01234567890123456789', origin = 'https://admin.invalid';
+  const deps: AdminDeps = { token, limiter: { async limit() { return { success: true }; } }, receptionSettings: createReceptionSettingsPort(index),
+    participantDialogueProfile: env.PARTICIPANT_DIALOGUE_PROFILE, receptions, summarizeLatency,
+    async listPage() { return { items: [], next: null }; }, async getSummary() { return null; },
+    async getRecord() { return null; }, async deleteRecord() { assert.fail(); }, async audit() { return []; } };
+  const headers = { Authorization: 'Bearer ' + token, Origin: origin };
+  async function select(value: string, expectedRevision: number, expected: string) {
+    const request = new Request(origin + '/admin/reception-settings/dialogue-profile', { method: 'POST', headers,
+      body: new URLSearchParams({ value, expectedRevision: String(expectedRevision) }) });
+    assert.equal((await handleAdmin(request, deps)).status, 303);
+    for (const path of ['/admin/reception-settings', '/admin/receptions']) {
+      const response = await handleAdmin(new Request(origin + path, { headers }), deps);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.ok(html.includes('新規受付の対話バージョン：' + expected.replace('participant_dialogue_', '')));
+      if (path.endsWith('settings')) assert.ok(html.includes('dialogue-profile" class="actions"><input type="hidden" name="expectedRevision" value="' + (expectedRevision + 1) + '"'));
+    }
+  }
+  async function pending(objectId: string) {
+    const store = storage();
+    const reception = createReception({ receptionId: crypto.randomUUID(), objectId, createdAt: date, number: null });
+    await store.put({ 'reception:v1': reception });
+    const owner = new TangramSession({ storage: store, id: { toString: () => objectId } },
+      { ...env, ADMIN_INDEX: { get: () => index, idFromName: () => 'admin' } });
+    owners.set(objectId, owner);
+    await index.upsertReception(receptionSummary(reception));
+    return { owner, id: reception.receptionId };
+  }
+  async function list() {
+    const response = await handleAdmin(new Request(origin + '/admin/receptions', { headers }), deps);
+    assert.equal(response.status, 200);
+    return new FakeDocument(await response.text());
+  }
+  function permit(page: FakeDocument, id: string, port = receptions) {
+    const path = '/admin/reception/' + id + '/approve';
+    const form = page.root.querySelector('form[action="' + path + '"]');
+    assert.ok(form);
+    const body = new URLSearchParams({ order: '0', confirm: id.slice(0, 8) });
+    for (const input of form.querySelectorAll('input[type="hidden"]')) body.append(input.getAttribute('name')!, input.getAttribute('value')!);
+    const request = new Request(origin + path, { method: 'POST', headers: { ...headers, Accept: 'application/json' }, body });
+    return handleAdmin(request, { ...deps, receptions: port });
+  }
+  await select(V38_PARTICIPANT_PROFILE, 0, V38_PARTICIPANT_PROFILE);
+  assert.equal((await index.saveReceptionProtocol({ expectedRevision: 0, fields })).ok, true);
+  const { owner: first, id: a } = await pending('a'.repeat(64));
+  const { owner: second, id: b } = await pending('b'.repeat(64));
+  const selected = await list();
+  assert.ok(selected.body.textContent.includes('新規受付の対話バージョン：v38_jev_strategy'));
+  assert.equal((await permit(selected, a)).status, 200);
+  const frozen = await first.adminReception();
+  assert.equal(frozen.plan.participantDialogueProfile, V38_PARTICIPANT_PROFILE);
+  const before = await second.adminReception();
+  const shown = await receptions.protocol();
+  assert.ok(shown.configured);
+  await select('default', 1, V36_PARTICIPANT_PROFILE);
+  // Check both read points. A route that read before the switch still calls the real owner after it.
+  async function rejected(port = receptions) {
+    const stale = await permit(selected, b, port);
+    assert.equal(stale.status, 409);
+    assert.deepEqual(await stale.json(), { error: 'protocol_changed' });
+    assert.deepEqual(await second.adminReception(), before);
+  }
+  await rejected();
+  await rejected({ ...receptions, protocol: async () => shown });
+  // A legacy form shown before any profile was saved has no revision field.
+  const { dialogueProfile, ...unsaved } = shown;
+  assert.equal(dialogueProfile?.revision, 1);
+  selected.root.querySelector('tr[data-id="' + b + '"]')!.querySelector('input[name="dialogueProfileRevision"]')!.remove();
+  await rejected({ ...receptions, protocol: async () => unsaved });
+  assert.equal((await permit(await list(), b)).status, 200);
+  assert.equal(env.PARTICIPANT_DIALOGUE_PROFILE, V36_PARTICIPANT_PROFILE);
+  assert.deepEqual(await first.adminReception(), frozen);
+  for (const [owner, expected, version] of [[first,V38_PARTICIPANT_PROFILE,V38_RUNTIME_VERSION],
+    [second,V36_PARTICIPANT_PROFILE,V36_RUNTIME_VERSION]] as const) {
+    const plan = (await owner.adminReception()).plan as ReceptionPlanV3;
+    assert.equal(plan.participantDialogueProfile, expected);
+    assert.deepEqual(plan.trials.map(trial => trial.strategy), ['repair-first', 'bypass-enabled']);
+    for (const [i, trial] of plan.trials.entries()) {
+      const h = await fixture(4, V36_PARTICIPANT_PROFILE, trial.rotationMode, plan);
+      h.status.rejectPublished = false;
+      const { task, slots } = await h.start(i);
+      t.after(() => task.stopForAdmin());
+      h.status.step = 9;
+      h.status.selectChoice = (_request, field) => field === 'naming_0' ? 'may_propose' : undefined;
+      h.status.generationOutput = 'これは「帆」でどう？\n##提案 ' + slots[0] + ' 帆';
+      task.message('大きく広がっていて、帆みたい。', 'offer');
+      await task.whenIdle();
+      const saved = h.record();
+      assert.equal(saved.strategy, trial.strategy);
+      assert.equal(saved.jevTraces.at(-1).status, 'committed');
+      assert.equal(saved.jevTraces.at(-1).version, version);
+      assert.equal(saved.events.at(-1).text, 'これは「帆」でどう？');
+      assert.ok(matchesWorkerDialogueProfile(expected, saved));
+      const naming = saved.queueState.privateState.trialState.memory.naming;
+      assert.equal(naming.proposals[0].name, '帆');
+      const latency = summarizeLatency(saved);
+      const summary = summarizeRecord({ ...saved, recordId: assignment }, 'a'.repeat(64), latency);
+      assert.ok(renderDetail(saved, summary, latency).includes('<dt>対話バージョン</dt><dd>' + expected.replace('participant_dialogue_', '') + '</dd>'));
+      task.stopForAdmin();
+      const restored = (await h.start(i, saved)).task;
+      t.after(() => restored.stopForAdmin());
+      assert.deepEqual(restored.getState().events, task.getState().events);
+      assert.deepEqual(h.record().queueState.privateState.trialState.memory.naming, naming);
+      h.status.generationOutput = 'じゃあ「帆」にしよう。';
+      h.status.selectChoice = (_request, field, labels) => field === 'naming_0' ? labels.find(l => l.startsWith('agree_full_')) : undefined;
+      restored.message('「帆」で決まりだね。', 'agree');
+      await restored.whenIdle();
+      assert.equal(h.record().jevTraces.at(-1).status, 'committed');
+      assert.equal(h.record().jevTraces.at(-1).version, version);
+      assert.deepEqual(h.record().queueState.privateState.ledger[slots[0]], { status: 'agreed', name: '帆' });
+    }
+  }
 });
 
 test('v36 initial Jev requests match byte-for-byte across the two conditions', async t => {

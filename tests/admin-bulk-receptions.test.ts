@@ -204,6 +204,49 @@ test('bulk approval: explicit orders (shared and per reception), displayed revis
   c.click('[data-do="close"]'); assert.equal(c.stage(), 'idle');
 });
 
+const v38 = { ...ORDERS, dialogueProfile: { revision: 1, value: 'participant_dialogue_v38_jev_strategy', savedAt: old } } as const;
+const reset = { ...ORDERS, dialogueProfile: { revision: 2, value: 'default', savedAt: old } } as const;
+
+test('bulk approval keeps the displayed revision across a reset to v36 between requests', async () => {
+  const f = fixture();
+  f.deps.participantDialogueProfile = 'participant_dialogue_v36_jev_strategy';
+  f.setProtocol(v38);
+  const c = await client(f);
+  const responses: Response[] = [];
+  c.reply(async (url, init) => {
+    const response = await handleAdmin(new Request(ORIGIN + url, { method: init.method,
+      headers: { ...c.browser, ...init.headers }, body: init.body }), f.deps);
+    responses.push(response.clone());
+    if (responses.length === 1) f.setProtocol(reset);
+    return response;
+  });
+  c.click('[data-start="approve"]'); c.pick(1); c.pick(2); c.click('[data-do="review"]');
+  c.choose(c.panel.querySelector('[data-field="shared"]') as FakeElement, '0');
+  await c.run();
+  assert.deepEqual(c.posts().map(r => form(r.init.body).dialogueProfileRevision), ['1', '1']);
+  assert.deepEqual(responses.map(r => r.status), [200, 409]);
+  assert.deepEqual(await responses[1].json(), { error: 'protocol_changed' });
+  assert.deepEqual(f.writes.map(write => write.id), [id(1)]);
+  assert.equal(f.find(id(2))!.status, 'pending');
+  assert.match(c.items()[1], /設定が変わりました/u);
+});
+
+test('live refresh keeps a checked row but rejects a mixed dialogue revision before bulk approval', async () => {
+  const f = fixture();
+  f.setProtocol(v38);
+  const c = await client(f);
+  c.click('[data-start="approve"]'); c.pick(1);
+  f.setProtocol(reset);
+  await c.tick();
+  const revision = (n: number) => c.row(n)!.querySelector('input[name="dialogueProfileRevision"]')!.getAttribute('value');
+  assert.equal(revision(1), '1');
+  assert.equal(revision(2), '2');
+  c.pick(2); c.click('[data-do="review"]');
+  assert.equal(c.stage(), 'select');
+  assert.match(c.text('problem'), /設定の版が異なります/u);
+  assert.deepEqual(c.posts(), []);
+});
+
 test('bulk force-end: only running receptions, an explicit count confirmation, nothing else is touched', async () => {
   const f = fixture(); const c = await client(f);
   c.click('[data-start="force-end"]'); assert.equal(c.text('count'), '2件中 0件を選択');

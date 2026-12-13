@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleAdmin, ADMIN_HEADERS } from '../workers/tangram-experiment/src/admin/routes.ts';
 import type { AdminDeps } from '../workers/tangram-experiment/src/admin/routes.ts';
+import type { ReceptionApprovalInput, ReceptionProtocolStatus as Protocol } from '../workers/tangram-experiment/src/admin/reception-port.ts';
 import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
 import { summarizeRecord } from '../workers/tangram-experiment/src/admin/summary.ts';
 import { ROOT_MATRIX, OTHER_ROOT_MATRIX } from './support/i139-qr-oracle.ts';
@@ -20,9 +21,6 @@ const DISPLAYED = { protocolId: PROTOCOL, revision: 7, sha256: SHA };
 type Strategy = 'repair-first' | 'bypass-enabled';
 type Row = { receptionId: string; number: string | null; createdAt: string; status: 'pending' | 'approved' | 'in_progress' | 'finished' | 'cancelled'; revision: number;
   plan: { order: Strategy[]; rotationMode: 'relative_pm90' | 'relative_0'; betweenTrials: 'none' | 'questionnaire_required' } | null; trials: { index: number; recordId: string | null }[] };
-type Mode = 'on' | 'off' | 'unset';
-type Protocol = { configured: false; mode: Mode } | { configured: true; mode: Mode; protocolId: string; revision: number; sha256: string; allowedOrders: Strategy[][];
-  rotationMode: 'relative_pm90' | 'relative_0'; betweenTrials: 'none' | 'questionnaire_required' };
 type Result = { ok: true } | { ok: false; error: 'not_found' | 'conflict' | 'invalid_order' | 'protocol_unconfigured' | 'protocol_changed' | 'reception_closed' | 'reception_unavailable' };
 // This structural fake is the proposed ReceptionAdminPort contract, audited before implementation.
 function fixture() {
@@ -38,7 +36,7 @@ function fixture() {
       { ...row, receptionId: OTHER, number: 'synthetic-008', status: 'in_progress' as const, plan: { order: ['bypass-enabled'] as Strategy[], rotationMode: 'relative_pm90' as const, betweenTrials: 'none' as const }, trials: [{ index: 0, recordId: RECORD }] }, row,
     ], next: 'cursor<&' }; },
     async get(id: string) { calls.push({ op: 'get', args: [id] }); return id === ID ? row : null; },
-    async approve(id: string, input: { order: number; expectedRevision: number; protocol: typeof DISPLAYED }): Promise<Result> { calls.push({ op: 'approve', args: [id, input] }); if (failure) throw failure; return result; },
+    async approve(id: string, input: ReceptionApprovalInput): Promise<Result> { calls.push({ op: 'approve', args: [id, input] }); if (failure) throw failure; return result; },
     async cancel(id: string, input: { expectedRevision: number }): Promise<Result> { calls.push({ op: 'cancel', args: [id, input] }); if (failure) throw failure; return result; },
   };
   const deps: AdminDeps & { receptions: typeof receptions } = { token: TOKEN, limiter: { async limit() { return { success: true }; } },
@@ -137,6 +135,26 @@ test('UUID prefix confirms unnumbered reception and cancellation uses compare-an
   const r = await handleAdmin(post('cancel', { confirm: ID.slice(0, 8) }), f.deps); assert.equal(r.status, 303);
   assert.deepEqual(mutations(f), [{ op: 'cancel', args: [ID, { expectedRevision: 3 }] }]);
 });
+test('approval accepts revision zero before the first dialogue setting and rejects malformed or missing saved revisions', async () => {
+  const f = fixture();
+  f.deps.participantDialogueProfile = 'participant_dialogue_v36_jev_strategy';
+  const page = await (await handleAdmin(get(), f.deps)).text();
+  assert.match(page, /name="dialogueProfileRevision" value="0"/u);
+  for (const dialogueProfileRevision of ['', '-1', '01', '1.0', '1e0', '9007199254740992']) {
+    await error(await handleAdmin(post('approve', { dialogueProfileRevision }), f.deps), 400, 'invalid_request');
+  }
+  await error(await handleAdmin(post('cancel', { dialogueProfileRevision: '0' }), f.deps), 400, 'invalid_request');
+  assert.equal(mutations(f).length, 0);
+  assert.equal((await handleAdmin(post('approve', { dialogueProfileRevision: '0' }), f.deps)).status, 303);
+  assert.deepEqual(mutations(f)[0].args[1], { order: 1, expectedRevision: 3, protocol: DISPLAYED, dialogueProfileRevision: 0 });
+  const protocol = await f.deps.receptions.protocol();
+  assert.ok(protocol.configured);
+  f.setProtocol({ ...protocol, dialogueProfile: { value: 'default', revision: 1, savedAt: f.row.createdAt } });
+  await error(await handleAdmin(post(), f.deps), 409, 'protocol_changed');
+  await error(await handleAdmin(post('approve', { dialogueProfileRevision: '0' }), f.deps), 409, 'protocol_changed');
+  assert.equal(mutations(f).length, 1);
+});
+
 test('approved but unstarted may cancel; started receptions and CAS conflicts never delete records', async () => {
   const unstarted = fixture(); unstarted.row.status = 'approved'; unstarted.row.plan = { order: ['bypass-enabled'], rotationMode: 'relative_pm90', betweenTrials: 'none' }; unstarted.row.trials = [{ index: 0, recordId: null }];
   assert.equal((await handleAdmin(post('cancel'), unstarted.deps)).status, 303); assert.equal(mutations(unstarted).length, 1);
