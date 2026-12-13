@@ -5,6 +5,8 @@ import type { PreparedClaimRequest } from "../prepared-observation-pool.ts";
 import type { AdminSummary } from "./summary";
 import { getSummary, listAudit, listPage, PARTICIPANT_ROLE_REVISION, recordHash, recordRoles, removeSummaries, setParticipantRole, upsertSummary } from "./index-store.ts";
 import type { AuditEntry, DeletionReason, IndexStorage } from "./index-store.ts";
+import { prepareLogListCache, fillLogListCache, beginLogListMutation, endLogListMutation, uncachedLogList } from "./log-list-cache.ts";
+import type { LogListFill } from "./log-list-cache.ts";
 import { OBJECT_ID, RECORD_ID } from "./summary.ts";
 import { formatReceptionNumber, receptionNumberDay } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionSummary } from '../../../../dialogue-model/runtime/v2/reception.ts';
@@ -140,8 +142,7 @@ export class AdminIndex extends DurableObject<ParticipantConfigurationEnv> {
     return this.ctx.storage.transaction(tx => upsertSummary(tx, summary));
   }
   async get(recordId: string): Promise<AdminSummary | null> { return getSummary(this.ctx.storage, recordId); }
-  private indexReadStorage(): IndexStorage {
-    const storage = this.ctx.storage;
+  private indexReadStorage(storage: Pick<DurableObjectStorage, "get" | "put" | "delete" | "list"> = this.ctx.storage): IndexStorage {
     return {
       get: key => storage.get(key), put: entries => storage.put(entries), delete: keys => storage.delete(keys),
       list: options => storage.list(options),
@@ -162,6 +163,21 @@ export class AdminIndex extends DurableObject<ParticipantConfigurationEnv> {
     };
   }
   async page(after: string | null): Promise<{ items: AdminSummary[]; next: string | null }> { return listPage(this.indexReadStorage(), after); }
+  async logListPage(after: string | null) {
+    const page = await this.page(after);
+    const cache = await this.ctx.storage.transaction(tx => prepareLogListCache(this.indexReadStorage(tx), page.items))
+      .catch(() => uncachedLogList(page.items));
+    return { ...page, ...cache };
+  }
+  async fillLogListCache(fills: LogListFill[]): Promise<void> {
+    await this.ctx.storage.transaction(tx => fillLogListCache(this.indexReadStorage(tx), fills));
+  }
+  async beginLogListMutation(objectId: string): Promise<string> {
+    return this.ctx.storage.transaction(tx => beginLogListMutation(tx, objectId));
+  }
+  async endLogListMutation(objectId: string, token: string): Promise<void> {
+    await this.ctx.storage.transaction(tx => endLogListMutation(tx, objectId, token));
+  }
   async recordRoles(recordIds: string[], includeDeleted = false) { return recordRoles(this.indexReadStorage(), recordIds, includeDeleted); }
   async participantRoleRevision(): Promise<string | null> { return await this.ctx.storage.get<string>(PARTICIPANT_ROLE_REVISION) ?? null; }
   async setParticipantRole(recordIds: string[], objectId: string, role: unknown): Promise<boolean> {

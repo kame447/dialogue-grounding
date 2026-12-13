@@ -24,7 +24,7 @@ export type AuditEntry = { recordHash: string; deletedAt: string; reason: Deleti
 
 export const PAGE_SIZE = 100;
 
-async function readIndexKeys<T>(storage: IndexStorage, keys: readonly string[]): Promise<Map<string, T>> {
+export async function readIndexKeys<T>(storage: IndexStorage, keys: readonly string[]): Promise<Map<string, T>> {
   const unique = [...new Set(keys)], result = new Map<string, T>();
   // Native DO multi-get accepts up to 128 keys. The smaller fallback also
   // bounds concurrency for local/test adapters that only implement get().

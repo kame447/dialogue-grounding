@@ -12,6 +12,7 @@ import { summarizeLatency } from "../workers/tangram-experiment/src/admin/latenc
 import { ACTIVE_KEY, archiveKey, archiveSnapshot, backfillActive, deleteArchived, expireRecords, expiredIds, nextExpiry, readArchived,
   retentionDays } from "../workers/tangram-experiment/src/admin/archive.ts";
 import { getSummary, listAudit, listPage, recordHash, recordRoles, removeSummaries, upsertSummary } from "../workers/tangram-experiment/src/admin/index-store.ts";
+import { prepareLogListCache, fillLogListCache, beginLogListMutation, endLogListMutation } from "../workers/tangram-experiment/src/admin/log-list-cache.ts";
 
 const TOKEN = "t".repeat(20) + "-synthetic-test-token-0123456789";
 const OBJECT = "a".repeat(64);
@@ -407,6 +408,54 @@ test("index pages and role lookups use bounded native batch reads, preserving st
   assert.equal(batches.length, 2);
   assert.equal(batches[0].length, 2);
   assert.deepEqual(batches[1], ["participant-role:" + SECOND]);
+});
+
+test("admin log list reuses 100 verified owners with bounded index reads and only rechecks changed rows", async () => {
+  const storage = memoryStorage(), batches: string[][] = [];
+  const batchStorage = { ...storage, async getMany<T>(keys: string[]) {
+    batches.push([...keys]);
+    return new Map(keys.filter(key => storage.map.has(key)).map(key => [key, structuredClone(storage.map.get(key)) as T]));
+  } };
+  const rows = Array.from({ length: 100 }, (_, i) => ({
+    ...summaryOf(), objectId: i.toString(16).padStart(64, "0"),
+    recordId: "11111111-1111-4111-8111-" + i.toString(16).padStart(12, "0"),
+  }));
+  const cold = await prepareLogListCache(batchStorage, rows);
+  assert.equal(cold.misses.length, 100);
+  assert.equal(cold.hits.length, 0);
+  await fillLogListCache(batchStorage, cold.misses.map(miss => ({
+    objectId: miss.objectId, generation: miss.generation!,
+    records: miss.records.map(row => ({ ...row, interruptedAt: null, reception: null })),
+  })));
+  batches.length = 0;
+  const warm = await prepareLogListCache(batchStorage, rows);
+  assert.equal(warm.misses.length, 0);
+  assert.equal(warm.hits.length, 100);
+  assert.deepEqual(batches.map(batch => batch.length), [100]);
+  const changed = await prepareLogListCache(batchStorage, [{ ...rows[0], status: "completed" }, ...rows.slice(1)]);
+  assert.equal(changed.hits.length, 99);
+  assert.deepEqual(changed.misses.map(miss => miss.objectId), [rows[0].objectId]);
+});
+
+test("admin list cache rejects an in-flight old fill during and after overlapping administrative mutations", async () => {
+  const storage = memoryStorage(), row = summaryOf();
+  const original = (await prepareLogListCache(storage, [row])).misses[0];
+  const fill = { objectId: original.objectId, generation: original.generation!,
+    records: [{ recordId: row.recordId, status: row.status, interruptedAt: null, reception: null }] };
+  const a = await beginLogListMutation(storage, row.objectId);
+  const b = await beginLogListMutation(storage, row.objectId);
+  await fillLogListCache(storage, [fill]);
+  await endLogListMutation(storage, row.objectId, b);
+  const pending = await prepareLogListCache(storage, [row]);
+  assert.equal(pending.hits.length, 0);
+  assert.equal(pending.misses[0].generation, null);
+  await endLogListMutation(storage, row.objectId, a);
+  const next = await prepareLogListCache(storage, [row]);
+  assert.notEqual(next.misses[0].generation, original.generation);
+  await fillLogListCache(storage, [fill]);
+  assert.equal((await prepareLogListCache(storage, [row])).hits.length, 0);
+  await fillLogListCache(storage, [{ ...fill, generation: next.misses[0].generation! }]);
+  assert.equal((await prepareLogListCache(storage, [row])).hits.length, 1);
 });
 
 // --- Summary, rendering, latency ------------------------------------------

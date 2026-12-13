@@ -571,6 +571,8 @@ test('force end reconciles a stale active row when the index write fails', async
   const initial = await (await h.edge(adminRequest(detail))).text();
   const revision = /name="revision" value="([a-f0-9]{64})"/u.exec(initial)?.[1];
   assert.ok(revision);
+  const warmed = await (await h.edge(adminRequest('/admin?status=active'))).text();
+  assert.ok(warmed.includes(detail), 'populate the list cache before the failed force-end index update');
   const upsert = t.mock.method(h.index, 'upsert', async () => { throw Error('synthetic index write failure'); });
   assert.equal((await h.edge(endRequest(detail + '/force-end', { confirm: id, revision, status: 'dialogue' }))).status, 303);
   assert.equal(upsert.mock.callCount(), 1);

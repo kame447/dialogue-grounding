@@ -570,10 +570,29 @@ function setBatchRole(h: H, receptionId: string, role: string, shownIds: readonl
   return admin(h, `/admin/reception/${receptionId}/participant-role`, form, { Accept: 'application/json' });
 }
 
+test('admin experiment log only checks a stable owner once and keeps reception grouping across eviction', async t => {
+  const { h, cookie, first, second } = await deletionFixture(true);
+  const owner = h.object(cookie);
+  const read = t.mock.method(owner, 'adminRecordListStates', owner.adminRecordListStates.bind(owner));
+  const firstPage = await (await admin(h, '/admin')).text();
+  assert.ok(firstPage.includes(adminRecordPath(first)) && firstPage.includes(adminRecordPath(second)));
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(await (await admin(h, '/admin')).text(), firstPage);
+  assert.equal(read.mock.callCount(), 1, 'unchanged list does not call the owner again');
+  h.evict(); h.evictIndex();
+  const newOwner = h.object(cookie);
+  const afterEviction = t.mock.method(newOwner, 'adminRecordListStates', newOwner.adminRecordListStates.bind(newOwner));
+  assert.equal(await (await admin(h, '/admin')).text(), firstPage);
+  assert.equal(afterEviction.mock.callCount(), 0, 'persistent cache survives both DO evictions');
+  await h.done();
+});
+
 test('#209 deletion: ordinary admin list reads hide a tombstoned trial and finish index cleanup after restart', async () => {
   const { h, cookie, first, second } = await deletionFixture(true);
   const receptionId = reception(h, cookie).receptionId;
   assert.equal((await setBatchRole(h, receptionId, 'ai', [first, second])).status, 200);
+  const warm = await (await admin(h, '/admin?role=ai')).text();
+  assert.ok(warm.includes(adminRecordPath(first)) && warm.includes(adminRecordPath(second)));
   const summary = await h.index.get(second);
   h.control.indexRemovalUnavailable = true;
   const attempt = await removeTrial(h, second).catch(() => null);
