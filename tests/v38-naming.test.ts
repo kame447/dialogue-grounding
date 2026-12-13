@@ -18,7 +18,8 @@ type Script = {
   human: string;
   reply: string;
   choose?: (field: string, labels: string[]) => string | undefined;
-  unit?: string;
+  units?: readonly string[];
+  precedingHuman?: string;
 };
 
 async function session(strategy: Strategy = 'repair-first') {
@@ -47,9 +48,15 @@ async function session(strategy: Strategy = 'repair-first') {
         return { text: script.reply };
       }
       const input = String(messages.at(-1)!.content);
-      const text = phase === 'local_extraction' && script.unit ? script.unit : input;
-      const start = input.indexOf(text);
-      return { text: JSON.stringify({ units: [{ start, end: start + text.length, text }] }) };
+      const parts = phase === 'local_extraction' && input === script.human && script.units ? script.units : [input];
+      let end = 0;
+      const units = parts.map(text => {
+        const start = input.indexOf(text, end);
+        assert.ok(start >= 0);
+        end = start + text.length;
+        return { start, end, text };
+      });
+      return { text: JSON.stringify({ units }) };
     } },
   });
   let runtime = create();
@@ -66,6 +73,7 @@ async function session(strategy: Strategy = 'repair-first') {
   }
   async function exchange(next: Script, resume = false) {
     script = next;
+    if (script.precedingHuman) append('human', script.precedingHuman);
     const lastEventId = append('human', script.human);
     const requestSeq = state.judgments.length + 1;
     const run = () => runtime.runAiTurn({ events, lastEventId, requestSeq, privateState: state });
@@ -113,19 +121,100 @@ for (const [human, start, name, figure, repeated] of [
   assert.throws(() => h.restore(bad), { code: 'invalid_state' });
 });
 
-test('T9a uses character boundaries within a long quote and records absolute UTF-16 offsets', async () => {
+function assertNumberedTurns(requests: JevChoiceInput[], turns: string[], blocks = false) {
+  const expected = turns.map((text, i) => {
+    const chars = Array.from(text);
+    return quote(i + 2, text) + ' ' + chars.map((char, index) => `[${index}]${char}`).join('') + `[${chars.length}]`;
+  });
+  const fields = ['partner_name_start', 'partner_name_end'];
+  if (blocks) fields.push('partner_name_start_block', 'partner_name_end_block');
+  for (const field of fields) {
+    const question = requests.find(request => request.questions[field])?.questions[field];
+    assert.ok(question, field);
+    assert.match(question.instructions, /今回の人の発話の番号で/u);
+    assert.ok(question.instructions.length <= 40_000);
+    assert.deepEqual(question.instructions.split('\n').slice(1), expected);
+  }
+}
+
+test('T9a uses whole-turn blocks for a long quote and records absolute UTF-16 offsets', async () => {
   const h = await session();
   const prefix = '見えたよ。';
   const unit = 'あ'.repeat(299) + '🗻山' + 'でどう？';
   const id = quote(2, unit, prefix.length);
-  const { naming } = await h.exchange({ human: prefix + unit, unit, reply: 'もう少し見よう。', choose: offer(id, 299, 301, 'keep', 'unknown') });
+  const { naming } = await h.exchange({ human: prefix + unit, units: [prefix, unit], reply: 'もう少し見よう。',
+    choose: offer(id, prefix.length + 299, prefix.length + 301, 'keep', 'unknown') });
   assert.deepEqual(naming.humanSources, [{ quoteId: id, proposedBy: 'human', figureId: null,
     span: { start: prefix.length + 299, end: prefix.length + 302, name: '🗻山' } }]);
   assert.equal(h.jev.length, 1);
-  const positions = Object.values(h.jev[0].questions).map(row => row.instructions).join('\n');
-  assert.ok(positions.includes(id + ' [0]あ[1]あ'));
-  assert.ok(positions.includes('[299]🗻[300]山[301]で'));
-  assert.equal(positions.split('[299]🗻[300]山[301]で').length, 2);
+  assertNumberedTurns(h.jev, [prefix + unit], true);
+  h.restore();
+});
+
+const intro = '首は短いね。', suggestion = '呼び名は風車でどう？';
+const twoUnits = intro + suggestion;
+const suffixId = quote(2, suggestion, intro.length);
+test('T9a uses blocks when only the whole turn exceeds 253 characters', async () => {
+  const h = await session();
+  const prefix = 'あ'.repeat(195);
+  const suffix = suggestion + 'い'.repeat(49);
+  const id = quote(2, suffix, prefix.length);
+  const { naming } = await h.exchange({ human: prefix + suffix, units: [prefix, suffix], reply: 'なるほど。', choose: offer(id, 199, 201) });
+  assertNumberedTurns(h.jev, [prefix + suffix], true);
+  assert.deepEqual(naming.humanSources?.[0].span, { start: 199, end: 201, name: '風車' });
+});
+
+for (const id of [suffixId, quote(2, twoUnits)]) {
+  test(`T9a/T12 one set of turn boundaries identifies 風車 in ${id} under both strategies`, async () => {
+    const wire = [];
+    for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
+      const h = await session(strategy);
+      const { naming } = await h.exchange({ human: twoUnits, units: [intro, suggestion], reply: 'なるほど。', choose: offer(id, 10, 12) });
+      assertNumberedTurns(h.jev, [twoUnits]);
+      assert.deepEqual(naming.humanSources?.[0].span, { start: 10, end: 12, name: '風車' });
+      h.restore();
+      const next = await h.exchange({ human: 'どうかな？', reply: `「風車」にしよう。\n##採用 ${id} ${a} 風車`,
+        choose: (field, labels) => field === 'partner_proposal_' + id ? labels.find(label => label.startsWith('adopt_full')) : undefined });
+      assert.deepEqual(next.naming.agreements.map(row => row.proposal), [
+        { figureId: a, name: '風車', proposedBy: 'human', quoteId: id, turn: 2 },
+      ]);
+      wire.push(JSON.stringify(h.jev));
+    }
+    assert.equal(wire[0], wire[1]);
+  });
+}
+
+for (const [id, start, end] of [[quote(2, intro), 10, 12], [suffixId, 4, 6]] as const) {
+  test(`T9a keeps a proposal unresolved when ${start}–${end} falls outside ${id}`, async () => {
+    const h = await session();
+    const { naming } = await h.exchange({ human: twoUnits, units: [intro, suggestion], reply: 'なるほど。', choose: offer(id, start, end) });
+    assert.equal(naming.humanSources?.[0].span, null);
+    assert.deepEqual(naming.unadoptedHumanProposalQuoteIds, [id]);
+    h.restore();
+  });
+}
+
+test('T9a restores the absolute span after a surrogate pair in the preceding unit', async () => {
+  const h = await session();
+  const prefix = '🗻に見える。';
+  const id = quote(2, suggestion, prefix.length);
+  const { naming } = await h.exchange({ human: prefix + suggestion, units: [prefix, suggestion], reply: 'なるほど。', choose: offer(id, 10, 12) });
+  assert.deepEqual(naming.humanSources?.[0].span, { start: 11, end: 13, name: '風車' });
+  h.restore();
+});
+
+test('T9a numbers consecutive human turns independently and decodes against the selected turn', async () => {
+  const precedingHuman = '🗻の名前は山で。';
+  for (const [id, expected] of [
+    [quote(2, precedingHuman), { start: 6, end: 7, name: '山' }],
+    [quote(3, suggestion), { start: 5, end: 6, name: '車' }],
+  ] as const) {
+    const h = await session();
+    const { naming } = await h.exchange({ precedingHuman, human: suggestion, reply: 'なるほど。', choose: offer(id, 5, 6) });
+    assertNumberedTurns(h.jev, [precedingHuman, suggestion]);
+    assert.deepEqual(naming.humanSources?.[0].span, expected);
+    h.restore();
+  }
 });
 
 test('T9a keeps an unknown span unresolved and never infers an agreement from punctuation', async () => {
