@@ -781,6 +781,11 @@ async function handleAuthenticatedAdmin(request: Request, deps: AdminDeps, url: 
   // Researcher export of the full stored record (including the provisional questionnaire), as a download.
   if (match[2]) return respond(200, JSON.stringify({ ...record, participantRole: summary.participantRole ?? participantRoleView() }, null, 2), "application/json; charset=utf-8",
     { "Content-Disposition": `attachment; filename="tangram-record-${summary.recordId}.json"` });
+  let forceEnd: TrialTerminationExpectation | null = null;
+  if (deps.forceEndRecord) {
+    try { forceEnd = trialTerminationExpectation(record); }
+    catch { /* An unverifiable revision disables the action, but the archive remains readable. */ }
+  }
   return respond(200, renderDetail(record, summary, deps.summarizeLatency(record), deps.retentionDays,
-    deps.forceEndRecord ? trialTerminationExpectation(record) : null, true), undefined, { "Content-Security-Policy": LIVE_CSP });
+    forceEnd, true), undefined, { "Content-Security-Policy": LIVE_CSP });
 }

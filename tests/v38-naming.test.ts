@@ -32,6 +32,7 @@ async function session(strategy: Strategy = 'repair-first') {
     own: { ownAnchors: anchors, ownImage }, timeouts: { localMs: 1000, decisionMs: 1000, generationMs: 1000, observationMs: 1000 },
     observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail('unexpected reobservation'); } },
     onPersistInFlight(state) { flight = structuredClone(state); },
+    onJevTurnTrace(trace) { assert.doesNotThrow(() => researchHash(structuredClone(trace))); },
     async jev(request) {
       assertJevLimits(request);
       jev.push(request);

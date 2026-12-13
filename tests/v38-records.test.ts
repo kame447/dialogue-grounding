@@ -75,6 +75,9 @@ async function fixture(strategy: Strategy = "repair-first") {
     const response = await runtime.runAiTurn({ events, lastEventId: events.at(-1)!.id, requestSeq: ++requestSeq, privateState: state });
     append("ai", response.text);
     state = await runtime.completeDeferredAiExtraction(response.privateState, events, undefined, undefined);
+    // Durable Object storage preserves own undefined properties. Inspect the raw data before any JSON export.
+    const settled = settleV38Publications(settleJevTurnTraces(traces, state), state);
+    assert.doesNotThrow(() => researchHash(structuredClone({ flight, state, traces, settled })));
     return traces.at(-1)!;
   }
   return { run, traces, restore, resume: () => restore(flight), state: () => state,

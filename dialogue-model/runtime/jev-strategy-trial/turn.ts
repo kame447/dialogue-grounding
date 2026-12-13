@@ -194,8 +194,9 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
   const { plan, frame, branch, inactive } = selected;
   const { execution } = projection;
   const issue = ({ subject, action }: DecodedPlan["plan"]["issues"][number] | ExecutedIssue) => ({
-    id: subject.id, figures: subject.figures, evidence: subject.evidence, gap: subject.gap,
-    targetUncertain: subject.targetUncertain, action,
+    id: subject.id, figures: subject.figures, evidence: subject.evidence,
+    ...(subject.gap !== undefined && { gap: subject.gap }),
+    ...(subject.targetUncertain !== undefined && { targetUncertain: subject.targetUncertain }), action,
   });
   const movement = (root: ExecutionPlan["root"]) => root.kind === "advance"
     ? root.destination.kind === "partner_choice" ? "prompt_partner_choice" : "start_independent_work"
@@ -204,12 +205,14 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
   const after = execution.arrival;
   return {
     plan: {
-      frame, branch, inactive, root: plan.root, movement: movement(plan.root), destinationIssueId: plan.destinationSubject?.id,
+      frame, branch, inactive, root: plan.root, movement: movement(plan.root),
+      ...(plan.destinationSubject && { destinationIssueId: plan.destinationSubject.id }),
       issues: plan.issues.map(issue), ...(plan.severity && { severity: plan.severity }), close: plan.close, confirmDirection: plan.confirmDirection,
       arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
     },
     execution: {
-      root: execution.root, movement: movement(execution.root), destinationIssueId: execution.destinationSubject?.id,
+      root: execution.root, movement: movement(execution.root),
+      ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
       issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
       arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
     },

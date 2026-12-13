@@ -9,6 +9,9 @@ import { summarizeRecord, indexLatency } from "../workers/tangram-experiment/src
 import type { AdminSummary } from "../workers/tangram-experiment/src/admin/summary.ts";
 import { escapeHtml, renderDetail, renderList, parseFilter, applyFilter } from "../workers/tangram-experiment/src/admin/render.ts";
 import { summarizeLatency } from "../workers/tangram-experiment/src/admin/latency.ts";
+import { trialTerminationExpectation } from "../workers/tangram-experiment/src/admin/trial-termination.ts";
+import { researchHash } from "../dialogue-model/runtime/v2/research-profile.ts";
+import { V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE } from "../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { ACTIVE_KEY, archiveKey, archiveSnapshot, backfillActive, deleteArchived, expireRecords, expiredIds, nextExpiry, readArchived,
   retentionDays } from "../workers/tangram-experiment/src/admin/archive.ts";
 import { getSummary, listAudit, listPage, recordHash, recordRoles, removeSummaries, upsertSummary } from "../workers/tangram-experiment/src/admin/index-store.ts";
@@ -52,6 +55,26 @@ function record(overrides: Record<string, unknown> = {}) {
   };
 }
 const summaryOf = (r = record()) => summarizeRecord(r, OBJECT, summarizeLatency(r));
+
+test("termination revisions keep the original hashes and ignore only absent object fields and the two overlays", () => {
+  for (const participantDialogueProfile of [V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE]) {
+    const snapshot = record({ options: { participantDialogueProfile }, jevTraces: [{ research: { plan: { arrival: null } } }] });
+    const stored = structuredClone({ ...snapshot, questionnaire: { status: "draft" }, jevLedger: { used: 2 } });
+    assert.deepEqual(trialTerminationExpectation(stored), { status: "dialogue", revision: researchHash(snapshot) });
+  }
+  const base = record({ options: { participantDialogueProfile: V38_PARTICIPANT_PROFILE } });
+  const archived = structuredClone({ ...base, jevTraces: [{ issues: [{ gap: undefined, targetUncertain: undefined }] }] });
+  assert.throws(() => researchHash(archived), /invalid_json_value/u);
+  const revision = trialTerminationExpectation(archived)!.revision;
+  assert.equal(revision, researchHash({ ...base, jevTraces: [{ issues: [{}] }] }));
+  assert.ok(Object.hasOwn(archived.jevTraces[0].issues[0], "gap"));
+  for (const gap of [null, false, 0, ""]) {
+    assert.notEqual(trialTerminationExpectation({ ...base, jevTraces: [{ issues: [{ gap }] }] })!.revision, revision);
+  }
+  for (const invalid of [[undefined], NaN, Infinity, -Infinity, () => 1, new Date(0), new Map(), Object.create(null)]) {
+    assert.throws(() => trialTerminationExpectation({ ...base, jevTraces: [{ invalid }] }), /invalid_json_value/u);
+  }
+});
 
 /** Durable Object storage stand-in: get, multi-key put, delete, ordered list. It survives "eviction" by design. */
 function memoryStorage() {

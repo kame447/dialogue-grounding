@@ -40,6 +40,7 @@ import { renderDetail } from '../workers/tangram-experiment/src/admin/render.ts'
 import { summarizeRecord } from '../workers/tangram-experiment/src/admin/summary.ts';
 import { renderTurnSheet } from '../workers/tangram-experiment/src/admin/turn-sheet.ts';
 import { trialTerminationExpectation } from '../workers/tangram-experiment/src/admin/trial-termination.ts';
+import { researchHash } from '../dialogue-model/runtime/v2/research-profile.ts';
 
 const oldPin = { schemaVersion: 'participant_model_pin_v1', terraModelId: 'gpt-6.1-terra-2026-11-01',
   lunaModelId: 'gpt-6-luna-2026-10-01', jevModelId: 'typesafe/jev-1.14-20261014' } as const;
@@ -116,7 +117,7 @@ async function workerRetry(task: Awaited<ReturnType<Awaited<ReturnType<typeof fi
     body: JSON.stringify({ expectedRecordId: task.getState().sessionId }) }));
 }
 
-async function assertWorkerInterruptionClearsFlight(record: any) {
+async function workerArchive(record: any) {
   const TangramSession = await loadTangramSession();
   const key = 'record:' + record.recordId;
   const data = new Map([['active', record], [key, record]]);
@@ -129,6 +130,11 @@ async function assertWorkerInterruptionClearsFlight(record: any) {
     async deleteAlarm() {},
   };
   const cold = new TangramSession({ storage, id: { toString: () => 'c'.repeat(64) } } as never, {});
+  return { cold, storage, key };
+}
+
+async function assertWorkerInterruptionClearsFlight(record: any) {
+  const { cold, storage, key } = await workerArchive(record);
   assert.deepEqual(await cold.adminForceEndRecord(record.recordId, trialTerminationExpectation(record)!), { ok: true });
   for (const name of [key, 'active']) {
     const ended = await storage.get(name);
@@ -307,7 +313,11 @@ async function fixture(figureCount: number, profile: V36FamilyParticipantProfile
     } as Parameters<typeof createNamingTaskV2>[0]);
     return { task, own, slots, usage, serviceTier };
   }
-  return { plan, requests, start, status, generation, extraction, recoveryDelays, record: () => structuredClone(saved),
+  return { plan, requests, start, status, generation, extraction, recoveryDelays, record() {
+      const raw = structuredClone(saved);
+      if (plan.participantDialogueProfile === V38_PARTICIPANT_PROFILE) assert.doesNotThrow(() => researchHash(raw));
+      return raw;
+    },
     hasTurnOutcome(judgmentCount: number) {
       return saved.queueState.errorCode === 'ai_unavailable' || saved.queueState.privateState.judgments.length === judgmentCount;
     },
@@ -1094,6 +1104,64 @@ test('v36 pauses before sending a request that the private Jev proxy would rejec
   assert.equal(saved.queueState.privateState.inFlightTurn.fault.code, 'invalid_request');
   assert.equal(saved.queueState.privateState.inFlightTurn.fault.kind, 'deterministic_fault');
   assert.equal(task.hasRecoveryWork(), false);
+});
+
+test('v38 admin detail and force-end agree on archived optional fields without rewriting the trial', async t => {
+  const h = await fixture(4, V38_PARTICIPANT_PROFILE);
+  const { task } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  task.message(firstHuman, 'first');
+  await task.whenIdle();
+  const clean = { ...h.record(), recordId: assignment };
+  const { questionnaire, jevLedger, ...snapshot } = clean;
+  const revision = researchHash(snapshot);
+  const archived = structuredClone(clean);
+  for (const decision of ['plan', 'execution']) {
+    const trace = archived.jevTraces[0].research[decision];
+    assert.equal(Object.hasOwn(trace, 'destinationIssueId'), false);
+    trace.destinationIssueId = undefined;
+    trace.issues[0].targetUncertain = undefined;
+  }
+  const { cold, storage, key } = await workerArchive(archived);
+  const token = 'synthetic-admin-test-token-01234567890123456789', origin = 'https://admin.invalid';
+  const detail = origin + '/admin/record/' + assignment;
+  const headers = { Authorization: 'Bearer ' + token, Origin: origin };
+  const deps: AdminDeps = { token, limiter: { async limit() { return { success: true }; } }, summarizeLatency,
+    async listPage() { return { items: [], next: null }; }, async audit() { return []; }, async deleteRecord() { assert.fail(); },
+    async getSummary() { return summarizeRecord(clean, 'c'.repeat(64), summarizeLatency(clean)); },
+    getRecord: () => storage.get(key),
+    forceEndRecord: (summary, expected) => cold.adminForceEndRecord(summary.recordId, expected) };
+  const get = () => handleAdmin(new Request(detail, { headers }), deps);
+  const end = (revision: string) => handleAdmin(new Request(detail + '/force-end', { method: 'POST', headers,
+    body: new URLSearchParams({ confirm: assignment, status: 'dialogue', revision }) }), deps);
+  const response = await get();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type')!, /text\/html/u);
+  const shown = /name="revision" value="([a-f0-9]{64})"/u.exec(await response.text())?.[1];
+  assert.equal(shown, revision);
+  const download = await handleAdmin(new Request(detail + '.json', { headers }), deps);
+  assert.equal(download.status, 200);
+  assert.deepEqual((await download.json() as typeof clean).jevTraces, JSON.parse(JSON.stringify(clean.jevTraces)));
+  assert.equal((await end('0'.repeat(64))).status, 409);
+  assert.deepEqual(await storage.get(key), archived);
+  const changed = structuredClone(archived);
+  changed.jevTraces[0].research.plan.destinationIssueId = 'issue_2_local_1';
+  await storage.put({ [key]: changed });
+  assert.equal((await end(revision)).status, 409);
+  assert.deepEqual(await storage.get(key), changed);
+  const damaged = structuredClone(archived);
+  damaged.jevTraces[0].timings.total = NaN;
+  await storage.put({ [key]: damaged });
+  const view = await get();
+  assert.equal(view.status, 200);
+  assert.doesNotMatch(await view.text(), /id="force-end"|name="revision"/u);
+  assert.equal((await end(revision)).status, 503);
+  assert.deepEqual(await storage.get(key), damaged);
+  await storage.put({ [key]: archived });
+  assert.equal((await end(revision)).status, 303);
+  const ended = await storage.get(key);
+  assert.equal(ended.status, 'interrupted');
+  assert.deepEqual(ended.jevTraces, archived.jevTraces);
 });
 
 test('v38 commits a failed post-publication extraction and restores without repeating the turn', { timeout: 8000 }, async t => {
