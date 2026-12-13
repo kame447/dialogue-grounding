@@ -47,7 +47,7 @@ export function targetLabel(target: TrialWorkTarget): string {
   return "次の作業を相手自身が選ぶ";
 }
 
-export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: readonly FigureId[], v38?: V38Context) {
+export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: readonly FigureId[], v38?: V38Context, hasAgreement = false) {
   const subjects: IssueRef[] = [
     ...evidence.existingIssues.map(({ id }) => ({ kind: "existing", id } as const)),
     ...evidence.localIssues.map(({ id }) => ({ kind: "local", id } as const)),
@@ -95,9 +95,12 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     ),
   }));
   const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
+  const afterAgreement = v38 && hasAgreement
+    ? "名前の合意後、相手が次の候補をこちらに問いかけたら、選び手を名指ししなくてもこちらへの委任です。こちらが先に選択を尋ねたことは、相手が自分で選ぶ意思の根拠にはなりません。相手自身の指定・再訪や、まだ答えていない本題への問いと区別してください。"
+    : "";
   const directions = choiceSet<DirectionChoice>(
     directionHelp + (v38 ? "求めの分かる部分の引用を選び、部分だけでは表せないときに発話全体を使います。移る先と未決で置く点は区別してください。" +
-      "一つの呼び名を決めたいだけなら none として命名欄で採否を判断します。短い問いは直近の対話から誰に次を選んでほしいかを読み、直前の委任が続けばAIへの委任を選びます。" : ""),
+      "一つの呼び名を決めたいだけなら none として命名欄で採否を判断します。短い問いは直近の対話から誰に次を選んでほしいかを読み、直前の委任が続けばAIへの委任を選びます。" + afterAgreement : ""),
     [
       ["none", "新しい移行・終了の求めはない。", { kind: "none" }],
       ...evidence.currentHuman.flatMap((quoteId, index): [string, string, DirectionChoice][] => [

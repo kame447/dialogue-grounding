@@ -219,7 +219,8 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   const relations = buildIssueRelationQuestions(asked, localGaps?.routedQuotes);
   const projected = projectProgressInput(askedProgress, modelEvidence, input.publicTurns ?? [], undefined, input.v38);
   const relinks = buildSavedRelinkQuestions(asked, projected);
-  const requests = buildHumanRequestQuestions(asked, figures, input.v38);
+  const requests = buildHumanRequestQuestions(asked, figures, input.v38,
+    !!input.v38 && figures.some(id => currentNamingAgreement(memory.naming, id)));
   const replies = replyQuestions(evidence, input.v38);
   const progress = progressQuestions({ ...input, evidence: asked });
   const reobservation = buildReobservationQuestion(input);

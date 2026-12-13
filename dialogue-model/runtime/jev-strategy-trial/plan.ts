@@ -568,7 +568,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       destinations.forEach((destination, index) => branch(`human_${index}`,
         destination ? `相手の現在の求めに応じて ${targetLabel(destination)} へ。` :
           requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" :
-          input.v38 && delegated.length ? "選択を任されたか確認しないと進められない理由がある。候補を尋ねられただけなら図形を選ぶ。" :
+          input.v38 && delegated.length ? "対象の取り違えや未解決の本題など、相手に確かめないと進めない具体的な点がある。選び手が未指定なだけなら該当しない。" :
           "移るという求めを受け止め、行き先を決めつけずに確認する。",
         { kind: "human", destination, origin }));
     } else {
@@ -603,10 +603,14 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     for (const [kind, options] of byStrategy) {
       if (kind === "stay") continue;
       const field = destinationField(kind);
+      let guidance = kind === "revisit" ? revisitInstruction : "";
+      if (input.v38 && kind === "human" && direction.kind === "advance" && direction.requestedWork.kind === "unspecified") {
+        guidance = options.some(([, , branch]) => branch.root.kind === "human" && branch.root.destination)
+          ? "直近の対話で次へ進む意図が明確なら、選び手が未指定でもこちらから示す図形を一つ選べます。候補を示して相手に照合を尋ねる場合も図形を選びます。相手の情報が必要なときは、その点を確認します。"
+          : "別の候補がないので、次に扱うことを相手と相談します。";
+      }
       questions[field] = choiceSet(
-        `${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。${kind === "revisit" ? revisitInstruction : ""}` +
-          (input.v38 && kind === "human" && direction.kind === "advance" && direction.requestedWork.kind === "unspecified"
-            ? "直近のやり取りから次の候補を求められているなら別の図形を一つ選ぶ。進め方自体が曖昧なら確認を選ぶ。" : ""),
+        `${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。${guidance}`,
         options,
       ).question;
       destinationFields.set(kind, field);

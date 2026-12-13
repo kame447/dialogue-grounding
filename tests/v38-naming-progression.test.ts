@@ -224,6 +224,34 @@ test('v38 ambiguous next request allows Jev to start a new figure or clarify, ke
   }
 });
 
+test('v38 after agreement: the same public cue permits a concrete question or necessary clarification in both strategies', async () => {
+  for (const pick of [true, false]) {
+    let reference: string[] | undefined;
+    for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
+      const h = await session(strategy);
+      const prior = await h.send('丸にしよう。', '丸に決まり。どの形にしようか？\n##採用 q_2_0_6 ' + a + ' 丸', {
+        partner_name_start: 'n_0', partner_name_end: 'n_1', partner_name_proposal: 'adopt_full_q_2_0_6',
+      });
+      assert.equal(prior.memory.naming.agreements.length, 1);
+      const offset = h.requests.length;
+      const next = await h.send('それで、続きは？', pick ? '鳥みたいな形はある？' : 'どの二つを比べたい？', {
+        request_direction: '@移行だけを求めた', human_destination: pick ? 'human_1' : 'human_0',
+      });
+      const calls = h.requests.slice(offset);
+      if (reference) assert.deepEqual(calls, reference);
+      reference = calls;
+      const questions = Object.assign({}, ...calls.map(call => JSON.parse(call).questions));
+      assert.match(questions.request_direction.instructions, /相手が自分で選ぶ意思の根拠にはなりません/u);
+      assert.match(questions.human_destination.instructions, /照合を尋ねる場合も図形/u);
+      assert.match(next.menus.human_destination.human_0, /相手に確かめないと進めない/u);
+      assert.deepEqual(next.memory.naming.agreements, prior.memory.naming.agreements);
+      assert.deepEqual(next.trace.intervention, []);
+      assert.deepEqual(next.trace.destination, pick ? { kind: 'figure', figureId: b } : null);
+      assert.match(next.generation, pick ? /こちらから具体的に/u : /行き先を決めつけずに確認/u);
+    }
+  }
+});
+
 test('v38 no remaining destination means consult, while a human can still name a settled figure explicitly', async () => {
   const h = await session('repair-first');
   for (const [i, name] of ['丸', '角', '波'].entries()) {
