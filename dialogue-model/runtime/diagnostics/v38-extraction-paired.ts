@@ -395,18 +395,21 @@ function attemptRows(p:Ports,meta:Row,stats:ExtractionDiagnostic["stats"],wrong=
     syntaxCode:a.syntaxCode,failureStage:wrong?"alignment":a.failureStage,repairCode:a.repairCode,
     contextOnlyCopy:a.contextOnlyCopy,unitCount:wrong?0:a.unitCount,...a.usage})
 }
-async function modern(input:ExtractionInput,t:Transport,level:"B"|"C",p:Ports,meta:Row):Promise<Result>{
+export async function modern(input:ExtractionInput,t:Pick<Transport,"sendOnce">,level:"B"|"C",p:Ports,meta:Row):Promise<Result>{
   const spans:Span[]=[]
   const b=level==="B"
   // Project only the text fields for the shared context-copy metric while checking the original objects.
   const overflow=new Map<number,boolean>()
   const copies=new Map<number,{unitIndex:number,prefixTurnIndex:number}[]>()
   let original:unknown
+  let decodeCount=0
   const run=createExtractionRunner({now,build:b?buildLevelBMessages:buildExtractionMessages,decode:(raw,mode)=>{
+    // Only decoded responses can trigger repair. Count syntax failures too.
+    const attempt=++decodeCount
     const env=decodeEnvelope(raw,mode)
     if(!env.ok) return env
     original=env.value
-    overflow.set(t.logicalAttempts,record(original)&&Object.keys(original).length===2&&original.overflow===true&&
+    overflow.set(attempt,record(original)&&Object.keys(original).length===2&&original.overflow===true&&
       Array.isArray(original.units)&&original.units.length===0)
     if(record(original)&&Array.isArray(original.units)){
       const hits=original.units.flatMap((unit,unitIndex)=>{
@@ -414,7 +417,7 @@ async function modern(input:ExtractionInput,t:Transport,level:"B"|"C",p:Ports,me
         if(typeof value!=="string"||isBlankUnitText(value)||input.target.text.includes(value)) return []
         return input.prefix.flatMap(({text},prefixTurnIndex)=>text.includes(value)?[{unitIndex,prefixTurnIndex}]:[])
       })
-      copies.set(t.logicalAttempts,hits)
+      copies.set(attempt,hits)
     }
     if(!b) return env
     if(!record(original)||!Array.isArray(original.units)) return env
@@ -422,6 +425,7 @@ async function modern(input:ExtractionInput,t:Transport,level:"B"|"C",p:Ports,me
   },
     shape:b?()=>shapeB(original,spans):checkShape,align:alignPartition})
   const result=await run(input,b?policyB(spec):spec,t.sendOnce)
+  const lastAttempt=result.stats.attempts.at(-1)
   const wrong=b&&result.ok&&mismatch(spans,result.quotes)
   if(!p.budget.stopped){
     attemptRows(p,meta,result.stats,wrong,overflow)
@@ -432,9 +436,9 @@ async function modern(input:ExtractionInput,t:Transport,level:"B"|"C",p:Ports,me
   }
   return {finalOk:result.ok&&!wrong,firstAttemptOk:wrong?false:result.stats.firstAttemptOk,
     anyDeadline:result.stats.attempts.some(a=>a.code==="deadline")||result.stats.finalCode==="deadline",
-    finalStage:wrong?"alignment":result.stats.finalStage,overflowDeclared:overflow.get(t.logicalAttempts)??null,
+    finalStage:wrong?"alignment":result.stats.finalStage,overflowDeclared:lastAttempt?overflow.get(lastAttempt.attempt)??null:null,
     quotes:result.ok&&!wrong?result.quotes:[],code:wrong?"reported_span_mismatch":result.stats.finalCode,
-    contextOnlyCopy:result.stats.attempts.at(-1)?.contextOnlyCopy??null,
+    contextOnlyCopy:lastAttempt?.contextOnlyCopy??null,
     keptTurns:result.stats.keptTurns,omittedTurns:result.stats.omittedTurns,repairSkipped:result.stats.repairSkipped,
     repairAttempted:result.stats.repairAttempted,repairedOk:result.stats.repairedOk,acceptedAttempt:wrong?null:result.stats.acceptedAttempt}
 }

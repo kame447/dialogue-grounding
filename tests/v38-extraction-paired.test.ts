@@ -17,7 +17,7 @@ import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/
 import type { TrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { V38_DEFAULT_VARIANT, v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
-import { scoreAcceptedSpansAgainstRubric as score, LAYER1_ORDER, LAYER2_CELL_ORDER, LEVEL_B_FORMAT_SUFFIX, assertSafeDiagnosticRow, buildLevelBMessages,
+import { modern, scoreAcceptedSpansAgainstRubric as score, LAYER1_ORDER, LAYER2_CELL_ORDER, LEVEL_B_FORMAT_SUFFIX, assertSafeDiagnosticRow, buildLevelBMessages,
   createDiagnosticBudget, evaluateLongUtteranceRetreat as evaluate, runLayer1PairedExtraction as layer1,
   runLayer2PairedDialogue as layer2, speakerOrder, validateLevelBOutput, verifyStrategyRequestIdentity } from "../dialogue-model/runtime/diagnostics/v38-extraction-paired.ts"
 
@@ -554,4 +554,28 @@ test("a partial seventh pair never enters the balanced or supplemental groups",a
   assert.equal(run.bySpeaker.balanced.human.byLevel.C.count,6)
   assert.equal(run.bySpeaker.supplemental.human.byLevel.C.count,0)
   assert.equal(run.acceptedSpans.length,38)
+})
+
+test("unsent repair timeout retains the last posted attempt's overflow and copy evidence",async()=>{
+  const {ports,rows}=mock()
+  const copies:unknown[]=[]
+  const input=pairs[0].human
+  const meta={caseId:input.caseId,pairId:1,speaker:"human",level:"C"}
+  const receipt={usage:{inputTokens:null,outputTokens:null},serviceTier:{requested:null,served:null}}
+  let calls=0
+  const transport={
+    get logicalAttempts(){return calls},
+    async sendOnce(){
+      if(++calls===1) return {...receipt,kind:"ok",postCount:1,httpStatus:200,model:"gpt-6.1-terra",
+        finishReason:"stop",refusal:"absent",text:'{"overflow":false,"units":["鳥"]}'} as const
+      return {...receipt,kind:"timeout",postCount:0,httpStatus:null} as const
+    },
+  }
+  const result=await modern(input,transport,"C",{...ports,onContextOnlyCopy:r=>copies.push(r)},meta)
+  assert.equal(calls,2)
+  assert.equal(result.code,"deadline")
+  assert.equal(result.repairSkipped,"insufficient_time")
+  assert.deepEqual(rows.map(r=>[r.kind,r.attempt,r.code,r.overflowDeclared]),[["attempt",1,"copy_mismatch",false]])
+  assert.deepEqual(copies,[{...meta,attempt:1,contextOnlyCopyUnits:[{unitIndex:0,prefixTurnIndex:0}]}])
+  assert.equal(result.overflowDeclared,false)
 })
