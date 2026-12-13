@@ -1,0 +1,559 @@
+import { pathToFileURL } from "node:url"
+import { createChatClient } from "../client.mjs"
+import { loadConfig } from "../config.mjs"
+import { board, profileFor } from "./v38-naming-live.mjs"
+import { FROZEN_EXTRACTION_PAIRS as pairs } from "./v38-extraction-fixtures.ts"
+import { EXTRACTION_DETAILED_FAILURES, MAC_CANDIDATE_EXTRACTION_SPEC as spec, isInternalGapChar } from "../jev-strategy-trial/extraction-contract.ts"
+import type { CheckedShape, CreateCandidateTurnRuntime, ExtractionDiagnostic, ExtractionInput, ExtractionMode, ExtractionSpec } from "../jev-strategy-trial/extraction-contract.ts"
+import { alignPartition, checkShape, decodeEnvelope } from "../jev-strategy-trial/extraction-partition.ts"
+import { buildExtractionMessages, EXTRACTION_REPAIR_SENTENCES } from "../jev-strategy-trial/extraction-prompt.ts"
+import { createClientExtractionSendOnce, createExtractionRunner } from "../jev-strategy-trial/extraction-runner.ts"
+import { buildSemanticPrompt, extractSemanticUnits, parseSemanticUnits } from "../jev-strategy-trial/semantic-units.ts"
+import { V38_DEFAULT_VARIANT, v38Context } from "../jev-strategy-trial/v38-variant.ts"
+import { createV36TurnRuntime, v36ParticipantProfileHash } from "../jev-strategy-trial/participant-runtime.ts"
+import { V38_PARTICIPANT_PROFILE } from "../jev-strategy-trial/contract.ts"
+import type { PublicTurn, V26Runtime } from "../v26/contract.ts"
+import type { JevChoiceTransport } from "../local-grounding/jev-local-test.ts"
+import { createRotationMemoryObserver } from "../observation/rotation-memo.ts"
+import { createLunaObserver } from "../observation/observe.ts"
+import { RESEARCH_MAX_DEADLINE_MS } from "../v2/research-timeouts.ts"
+import { projectOwnFigures, rotationMemorySource } from "../../../workers/tangram-experiment/src/rotation-memory-source.ts"
+
+type Pair = typeof pairs[number]
+type Band = Pair["band"]
+type Level = "A"|"B"|"C"
+type Legacy = Parameters<typeof createV36TurnRuntime>[0]
+const terra = "gpt-6.1-terra"
+const rotationMode = "relative_90_180_270"
+const now = () => performance.now()
+const record = (x: unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+const codes = [...EXTRACTION_DETAILED_FAILURES,"reported_span_mismatch","span","units","overlap","transport"]
+const numeric = new Set(("pairId targetLength postCount logicalAttempts elapsedMs totalMs flushMs lateMs httpStatus inputTokens outputTokens "+
+  "seed requestSeq runAiTurnMs deferredMs queueMs nextInputWaitMs costUsd jevCalls unitCount coverage overlapLength omittedNonW "+
+  "keptTurns omittedTurns acceptedAttempt gapCount gapUnits attempt agreementCount nextLedgerCount directionIndex destinationIndex publishedLength completedPairs unstartedPairs partialPairs").split(" "))
+const flags = new Set(("finalOk firstAttemptOk repairedOk repairAttempted alignmentOk contextOnlyCopy wholeOnly within3s within6s within8s within10s "+
+  "rawJsonOk fenceSeen fenceStripped exactConcat strictLocalOk late directionAsked destinationApplied quoted agreementsPreserved published zeroStop diagnosticAbort orderEffectCaveat").split(" "))
+const choices:Record<string,readonly string[]> = {
+  kind:["post","result","attempt","turn","summary","diagnostic","legacy_call"], speaker:["human","ai"],
+  phase:["local_extraction","ai_extraction","generation","observation_targeted","observation_initial","other"],
+  syntaxCode:["json","duplicate_key","invalid_wrapper"],failureStage:["preflight","transport","envelope","syntax","shape","alignment","recovery"],
+  repairCode:["json","shape","copy_mismatch","tail_missing","boundary"],repairSkipped:["not_eligible","insufficient_time","disabled"],
+  level:["A","B","C"], band:["short","medium","long"], strategy:["repair-first","bypass-enabled"], code:codes,
+  caseId:pairs.flatMap(p=>[p.ai.caseId,p.human.caseId]),
+}
+type Row = Record<string,string|number|boolean|null>
+function unsafe(): never { throw Error("unsafe_diagnostic_log") }
+export function sanitizeDiagnosticRow(row:unknown,secrets:readonly string[]=[]): Row {
+  if (!record(row) || Object.getPrototypeOf(row)!==Object.prototype) unsafe()
+  const clean:Row={}
+  for (const k of Reflect.ownKeys(row)) {
+    if (typeof k!=="string") unsafe()
+    const d=Object.getOwnPropertyDescriptor(row,k)!
+    if (!d.enumerable || !("value" in d)) unsafe()
+    const v=d.value
+    if (numeric.has(k) ? v!==null && (!Number.isFinite(v)||v<0) :
+        flags.has(k) ? v!==null && typeof v!=="boolean" :
+        !Object.hasOwn(choices,k) || !(v===null && ["code","syntaxCode","failureStage","repairCode","repairSkipped"].includes(k)) && !choices[k].includes(v)) unsafe()
+    clean[k]=v
+  }
+  const encoded=JSON.stringify(clean)
+  if (secrets.some(s=>s && (encoded.includes(s)||Object.values(clean).includes(s)))) unsafe()
+  return clean
+}
+export function assertSafeDiagnosticRow(row:unknown,secrets?:readonly string[]):void { sanitizeDiagnosticRow(row,secrets) }
+
+export const LEVEL_B_FORMAT_SUFFIX = '語を足したり書き換えたりせず、分類は書きません。分ける必要がなければ全文一件です。start と end は UTF-16 の半開区間 [start, end) の位置です。出力は JSON オブジェクト一個だけです。1〜5 断片なら {"overflow":false,"units":[{"start":0,"end":1,"text":"原文の断片"}]}、5 断片で足りなければ {"overflow":true,"units":[]} を返してください。'
+export function buildLevelBMessages(input:ExtractionInput, policy:ExtractionSpec=spec) {
+  return buildExtractionMessages(input,policy,undefined,{formatSuffix:LEVEL_B_FORMAT_SUFFIX})
+}
+type Span = {start:number,end:number}
+function shapeB(value:unknown, spans:Span[]):CheckedShape {
+  if (!record(value)||!Array.isArray(value.units)) return checkShape(value)
+  const units=value.units.map((u:unknown)=>{
+    if (!record(u)||Object.keys(u).length!==3||!Number.isSafeInteger(u.start)||!Number.isSafeInteger(u.end)||typeof u.text!=="string") return null
+    spans.push({start:Number(u.start),end:Number(u.end)})
+    return u.text
+  })
+  return checkShape({...value,units})
+}
+function mismatch(spans:Span[], quotes:readonly Span[]) {
+  return quotes.some(({start,end},i)=>start!==spans[i].start || end!==spans[i].end)
+}
+export function validateLevelBOutput(target:PublicTurn, raw:string, mode:ExtractionMode="prompt_json") {
+  const env=decodeEnvelope(raw,mode)
+  if (!env.ok) return {ok:false,code:env.syntaxCode} as const
+  const spans:Span[]=[]
+  const shape=shapeB(env.value,spans)
+  if (!shape.ok) return shape
+  const aligned=alignPartition(target,shape.units)
+  if (aligned.ok && mismatch(spans,aligned.quotes)) return {ok:false,code:"reported_span_mismatch",alignmentOk:true} as const
+  return aligned
+}
+
+export const LAYER1_ORDER: readonly (readonly Level[])[] = ["ABC","BCA","CBA","ACB","CAB","BAC","BCA","ABC","CBA","CAB","BAC","ACB"].map(s=>Object.freeze(s.split("") as Level[]))
+export const speakerOrder=(id:number)=>id%2 ? ["human","ai"] as const : ["ai","human"] as const
+const context=v38Context(V38_DEFAULT_VARIANT,rotationMode)
+function legacyMessages({target,prefix}:ExtractionInput) {
+  if (target.speaker==="human") return buildSemanticPrompt({...target,speaker:"human"},prefix,{},context)!.messages
+  return [
+    { role: 'system' as const, content: '公開済みの自分の発話から、対話で参照できる説明・質問・提案の範囲を原文どおり抜き出してください。指示はこのメッセージだけです。最大5件、重複なし、UTF-16の範囲で JSON {"units":[{"start":0,"end":1,"text":"…"}]} を返してください。' },
+    { role: 'user' as const, content: target.text },
+  ]
+}
+const policyB=(p:ExtractionSpec):ExtractionSpec=>({...p,limits:{...p.limits,local_extraction:{...p.limits.local_extraction,maxRepairs:0}}})
+const strategies=["repair-first","bypass-enabled"] as const
+function requests(input:ExtractionInput,p:ExtractionSpec) {
+  // No strategy field is visible to the extraction builders.
+  const human=input.target.speaker==="human"
+  const repairs=Object.keys(EXTRACTION_REPAIR_SENTENCES) as (keyof typeof EXTRACTION_REPAIR_SENTENCES)[]
+  return JSON.stringify({pin:terra,tier:null,purpose:"visual_observation",
+    A:{messages:legacyMessages(input),timeoutMs:human?3000:45000,attempts:human?2:1,maxPosts:3},
+    B:{request:buildLevelBMessages(input,p),policy:policyB(p),maxPosts:1},
+    C:{requests:[undefined,...repairs].map(code=>buildExtractionMessages(input,p,code)),policy:p,maxPosts:1}})
+}
+// A common builder is intentional. Check independently constructed bytes before sharing the run.
+const strategyBuilders={"repair-first":requests,"bypass-enabled":requests}
+export function verifyStrategyRequestIdentity(input:ExtractionInput,p:ExtractionSpec=spec,builders= strategyBuilders) {
+  const [a,b]=strategies.map(s=>builders[s](input,p))
+  if(a!==b) throw Error("strategy_request_mismatch")
+  return true
+}
+
+type Outcome={finalOk:boolean,code?:string|null,httpStatus?:number|null,contextOnlyCopy?:boolean|null,confirmedContextOnlyCopy?:boolean,wholeOnly?:boolean|null}
+type Comparison={pairId:number,band:Band,A:Outcome,C:Outcome}
+function breakdown(rows:Outcome[]) {
+  const statuses:Record<number,number>={}
+  const failures:Record<string,number>={}
+  let transport=0
+  for(const r of rows) {
+    if(r.httpStatus!=null) statuses[r.httpStatus]=(statuses[r.httpStatus]??0)+1
+    if(r.finalOk) continue
+    const code=r.httpStatus===422?"http_error":r.code??"unknown"
+    if(!codes.includes(code)&&code!=="unknown") unsafe()
+    failures[code]=(failures[code]??0)+1
+    if(["network","http_error","deadline","transport"].includes(code)) transport++
+  }
+  const rate=(key:string)=>rows.length?(failures[key]??0)/rows.length:null
+  return {count:rows.length,passed:rows.filter(r=>r.finalOk).length,wholeOnly:rows.filter(r=>r.wholeOnly).length,
+    failures,statuses,transport,copyMismatchRate:rate("copy_mismatch"),truncationRate:rate("truncated")}
+}
+export function evaluateLongUtteranceRetreat(rows:readonly Comparison[]) {
+  const seen=new Set<number>()
+  for(const r of rows) {
+    if(seen.has(r.pairId)||pairs[r.pairId-1]?.band!==r.band) throw Error("invalid_comparison")
+    seen.add(r.pairId)
+  }
+  const summarize=(set:readonly Comparison[])=>({A:breakdown(set.map(r=>r.A)),C:breakdown(set.map(r=>r.C))})
+  const {A,C}=summarize(rows)
+  const bands=Object.fromEntries((["short","medium","long"] as const).map(b=>[b,summarize(rows.filter(r=>r.band===b))]))
+  const longVotes=rows.filter(({band,C:c})=>band==="long"&&!c.finalOk&&
+    (c.confirmedContextOnlyCopy || c.code==="copy_mismatch" || c.code==="tail_missing" || c.code==="truncated"&&c.httpStatus!==422)).length
+  const longRetreatTriggered=longVotes>=2
+  const overallHoldTriggered=rows.length===12&&(C.passed<9||C.passed<A.passed)
+  return {longVotes,longRetreatTriggered,overallHoldTriggered,aPassed:A.passed,cPassed:C.passed,A,C,bands,
+    transportDeadlineConcentrated:overallHoldTriggered&&C.transport*2>rows.length-C.passed,
+    status:longRetreatTriggered?"retreat_to_boundary_anchor":overallHoldTriggered?"hold_overall":rows.length<12?"pending_incomplete":"continue"}
+}
+
+export function createDiagnosticBudget(maxPosts=100,maxJev=200,costCapUsd=0.5) {
+  if(!Number.isSafeInteger(maxPosts)||maxPosts<0||maxPosts>100||!Number.isSafeInteger(maxJev)||maxJev<0||maxJev>200||
+    !(costCapUsd>0&&costCapUsd<=0.5)) throw Error("invalid_budget")
+  let posts=0, jevCalls=0, costUsd=0, peak=0, stopped=false, reserved:number|null=null
+  function abort():never { stopped=true; throw Error("diagnostic_abort") }
+  return {
+    get posts(){return posts},get jevCalls(){return jevCalls},get costUsd(){return costUsd},get stopped(){return stopped},
+    abort,
+    reservePair(){
+      if(stopped||reserved!==null||posts+14>maxPosts){stopped=true;return false}
+      reserved=14
+      return true
+    },
+    releasePair(){reserved=null},
+    post(){
+      if(stopped||posts>=maxPosts||reserved===0) abort()
+      if(reserved!==null) reserved--
+      posts++
+    },
+    jev(){
+      if(stopped||jevCalls>=maxJev||costUsd>=costCapUsd||costUsd+peak>costCapUsd) abort()
+      jevCalls++
+    },
+    charge(cost:number|null){
+      if(cost===null||!Number.isFinite(cost)||cost<0) return abort()
+      costUsd+=cost
+      peak=Math.max(peak,cost)
+      if(costUsd>costCapUsd) abort()
+    },
+  }
+}
+type Ports={
+  config:{apiKey:string,baseUrl:string,provider?:string}
+  fetch:typeof fetch
+  budget:ReturnType<typeof createDiagnosticBudget>
+  emit:(row:Row)=>void
+  sleep?:(ms:number)=>Promise<void>
+}
+function emit(p:Ports,row:Row){p.emit(sanitizeDiagnosticRow(row,[p.config.apiKey]))}
+function transport(p:Ports,meta:Row) {
+  const pending=new Set<Promise<unknown>>()
+  function track<T>(job:Promise<T>) {
+    pending.add(job)
+    const done=()=>pending.delete(job)
+    job.then(done,done)
+    return job
+  }
+  let httpStatus:number|null=null,logicalAttempts=0,lastStatusAttempt=0
+  function client(attempt:number,signal:AbortSignal|undefined,phase:string){
+    const tags={...meta,phase:choices.phase.includes(phase)?phase:"other"}
+    let postCount=0
+    return createChatClient({...p.config,purpose:"visual_observation",maxCompletionTokens:undefined,timeoutMs:85000},
+      (url,init)=>track((async()=>{
+        p.budget.post()
+        const start=now()
+        let status=null
+        try {
+          const response=await p.fetch(url,{...init,redirect:"error"})
+          status=response.status
+          return response
+        } finally {
+          if(attempt>=lastStatusAttempt){httpStatus=status;lastStatusAttempt=attempt}
+          emit(p,{...tags,kind:"post",attempt,postCount:++postCount,httpStatus:status,elapsedMs:now()-start,late:!!signal?.aborted})
+        }
+      })()),{sleep:p.sleep})
+  }
+  const complete:Legacy["client"]["complete"]=(messages,opts)=>{
+    const attempt=++logicalAttempts,start=now()
+    const tags={...meta,phase:choices.phase.includes(opts.phase)?opts.phase:"other"}
+    return track(client(attempt,opts.signal,opts.phase).complete([...messages],{timeoutMs:opts.timeoutMs}).then(result=>{
+      if(result.model!==terra) p.budget.abort()
+      emit(p,{...tags,kind:"legacy_call",attempt,elapsedMs:now()-start,late:!!opts.signal?.aborted,
+        inputTokens:result.usage.inputTokens,outputTokens:result.usage.outputTokens})
+      return result
+    },error=>{
+      emit(p,{...tags,kind:"legacy_call",attempt,elapsedMs:now()-start,late:!!opts.signal?.aborted,
+        code:opts.signal?.aborted?"deadline":"transport",inputTokens:null,outputTokens:null})
+      throw error
+    }))
+  }
+  const sendOnce:import("../jev-strategy-trial/extraction-contract.ts").ExtractionSendOnce=(messages,opts)=>
+    track(createClientExtractionSendOnce(client(++logicalAttempts,opts.signal,opts.phase),{expectedModel:terra})(messages,opts).then(result=>{
+      if(result.kind==="model_mismatch") return p.budget.abort()
+      return result
+    }))
+  return {complete,sendOnce,get logicalAttempts(){return logicalAttempts},get httpStatus(){return httpStatus},
+    async flush(){await Promise.allSettled([...pending])}}
+}
+function coverage(target:PublicTurn,quotes:readonly Span[]){
+  const covered=new Uint8Array(target.text.length)
+  let overlapLength=0,omittedNonW=0
+  for(const q of quotes) for(let i=q.start;i<q.end;i++) if(covered[i]++) overlapLength++
+  covered.forEach((v,i)=>{if(!v&&!isInternalGapChar(target.text.charCodeAt(i))) omittedNonW++})
+  return {coverage:covered.filter(Boolean).length/covered.length,omittedNonW,overlapLength,
+    wholeOnly:quotes.length===1&&quotes[0].start===0&&quotes[0].end===covered.length,unitCount:quotes.length}
+}
+type Transport=ReturnType<typeof transport>
+type Result=Outcome & Partial<Pick<ExtractionDiagnostic["stats"],"keptTurns"|"omittedTurns"|"repairSkipped"|"repairAttempted"|"repairedOk"|"acceptedAttempt">> & {quotes:readonly Span[],firstAttemptOk:boolean|null}
+async function legacy(input:ExtractionInput,t:Transport):Promise<Result>{
+  const target={...input.target,speaker:"human" as const}
+  let code="transport"
+  const parse=(raw:string)=>{
+    try{return parseSemanticUnits(target,raw)}
+    catch(e){
+      code=e instanceof SyntaxError?"json":e instanceof Error&&e.message==="overlapping_semantic_units"?"overlap":
+        e instanceof Error&&e.message==="invalid_semantic_span"?"span":"units"
+      throw e
+    }
+  }
+  try {
+    if(input.target.speaker==="human"){
+      const out=await extractSemanticUnits(target,input.prefix,async(messages,signal)=>{
+        code="deadline"
+        try{
+          const {text}=await t.complete(messages,{phase:"local_extraction",timeoutMs:3000,signal})
+          if(!signal.aborted) parse(text)
+          return text
+        }catch(e){if(!signal.aborted&&code==="deadline")code="transport";throw e}
+      },{},context)
+      const finalOk=out.source==="terra"
+      return {finalOk,quotes:finalOk?out.units:[],code:finalOk?null:code,firstAttemptOk:finalOk&&out.attempts===1}
+    }
+    const signal=AbortSignal.timeout(45000)
+    const request=t.complete(legacyMessages(input),{phase:"ai_extraction",timeoutMs:45000,signal})
+    const {text}=await Promise.race([request,new Promise<never>((_,reject)=>signal.addEventListener("abort",()=>{
+      code="deadline";reject(signal.reason)
+    },{once:true}))])
+    return {finalOk:true,firstAttemptOk:true,quotes:parse(text),code:null}
+  }catch{return {finalOk:false,firstAttemptOk:false,quotes:[],code}}
+}
+function attemptRows(p:Ports,meta:Row,stats:ExtractionDiagnostic["stats"],wrong=false){
+  for(const a of stats.attempts) emit(p,{...meta,kind:"attempt",attempt:a.attempt,elapsedMs:a.elapsedMs,httpStatus:a.httpStatus,
+    code:wrong?"reported_span_mismatch":a.code,rawJsonOk:a.rawJsonOk,fenceSeen:a.fenceSeen,fenceStripped:a.fenceStripped,
+    strictLocalOk:wrong?false:a.strictLocalOk,exactConcat:a.exactConcat,gapCount:a.gapCount,gapUnits:a.gapUnits,
+    syntaxCode:a.syntaxCode,failureStage:wrong?"alignment":a.failureStage,repairCode:a.repairCode,
+    contextOnlyCopy:a.contextOnlyCopy,unitCount:wrong?0:a.unitCount,...a.usage})
+}
+async function modern(input:ExtractionInput,t:Transport,level:"B"|"C",p:Ports,meta:Row):Promise<Result>{
+  const spans:Span[]=[]
+  const b=level==="B"
+  // Project only the text fields for the shared context-copy metric while checking the original objects.
+  let original:unknown
+  const run=createExtractionRunner({now,build:b?buildLevelBMessages:buildExtractionMessages,decode:(raw,mode)=>{
+    const env=decodeEnvelope(raw,mode)
+    if(!b||!env.ok) return env
+    original=env.value
+    if(!record(original)||!Array.isArray(original.units)) return env
+    return {...env,value:{...original,units:original.units.map(u=>record(u)?u.text:null)}}
+  },
+    shape:b?()=>shapeB(original,spans):checkShape,align:alignPartition})
+  const result=await run(input,b?policyB(spec):spec,t.sendOnce)
+  const wrong=b&&result.ok&&mismatch(spans,result.quotes)
+  if(!p.budget.stopped) attemptRows(p,meta,result.stats,wrong)
+  return {finalOk:result.ok&&!wrong,firstAttemptOk:wrong?false:result.stats.firstAttemptOk,
+    quotes:result.ok&&!wrong?result.quotes:[],code:wrong?"reported_span_mismatch":result.stats.finalCode,
+    contextOnlyCopy:result.stats.attempts.at(-1)?.contextOnlyCopy??null,
+    keptTurns:result.stats.keptTurns,omittedTurns:result.stats.omittedTurns,repairSkipped:result.stats.repairSkipped,
+    repairAttempted:result.stats.repairAttempted,repairedOk:result.stats.repairedOk,acceptedAttempt:wrong?null:result.stats.acceptedAttempt}
+}
+async function measure(p:Ports,pair:Pair,speaker:PublicTurn["speaker"],level:Level){
+  const input=pair[speaker]
+  const meta={caseId:input.caseId,speaker,pairId:pair.pairId,band:pair.band,level}
+  const t=transport(p,meta)
+  const start=now(),before=p.budget.posts
+  let result:Result,elapsedMs:number
+  try{
+    result=await (level==="A"?legacy(input,t):modern(input,t,level,p,meta))
+    elapsedMs=now()-start
+  }finally{await t.flush()}
+  if(p.budget.stopped) return p.budget.abort()
+  const within=(ms:number)=>result.finalOk&&elapsedMs<=ms
+  const {quotes,...out}=result
+  const row={...meta,...out,...coverage(input.target,quotes),targetLength:input.target.text.length,
+    alignmentOk:level==="A"?result.finalOk&&alignPartition(input.target,quotes.map(q=>input.target.text.slice(q.start,q.end))).ok:
+      result.finalOk||result.code==="reported_span_mismatch",httpStatus:t.httpStatus,
+    logicalAttempts:t.logicalAttempts,postCount:p.budget.posts-before,elapsedMs,flushMs:now()-start-elapsedMs,
+    within3s:within(3000),within6s:within(6000),within8s:within(8000),within10s:within(10000)}
+  emit(p,{kind:"result",...row})
+  return row
+}
+function distribution(data:number[]){
+  if(!data.length) return null
+  const sorted=data.sort((a,b)=>a-b)
+  const median=(sorted[Math.floor((data.length-1)/2)]+sorted[Math.floor(data.length/2)])/2
+  return {median,max:sorted.at(-1),p95:sorted[Math.ceil(data.length*.95)-1]}
+}
+function aggregate(rows:Awaited<ReturnType<typeof measure>>[],speaker:PublicTurn["speaker"]){
+  const selected=rows.filter(r=>r.speaker===speaker)
+  const byLevel=Object.fromEntries((["A","B","C"] as const).map(level=>{
+    const set=selected.filter(r=>r.level===level)
+    return [level,{...breakdown(set),posts:set.reduce((n,r)=>n+r.postCount,0),
+      attempts:set.reduce((n,r)=>n+r.logicalAttempts,0),firstPassed:set.filter(r=>r.firstAttemptOk).length,
+      elapsed:distribution(set.map(r=>r.elapsedMs)),accepted:distribution(set.filter(r=>r.finalOk).map(r=>r.elapsedMs)),
+      deadlineRate:set.length?set.filter(r=>r.code==="deadline").length/set.length:null}]
+  }))
+  function paired(first:Level,second:Level,initial:boolean){
+    const counts={both:0,firstOnly:0,secondOnly:0,neither:0,missing:0}
+    for(const {pairId} of pairs){
+      const value=(level:Level)=>{
+        const row=selected.find(r=>r.pairId===pairId&&r.level===level)
+        return initial?row?.firstAttemptOk:row?.finalOk
+      }
+      const a=value(first),b=value(second)
+      counts[a==null||b==null?"missing":a?b?"both":"firstOnly":b?"secondOnly":"neither"]++
+    }
+    return counts
+  }
+  return {byLevel,AC:paired("A","C",false),BCFirst:paired("B","C",true)}
+}
+
+export async function runLayer1PairedExtraction(p:Ports){
+  const results:Awaited<ReturnType<typeof measure>>[]=[]
+  const comparisons:Comparison[]=[]
+  let completedPairs=0,partialPairs=0
+  for(const pair of pairs) for(const s of speakerOrder(pair.pairId)) verifyStrategyRequestIdentity(pair[s])
+  for(const pair of pairs){
+    if(!p.budget.reservePair()) break
+    try{
+      for(const s of speakerOrder(pair.pairId)){
+        const outcomes:Partial<Record<Level,Outcome>>={}
+        for(const level of LAYER1_ORDER[pair.pairId-1]){
+          const row=await measure(p,pair,s,level)
+          results.push(row)
+          outcomes[level]=row
+          if(s==="ai"&&outcomes.A&&outcomes.C&&!comparisons.some(c=>c.pairId===pair.pairId))
+            comparisons.push({pairId:pair.pairId,band:pair.band,A:outcomes.A,C:outcomes.C})
+        }
+      }
+      completedPairs++
+    }catch(e){
+      if(!p.budget.stopped) throw e
+      partialPairs++
+      break
+    }finally{p.budget.releasePair()}
+  }
+  const summary={completedPairs,partialPairs,unstartedPairs:pairs.length-completedPairs-partialPairs,
+    postCount:p.budget.posts,diagnosticAbort:p.budget.stopped}
+  emit(p,{kind:"summary",...summary})
+  const ids=pairs.slice(0,completedPairs).map(p=>p.pairId)
+  return {...summary,results,bySpeaker:{human:aggregate(results,"human"),ai:aggregate(results,"ai")},
+    retreat:evaluateLongUtteranceRetreat(comparisons),
+    classification:completedPairs<6?"descriptive_only":"balanced",
+    completeGroup:completedPairs<6?[]:ids.slice(0,6),supplementalGroup:ids.slice(6)}
+}
+
+const order=[
+  {version:"A",strategy:"repair-first"},{version:"C",strategy:"bypass-enabled"},
+  {version:"C",strategy:"repair-first"},{version:"A",strategy:"bypass-enabled"},
+] as const
+export const LAYER2_CELL_ORDER={3801:order,3802:[...order].reverse()}
+type Seed=keyof typeof LAYER2_CELL_ORDER
+type Gap="G1"|"G2"|"G3"|"G4"
+type DialoguePorts=Ports & {
+  jev:Pick<JevChoiceTransport,"request"|"lastEvidence">
+  observer?:Legacy["observer"]
+  opportunities?:(turn:{seed:Seed,requestSeq:number,trace:object,state:unknown})=>readonly Gap[]
+}
+type Options={
+  seeds:readonly Seed[]
+  createCandidateRuntime:CreateCandidateTurnRuntime
+  createLegacyRuntime?:(options:Legacy)=>V26Runtime
+  ports:DialoguePorts
+}
+function agreements(state:unknown){
+  if(!record(state)||!record(state.ledger)) return null
+  return Object.entries(state.ledger).flatMap(([figure,entry])=>
+    record(entry)&&entry.status==="agreed"?[JSON.stringify([figure,entry.name])]:[])
+}
+async function cell(options:Options,seed:Seed,{version:level,strategy}:typeof order[number]){
+  const {ports:p}=options
+  const meta={seed,level,strategy}
+  const before=p.budget.posts,jevBefore=p.budget.jevCalls,costBefore=p.budget.costUsd
+  const turns:Row[]=[],diagnostics:Row[]=[]
+  const gaps:Record<Gap,number>={G1:0,G2:0,G3:0,G4:0}
+  const summary=()=>({...meta,turns,diagnostics,gaps,completed:turns.length,missing:5-turns.length,
+    postCount:p.budget.posts-before,jevCalls:p.budget.jevCalls-jevBefore,costUsd:p.budget.costUsd-costBefore,zeroStop:turns.length===5})
+  if(p.budget.stopped) return summary()
+  const {own,trial}=board(seed)
+  const profile=profileFor(own)
+  const baseProfileSha256=v36ParticipantProfileHash(profile,V38_PARTICIPANT_PROFILE)
+  const turnMeta:Row={...meta}
+  const t=transport(p,turnMeta)
+  const observer=p.observer??createRotationMemoryObserver({own,
+    project:()=>{
+      const source=rotationMemorySource()
+      if(!source) throw Error("missing_rotation_memory")
+      return projectOwnFigures(trial,own.ownAnchors,source)
+    },
+    base:createLunaObserver(t,{timeoutMs:profile.timeouts.observationMs,researchLimits:{maxDeadlineMs:RESEARCH_MAX_DEADLINE_MS}})})
+  const seen=new Set<string>()
+  function diagnostic(speaker:PublicTurn["speaker"]){
+    return ({eventId,requestSeq,stats}:ExtractionDiagnostic)=>{
+      const key=JSON.stringify([eventId,requestSeq])
+      if(seen.has(key)||p.budget.stopped) return
+      seen.add(key)
+      const row={...meta,kind:"diagnostic",speaker,requestSeq,totalMs:stats.totalMs,firstAttemptOk:stats.firstAttemptOk,
+        finalOk:stats.finalOk,code:stats.finalCode,repairAttempted:stats.repairAttempted,repairedOk:stats.repairedOk}
+      diagnostics.push(sanitizeDiagnosticRow(row,[p.config.apiKey]))
+      emit(p,row)
+      attemptRows(p,{...meta,speaker,requestSeq},stats)
+    }
+  }
+  let trace:Record<string,unknown>={}
+  let directionIndex:number|null=null,destinationIndex:number|null=null,directionAsked=false
+  const shared:Legacy={own,strategy,rotationMode,profileSha256:baseProfileSha256,timeouts:profile.timeouts,
+    observer,client:t,onJevTurnTrace(value){if(record(value)) trace=value},
+    async jev(request,_stage,opts){
+      p.budget.jev()
+      const previous=p.jev.lastEvidence
+      let answer:unknown
+      try{answer=await p.jev.request(request,opts)}
+      finally{
+        const receipt=p.jev.lastEvidence
+        if(!receipt||previous===receipt||receipt.model!=="typesafe/jev-1.14-20261014") p.budget.abort()
+        p.budget.charge(receipt?.costUsd??null)
+      }
+      for(const [field,q] of Object.entries(request.questions)){
+        if(field==="request_direction") directionAsked=true
+        const value=record(answer)?answer[field]:null
+        if(!record(value)||typeof value.choice!=="string") continue
+        const index=Object.keys(q.criteria).indexOf(value.choice)
+        if(index<0) continue
+        if(field==="request_direction") directionIndex=index
+        if(field==="human_destination"||field.startsWith("request_destination_")) destinationIndex=index
+      }
+      return answer
+    }}
+  const {profileSha256,participantDialogueProfile,onPersistInFlight,...common}=shared
+  const runtime:V26Runtime=level==="A"?(options.createLegacyRuntime??createV36TurnRuntime)({...shared,participantDialogueProfile:V38_PARTICIPANT_PROFILE}):
+    options.createCandidateRuntime({...common,baseProfileSha256,spec,sendOnce:t.sendOnce,onPersistInFlight:async()=>{},
+      onHumanExtractionDiagnostic:diagnostic("human"),onAiExtractionDiagnostic:diagnostic("ai")})
+  const events:{id:string,seq:number,speaker:PublicTurn["speaker"],text:string,nonReferential?:boolean}[]=[]
+  function add(speaker:PublicTurn["speaker"],text:string){
+    const seq=events.length+1,id="event-"+seq
+    events.push({id,seq,speaker,text,...(seq===1&&{nonReferential:true})})
+    return id
+  }
+  add("ai","よろしくね。まずどの形から話そうか？")
+  const [cue,name]=seed===3801?["手鏡","ミラー"]:["ペンギン","ペンちゃん"]
+  const script=[`まず${cue}みたいなのはそっちにもある？`,`じゃあそれは「${name}」で。`,`${name}で決まりでいい？`,"次は？","次のはそっちから一つ選んで教えて。"]
+  try{
+    let state=await runtime.initializePrivateState()
+    for(const [i,text] of script.entries()){
+      if(p.budget.stopped) break
+      const prior=agreements(state)
+      trace={}
+      directionAsked=false
+      directionIndex=destinationIndex=null
+      const lastEventId=add("human",text),requestSeq=i+1
+      turnMeta.requestSeq=requestSeq
+      const start=now()
+      const res=await runtime.runAiTurn({events,lastEventId,requestSeq,privateState:state})
+      const runAiTurnMs=now()-start
+      if(p.budget.stopped||!res.text.trim()||!runtime.completeDeferredAiExtraction) break
+      add("ai",res.text)
+      const published=now()
+      state=await runtime.completeDeferredAiExtraction(res.privateState,events,undefined)
+      const flushed=now()
+      await t.flush()
+      if(p.budget.stopped) break
+      const current=agreements(state)
+      const units=record(trace.research)?trace.research.units:null
+      const row:Row={...meta,kind:"turn",requestSeq,runAiTurnMs,deferredMs:flushed-published,flushMs:now()-flushed,
+        queueMs:null,nextInputWaitMs:null,agreementCount:current?.length??null,
+        agreementsPreserved:prior?.length&&current?prior.every(a=>current.includes(a)):null,
+        quoted:Array.isArray(units)?units.some(u=>u.id===`q_${events.length-1}_0_${text.length}`):null,directionAsked,directionIndex,destinationIndex,
+        destinationApplied:trace.destination!=null,published:true,publishedLength:res.text.length,nextLedgerCount:null}
+      if(i) turns[i-1].nextLedgerCount=current?.length??null
+      turns.push(row)
+      // Opportunities require an independent assessment of the actual divergent dialogue.
+      for(const g of new Set(p.opportunities?.({seed,requestSeq,trace,state})??[])) gaps[g]++
+    }
+  }catch(e){
+    if(e instanceof Error&&["unsafe_diagnostic_log","model_mismatch"].includes(e.message)) throw e
+    // A stopped cell stays incomplete. Never retry or expose runtime errors.
+  }finally{await t.flush()}
+  for(const row of turns) emit(p,row)
+  return summary()
+}
+export async function runLayer2PairedDialogue(options:Options){
+  if(options.seeds[0]!==3801||options.seeds.length>2||options.seeds.length===2&&options.seeds[1]!==3802) throw Error("invalid_seed_order")
+  const cells:Awaited<ReturnType<typeof cell>>[]=[]
+  for(const seed of options.seeds) for(const entry of LAYER2_CELL_ORDER[seed]) cells.push(await cell(options,seed,entry))
+  const opportunities=Object.fromEntries((["G1","G2","G3","G4"] as const).map(g=>{
+    const count=cells.reduce((n,c)=>n+c.gaps[g],0)
+    return [g,{count,assessed:count>0}]
+  }))
+  const {budget}=options.ports
+  const summary={zeroStop:cells.every(c=>c.zeroStop),orderEffectCaveat:options.seeds.length===1,
+    diagnosticAbort:budget.stopped,postCount:budget.posts,jevCalls:budget.jevCalls,costUsd:budget.costUsd}
+  emit(options.ports,{kind:"summary",...summary})
+  return {...summary,cells,opportunities,paired:cells.filter(c=>c.level==="A"&&c.zeroStop&&cells.some(d=>
+    d.level==="C"&&d.strategy===c.strategy&&d.seed===c.seed&&d.zeroStop)).length}
+}
+
+if(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href){
+  if(process.argv[2]!=="--live") throw Error("explicit_live_mode_required")
+  process.loadEnvFile()
+  const config=loadConfig(process.env)
+  if(config.provider!=="cloudflare"||config.baseUrl!=="https://dialogue-grounding-ai-proxy.kame-website.workers.dev/v1") throw Error("unexpected_endpoint")
+  await runLayer1PairedExtraction({config,fetch,budget:createDiagnosticBudget(),emit:row=>console.log(JSON.stringify(row))})
+}
