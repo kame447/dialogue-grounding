@@ -347,7 +347,10 @@ test('queued or live running AI extraction uses the publication prefix and prese
     const state = h.runtime.restorePrivateState(h.runtime.snapshot(pending), events, memoSha);
     state.deferredAiExtraction!.state = status;
     await assert.rejects(h.runtime.finalRequest({ events, privateState: state }), { code: 'invalid_state' });
+    const writes = h.saves.length;
     const settled = await h.runtime.completeDeferredAiExtraction(state, events, null);
+    assert.equal(h.saves.length, writes + Number(status === 'queued'));
+    assert.equal(state.deferredAiExtraction!.state, status);
     assert.deepEqual(settled.pendingEvidence, { eventId: 'event-2', status: 'assessed', quotes: ['q_2_0_' + speech.length] });
     assert.equal(settled.judgments[0].extractionStatus, 'assessed');
     assert.equal(settled.deferredAiExtraction, null);
@@ -366,15 +369,60 @@ test('queued or live running AI extraction uses the publication prefix and prese
   }
 });
 
-test('restored running AI extraction settles delivery_unknown with no resend or invented attempt', async () => {
-  const h = await fixture();
-  const state = await h.run();
-  state.deferredAiExtraction!.state = 'running';
+test('B1 failure to save running rejects before any AI POST or diagnostic', async () => {
+  const script: Script = {};
+  const h = await fixture(script);
+  const queued = await h.run();
+  const posts = h.posts.length;
+  script.save = async snapshot => {
+    assert.equal(snapshot.state.deferredAiExtraction?.state, 'running');
+    throw new Error('write_failed');
+  };
+  await assert.rejects(h.runtime.completeDeferredAiExtraction(queued, [human(), ai()], null), /write_failed/);
+  assert.equal(queued.deferredAiExtraction?.state, 'queued');
+  assert.equal(h.posts.length, posts);
+  assert.equal(h.aiDiag.length, 0);
+});
+
+test('B1 invalidation during the running write prevents the first AI POST', async () => {
+  const script: Script = {};
+  const h = await fixture(script);
+  const queued = await h.run();
+  const posts = h.posts.length;
+  script.save = () => h.runtime.clearInFlight();
+  await assert.rejects(h.runtime.completeDeferredAiExtraction(queued, [human(), ai()], null), { name: 'AbortError' });
+  assert.equal(h.posts.length, posts);
+  assert.equal(h.aiDiag.length, 0);
+});
+
+test('B1 abort during AI POST then cold recovery settles delivery_unknown with no resend or invented attempt', async () => {
+  const script: Script = {};
+  const live = await fixture(script);
+  const queued = await live.run();
   const events = [human(), ai()];
-  const restored = h.runtime.restorePrivateState(h.runtime.snapshot(state), events, memoSha);
-  assert.equal(restored.deferredAiExtraction?.state, 'failed');
+  const controller = new AbortController();
+  const before = live.posts.length;
+  let durable = live.runtime.snapshot(queued);
+  script.save = async snapshot => {
+    await Promise.resolve();
+    durable = structuredClone(snapshot);
+  };
+  script.reply = text => {
+    assert.deepEqual(durable.state.deferredAiExtraction, { ...queued.deferredAiExtraction, state: 'running', error: null });
+    controller.abort();
+    return ok(text);
+  };
+  await assert.rejects(live.runtime.completeDeferredAiExtraction(queued, events, null, controller.signal), { name: 'AbortError' });
+  assert.equal(live.posts.length - before, 1);
+  assert.equal(live.aiDiag.length, 0);
+
+  const h = await fixture();
+  const restored = h.runtime.restorePrivateState(durable, events, memoSha);
+  assert.deepEqual(restored.deferredAiExtraction, { ...queued.deferredAiExtraction, state: 'failed', error: 'delivery_unknown' });
   const settled = await h.runtime.completeDeferredAiExtraction(restored, events, null);
-  assert.equal(h.posts.length, 1);
+  assert.equal(h.posts.length, 0);
+  assert.equal(h.saves.length, 0);
+  assert.equal(settled.deferredAiExtraction, null);
   assert.deepEqual(settled.pendingEvidence, { eventId: 'event-2', status: 'unassessed', quotes: [] });
   assert.equal(settled.judgments[0].extractionFailure, 'prior_failure');
   assert.deepEqual(h.aiDiag, [{ eventId: 'event-2', requestSeq: 7, stats: {
@@ -383,6 +431,36 @@ test('restored running AI extraction settles delivery_unknown with no resend or 
     acceptedAttempt: null, finalCode: 'delivery_unknown', finalStage: 'recovery', repairSkipped: null,
   } }]);
   assert.deepEqual(h.runtime.restorePrivateState(h.runtime.snapshot(settled), events, memoSha), settled);
+});
+
+test('B1 the caller retries only the settled snapshot write after a successful AI POST', async () => {
+  const script: Script = {};
+  const h = await fixture(script);
+  const queued = await h.run();
+  const events = [human(), ai()];
+  const before = h.posts.length;
+  let durable = h.runtime.snapshot(queued);
+  let fail = true;
+  script.save = snapshot => {
+    if (snapshot.state.deferredAiExtraction === null && fail) {
+      fail = false;
+      throw new Error('settlement_write_failed');
+    }
+    durable = structuredClone(snapshot);
+  };
+  const settled = await h.runtime.completeDeferredAiExtraction(queued, events, null);
+  const saveResult = () => h.options.onPersistInFlight(h.runtime.snapshot(settled));
+  await assert.rejects(saveResult(), /settlement_write_failed/);
+  assert.equal(durable.state.deferredAiExtraction?.state, 'running');
+  await saveResult();
+  const cold = await fixture();
+  const restored = cold.runtime.restorePrivateState(durable, events, memoSha);
+  assert.deepEqual(restored, settled);
+  assert.equal(restored.deferredAiExtraction, null);
+  assert.equal(restored.pendingEvidence?.status, 'assessed');
+  assert.equal(h.posts.length - before, 1);
+  assert.equal(h.aiDiag.length, 1);
+  assert.equal(cold.posts.length, 0);
 });
 
 test('AI failure uses only legacy categories in state and never repairs', async () => {
@@ -422,7 +500,8 @@ test('model mismatch, parent abort and invalidation escape both phases without l
       : h.runtime.completeDeferredAiExtraction(state, [human(), ai()], null, controller.signal),
     cause === 'mismatch' ? { code: 'model_mismatch', name: 'Error' } : { name: 'AbortError' });
     assert.deepEqual(state, before);
-    assert.equal(h.saves.length, writes + Number(phase === 'human'));
+    assert.equal(h.saves.length, writes + 1);
+    if (phase === 'ai') assert.equal(h.saves[writes].state.deferredAiExtraction?.state, 'running');
     assert.equal(h.posts.length, 1 + Number(phase === 'ai'));
     assert.equal(h.aiDiag.length, 0);
     if (phase === 'human') assert.deepEqual([h.wire.length, h.humanDiag.length], [0, 0]);

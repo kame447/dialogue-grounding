@@ -1177,6 +1177,12 @@ export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options =>
           repairAttempted: false, repairedOk: null, finalOk: false, acceptedAttempt: null,
           finalCode: 'delivery_unknown', finalStage: 'recovery', repairSkipped: null };
       } else {
+        // Cold recovery treats a saved running job as delivery_unknown and never resends it.
+        if (job.state === 'queued') {
+          const runningState: CandidateState = { ...state, deferredAiExtraction: { ...job, state: 'running', error: null } };
+          await options.onPersistInFlight(snapshot(runningState));
+          checkGeneration(expected, signal);
+        }
         const prefix = v26PublicTurns(events, source.seq).filter(turn => turn.turn < source.seq);
         const result = await runExtraction({ target: published, prefix }, spec, sendOnce, signal);
         evidence = asPublishedEvidence(eventId, result);
