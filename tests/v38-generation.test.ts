@@ -44,6 +44,8 @@ function render(plan = base, strategy: Strategy = "bypass-enabled", variant: Par
 test("T7/T9: answer the full question, distribute emphasis, and start the next task only at a free boundary", () => {
   const { common, payload } = render();
   assert.match(common, /具体的に聞かれたこと.*必要な内容を先に答え.*特徴一つ程度.*上限ではありません/);
+  assert.match(common, /まず全体の姿や見立て.*伝わらないとき.*見立てにくいとき.*細部を聞かれたとき.*取り違えそうなとき.*必要な部分の形/);
+  assert.equal(render(base, "repair-first").common, common);
   assert.match(common, /誤った名前.*ほかの返答の前提.*ほかの点にも指示に沿った短い反応/);
   assert.match(common, /ただし、この返信で名前が決まり、今扱うべき未決がなく、まだ作業が残り、相手が次を始めていない場合に限り.*次の作業を切り出し/);
   assert.doesNotMatch(common, /回転|向きの違い|割程度|[%％]/);
