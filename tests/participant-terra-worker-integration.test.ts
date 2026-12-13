@@ -49,7 +49,7 @@ registerHooks({ resolve(name, context, next) {
   }
   return next(name, context);
 } });
-const { TangramSession, AdminIndex, default: participantWorker }: any = await import(new URL('../workers/tangram-experiment/src/index.ts', import.meta.url).href);
+const { TangramSession, default: participantWorker }: any = await import(new URL('../workers/tangram-experiment/src/index.ts', import.meta.url).href);
 
 // Node needs a duplex flag for the body stream forwarded by the Worker.
 const NativeRequest = globalThis.Request;
@@ -114,9 +114,7 @@ function memory() {
     async list({ prefix }: { prefix: string }) {
       return new Map([...m].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, structuredClone(value)]));
     },
-    async delete(key: string | string[]) {
-      return Array.isArray(key) ? key.reduce((count, item) => count + Number(m.delete(item)), 0) : m.delete(key);
-    },
+    async delete(key: string) { return m.delete(key); },
     async getAlarm() { return m.get('$testAlarm') as number | undefined ?? null; },
     async setAlarm(at: number) { m.set('$testAlarm', at); },
     async deleteAlarm() { m.delete('$testAlarm'); },
@@ -274,11 +272,7 @@ function harness(enabled = true, selectedProtocol: typeof protocol & {
     })();
     return preparationPromise;
   }
-  // Keep the real cache-invalidation RPCs and their transactional storage separate from the owner fixture.
-  const cacheIndex = new AdminIndex({ storage: memory() }, {});
   const preparedIndex = {
-    beginLogListMutation: (objectId: string) => cacheIndex.beginLogListMutation(objectId),
-    endLogListMutation: (objectId: string, token: string) => cacheIndex.endLogListMutation(objectId, token),
     async allocateReceptionNumber() { return null; },
     async upsertReception() {},
     async claimPreparedObservations(input: { order: number; participant: Parameters<typeof preparedObservationPoolKey>[0]['participant']; protocolSha256: string }) {

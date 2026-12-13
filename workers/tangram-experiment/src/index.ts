@@ -15,7 +15,7 @@ import { createReceptionAdminPort, createReceptionSettingsPort } from './admin/r
 import { handleAdmin, isAdminPath, type AdminLimiter } from "./admin/routes.ts";
 import { summarizeRecord, type AdminSummary } from "./admin/summary.ts";
 import type { AuditEntry } from "./admin/index-store.ts";
-import type { LogListFill, LogListState } from "./admin/log-list-cache.ts";
+import { readLogListOwners, readLogListInterruptions, type AdminListRecord } from "./admin/log-list-read.ts";
 import { isParticipantRole, participantRoleView } from "./admin/participant-role.ts";
 import type { ParticipantRole, ParticipantRoleResult } from "./admin/participant-role.ts";
 import { participantStartTiming, summarizeLatency } from "./admin/latency.ts";
@@ -81,7 +81,6 @@ type StoredTrial = {
   closed?: boolean;
   [field: string]: unknown;
 };
-type AdminListRecord = Pick<AdminSummary, 'recordId' | 'status'>;
 
 type NamingTask = {
   getState(): Record<string, unknown>;
@@ -442,7 +441,7 @@ export class TangramSession extends DurableObject<Env> {
     });
   }
   async adminForceEndReception(id: string, expectedRevision: number): Promise<void> {
-    const result = await this.withLogListInvalidation(() => this.forceEnd({ kind: 'reception', id, expectedRevision }));
+    const result = await this.forceEnd({ kind: 'reception', id, expectedRevision });
     if (!result.ok) throw new ReceptionError('reception_conflict');
   }
 
@@ -450,7 +449,7 @@ export class TangramSession extends DurableObject<Env> {
     if (!isIncompleteTrialStatus(expected?.status) || typeof expected.revision !== 'string' || !/^[a-f0-9]{64}$/u.test(expected.revision)) {
       return { ok: false, error: 'conflict' };
     }
-    return this.withLogListInvalidation(() => this.forceEnd({ kind: 'record', id, expected }));
+    return this.forceEnd({ kind: 'record', id, expected });
   }
 
   private async forceEnd(target: { kind: 'record'; id: string; expected: TrialTerminationExpectation } |
@@ -763,26 +762,29 @@ export class TangramSession extends DurableObject<Env> {
 
   /** Reconcile stale index rows with the owner without returning record contents. */
   async adminRecordListStates(records: AdminListRecord[]) {
-    const deleted = await this.adminDeletedRecordIds(records.map(record => record.recordId));
+    // Tombstones and reception are always read from the authoritative owner,
+    // even when the central index has not been updated after an admin action.
+    const [deleted, reception] = await Promise.all([
+      this.adminDeletedRecordIds(records.map(record => record.recordId)),
+      this.readReception().catch(() => null),
+    ]);
     const deletedIds = new Set(deleted);
-    const interrupted: { recordId: string; at: string }[] = [];
-    for (const { recordId, status } of records) {
-      if (!isIncompleteTrialStatus(status) || !RECORD_ID.test(recordId) || deletedIds.has(recordId)) continue;
-      const record = await this.storage.get<StoredTrial>('record:' + recordId);
-      if (record?.recordId === recordId && record.status === 'interrupted' && isAdminTermination(record.termination)) {
-        interrupted.push({ recordId, at: record.termination.at });
-      }
-    }
-    let receptionReadable = true;
-    const reception = await this.readReception().catch(() => { receptionReadable = false; return null; });
+    const liveReceptionIds = new Set(reception && reception.status !== 'interrupted'
+      ? reception.trials.flatMap(trial => trial.recordId === null ? [] : [trial.recordId]) : []);
+    // Force-ending a linked trial updates its reception and archive in the
+    // same owner transaction. A validated, non-interrupted reception is
+    // enough to rule out administrative interruption for its linked trials.
+    // Legacy/unlinked trials and interrupted or unreadable receptions still
+    // check the archive; do not infer an interruption from an index entry.
+    const candidates = records.filter(({ recordId, status }) =>
+      isIncompleteTrialStatus(status) && RECORD_ID.test(recordId) &&
+      !deletedIds.has(recordId) && !liveReceptionIds.has(recordId));
+    const interrupted = await readLogListInterruptions(this.storage, candidates.map(record => record.recordId));
     const requested = new Set(records.map(record => record.recordId));
     const receptionLinks = reception ? reception.trials.flatMap(trial =>
       trial.recordId !== null && requested.has(trial.recordId) && !deletedIds.has(trial.recordId)
         ? [{ recordId: trial.recordId, receptionId: reception.receptionId, number: reception.number, trialIndex: trial.index }] : []) : [];
-    const linked = new Set(receptionLinks.map(link => link.recordId));
-    const cacheableRecordIds = receptionReadable ? records.filter(record => !deletedIds.has(record.recordId) &&
-      (!reception || linked.has(record.recordId))).map(record => record.recordId) : [];
-    return { deleted, interrupted, receptionLinks, cacheableRecordIds };
+    return { deleted, interrupted, receptionLinks };
   }
 
   async adminSetParticipantRole(recordId: string, role: unknown): Promise<ParticipantRoleResult> {
@@ -820,23 +822,6 @@ export class TangramSession extends DurableObject<Env> {
 
   /** Researcher deletion (authenticated /admin only): removes the record now and tombstones its id. */
   async adminDelete(recordId: string): Promise<boolean> {
-    return this.withLogListInvalidation(() => this.deleteAdminArchive(recordId));
-  }
-
-  private async withLogListInvalidation<T>(operation: () => Promise<T>): Promise<T> {
-    const index = this.index();
-    if (!index) return operation();
-    const objectId = this.ctx.id.toString();
-    const token = await index.beginLogListMutation(objectId);
-    try { return await operation(); }
-    finally {
-      // A failed release leaves a durable pending marker: future list reads
-      // use the owner, rather than treating an unverified cache as current.
-      try { await this.index()?.endLogListMutation(objectId, token); } catch { /* safe fallback */ }
-    }
-  }
-
-  private async deleteAdminArchive(recordId: string): Promise<boolean> {
     const existed = await this.serialized(() => this.storage.transaction(async tx => {
       const raw = await tx.get<BaseOwnerState>('base:owner:v1');
       if (raw) {
@@ -1662,37 +1647,20 @@ export default {
           } catch { return false; }
         },
         listPage: async after => {
-          const { items, next, hits, misses } = await index!.logListPage(after);
-          const results = await Promise.all(misses.map(async miss => ({
-            miss, state: await owner(miss.objectId)?.adminRecordListStates(miss.records),
-          })));
-          const deleted = new Set(results.flatMap(({ state }) => state?.deleted ?? []));
-          const interrupted = new Map(hits.flatMap(hit => hit.interruptedAt ? [[hit.recordId, hit.interruptedAt] as const] : []));
-          const receptionLinks = new Map(hits.flatMap(hit => hit.reception ? [[hit.recordId, hit.reception] as const] : []));
-          const fills: LogListFill[] = [];
-          for (const { miss, state } of results) {
-            if (!state) continue;
-            const at = new Map(state.interrupted.map(row => [row.recordId, row.at]));
-            const links = new Map(state.receptionLinks.map(({ recordId, ...link }) => [recordId, link]));
-            for (const [id, value] of at) interrupted.set(id, value);
-            for (const [id, link] of links) receptionLinks.set(id, link);
-            const cacheable = new Set(state.cacheableRecordIds);
-            if (miss.generation) {
-              const records: LogListState[] = miss.records.filter(row => cacheable.has(row.recordId) && !deleted.has(row.recordId))
-                .map(row => ({ ...row, interruptedAt: at.get(row.recordId) ?? null, reception: links.get(row.recordId) ?? null }));
-              if (records.length) fills.push({ objectId: miss.objectId, generation: miss.generation, records });
-            }
-          }
-          // A failed cache write is not an admin-list failure; the next read
-          // simply rechecks missing owners. Use a separate stub for this call.
-          if (fills.length) {
-            try { await env.ADMIN_INDEX!.get(env.ADMIN_INDEX!.idFromName(ADMIN_INDEX_NAME)).fillLogListCache(fills); }
-            catch { /* retry on next list read */ }
-          }
+          const { items, next } = await index!.page(after);
+          const states = await readLogListOwners(items, async (objectId, records) =>
+            await owner(objectId)?.adminRecordListStates(records));
+          const deleted = new Set(states.flatMap(state => state?.deleted ?? []));
+          const interrupted = new Map(states.flatMap(state =>
+            state?.interrupted.map(({ recordId, at }) => [recordId, at] as const) ?? []));
           if (deleted.size) {
-            // Preserve owner-first deletion and recovery from failed index cleanup.
-            try { await index!.remove([...deleted], "admin"); } catch { /* Retry on a later list read. */ }
+            // An owner deletion can commit before index removal fails. Reconcile
+            // on ordinary list reads and omit tombstoned rows even during the outage.
+            try { await env.ADMIN_INDEX!.get(env.ADMIN_INDEX!.idFromName(ADMIN_INDEX_NAME)).remove([...deleted], "admin"); }
+            catch { /* Use a fresh stub for cleanup so a failed write cannot poison the list's role read. */ }
           }
+          const receptionLinks = new Map(states.flatMap(state =>
+            (state?.receptionLinks ?? []).map(({ recordId, ...link }) => [recordId, link] as const)));
           const live = items.filter(item => !deleted.has(item.recordId));
           const roles = await index!.recordRoles(live.map(item => item.recordId), true);
           return { items: live.flatMap(item => {
