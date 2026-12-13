@@ -88,7 +88,9 @@ function memory() {
     async list({ prefix }: { prefix: string }) {
       return new Map([...values].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, structuredClone(value)]));
     },
-    async delete(key: string) { return values.delete(key); },
+    async delete(key: string | string[]) {
+      return Array.isArray(key) ? key.reduce((count, item) => count + Number(values.delete(item)), 0) : values.delete(key);
+    },
   });
   return {
     async get(key: string) { return view(entries).get(key); },
@@ -252,7 +254,11 @@ function harness(t: TestContext) {
     }, 'prepared-observation:' + recipe.bundleId, participant.participantModelPin);
     preparedBundle = await prepareObservationBundle({ recipe, proxy: observationProxy, cache, usage });
   }
+  // Keep the real cache-invalidation RPCs and their transactional storage separate from the owner fixture.
+  const cacheIndex = new participantModule.AdminIndex({ storage: memory() }, {});
   const preparedIndex = {
+    beginLogListMutation: (objectId: string) => cacheIndex.beginLogListMutation(objectId),
+    endLogListMutation: (objectId: string, token: string) => cacheIndex.endLogListMutation(objectId, token),
     async allocateReceptionNumber() { return null; },
     async upsertReception() {},
     async claimPreparedObservations(input: { order: number; protocolSha256: string; participant: PreparedObservationParticipant }) {
