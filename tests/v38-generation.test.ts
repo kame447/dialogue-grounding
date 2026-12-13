@@ -52,6 +52,24 @@ test("T7/T9: answer the full question, distribute emphasis, and start the next t
   assert.match(payload.直接の返答[0].指示, /先に.*直接答える/);
 });
 
+const textHold = `相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。
+
+自分の認識状態やそれまでの会話に応じて表現を選んでください。部分的な理解や図形を探そうとする姿勢を自然に伝えても構いません。ただし、理解や一致が成立したように伝えたり、相手に確認や追加説明を求めたりしないでください。
+
+以下は応答の方向性を示す例です。特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。
+
+・人「白鳥が首を伸ばしてるみたいに見える。」→「白鳥かぁ どうだろうな」
+・人「猫が座ってこっち見てるみたいだな。」→「あーなんとなく方向性は分かるんだけど」
+・人「この出っ張りがくちばしに見えるんだよね。」→「くちばしか なるほど？」
+・人「なんとなく鳥っぽい気もするけど。」→「鳥かぁ うーん」
+・人「横向きのウサギみたいな形があるよ。」→「それっぽいの探してみるわ」`;
+
+function assertNoTextHold(input: unknown) {
+  const text = JSON.stringify(input);
+  assert.doesNotMatch(text, /白鳥|ウサギ|探してみるわ|テキストでの対話|相手の発言を受け止めつつ|以下は応答の方向性/);
+  for (const [, response] of textHold.matchAll(/→「([^」]+)」/gu)) assert.ok(!text.includes(response));
+}
+
 for (const subject of [y, { ...y, figures: [] }, { ...y, figures: [], targetUncertain: true as const }]) {
   test(`T7/T12: only the AI hold instruction changes, candidates=${subject.figures.length}, unknown=${!!subject.targetUncertain}`, () => {
     const plan = { ...base, issues: [repair, { subject, action: hold }] };
@@ -61,10 +79,13 @@ for (const subject of [y, { ...y, figures: [] }, { ...y, figures: [], targetUnce
     const old = JSON.parse(String(oldRequest.messages.at(-1)!.content));
     assert.equal(control.rows[1].指示, old.論点への指示[1].指示);
     const instruction = current.rows[1].指示;
-    assert.match(instruction, /同定・理解・一致・不一致・採用は決めず.*新しい特徴や候補数、質問、確認、説明の催促を加えない.*暗に説明を求めることも避け/);
+    assert.equal(instruction, textHold);
     assert.doesNotMatch(instruction, /言いさし|…|考え中/);
-    if (subject.figures.length) assert.match(instruction, /観察で裏付けられる範囲.*留保つき.*候補があるだけで同意しない/);
-    else assert.match(instruction, /相手が示した内容だけ.*手元にそれらしい一枚がある、対象が分かった、とは言わない/);
+    assertNoTextHold(control.request.messages);
+    assertNoTextHold(oldRequest.messages);
+    assertNoTextHold(captureGeneration({ ...context, agreedFixes: false }, projectExecution(plan, "bypass-enabled").execution).messages);
+    assertNoTextHold(current.common);
+    assertNoTextHold(render(plan, "bypass-enabled", {}, "differs").common);
     control.rows[1].指示 = instruction;
     assert.equal(JSON.stringify(control.payload), JSON.stringify(current.payload));
     assert.deepEqual(control.request.messages.slice(0, -1), current.request.messages.slice(0, -1));
@@ -74,6 +95,7 @@ for (const subject of [y, { ...y, figures: [] }, { ...y, figures: [], targetUnce
 test("T7/T12: reason follows the repair and does not change the instruction on the other point", () => {
   const enabled = render();
   const replaced = render(base, "repair-first");
+  assertNoTextHold(replaced.request.messages);
   assert.deepEqual(enabled.rows[0], replaced.rows[0]);
   assert.match(enabled.rows[0].説明配分の理由, /ほかの回答の前提/);
   assert.equal("説明配分の理由" in enabled.rows[1], false);
@@ -99,6 +121,7 @@ test("T7/T12: human holds and practical agreement receive no AI hold wording or 
     const current = render(plan);
     assert.equal(JSON.stringify(current.request), JSON.stringify(render(plan, "repair-first", { expression: "v37" }).request));
     assert.doesNotMatch(current.rows[1].指示, /留保つき|言いさし/);
+    assertNoTextHold(current.request.messages);
     assert.equal("説明配分の理由" in current.rows[1], false);
   }
 });
@@ -108,6 +131,8 @@ test("T7/T12: carry starts independent work, and only surviving arrival repairs 
     issues: [{ subject: x, action: { kind: "carry", origin: ai, ifRefused: "repair_now" } }],
     arrival: { kind: "hold", subject: y, dependency: "arrival", action: hold } };
   const advance = render(plan);
+  assertNoTextHold(advance.rows[0]);
+  assertNoTextHold(render({ ...plan, arrival: null, root: { kind: "advance", destination: { kind: "figure", figureId: slots[2] } } }).request.messages);
   assert.match(advance.rows[0].指示, /未決.*独立の作業に実際に着手/);
   assert.match(advance.payload.次の作業.指示, /提案.*だけで終えず実際に取りかかって/);
   assert.doesNotMatch(JSON.stringify(advance.payload), /説明配分の理由/);
@@ -119,4 +144,8 @@ test("T7/T12: carry starts independent work, and only surviving arrival repairs 
   assert.deepEqual(independent.payload.独立に扱う論点への指示[0], render(base, "repair-first").rows[1]);
   const revisit = render({ ...base, issues: [{ subject: x, action: { kind: "repair_before_revisit" } }] });
   assert.deepEqual(revisit.rows[0], render().rows[0]);
+  assertNoTextHold(revisit.request.messages);
+  for (const action of [{ kind: "consult" }, { kind: "confirm_request", quoteId: first }] as const) {
+    assertNoTextHold(render({ ...base, issues: [{ subject: x, action }] }).request.messages);
+  }
 });
