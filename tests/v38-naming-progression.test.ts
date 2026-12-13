@@ -245,6 +245,8 @@ test('v38 after agreement: the same public cue permits a concrete question or ne
       assert.match(questions.request_direction.instructions, /既に選んだもの.*選択の委任ではありません/u);
       const unresolved = Object.values(next.menus.request_direction).find(label => label.includes('移行だけを求めた'));
       assert.match(unresolved ?? '', /本人に手がかり/u);
+      const delegation = Object.values(next.menus.request_direction).find(label => label.includes('次の別図形をこちらに選んでほしい'));
+      assert.match(delegation ?? '', /既に相手が決めた対象.*除く/u);
       assert.match(questions.human_destination.instructions, /照合を尋ねる場合も図形/u);
       assert.match(next.menus.human_destination.human_0, /相手に確かめないと進めない/u);
       assert.deepEqual(next.memory.naming.agreements, prior.memory.naming.agreements);

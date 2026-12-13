@@ -59,6 +59,12 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       kind: "public_topic", topicId: issuePlanId({ kind: "local", id }, evidence.throughTurn), quoteId,
     } as const)),
   ];
+  const delegate = hasAgreement
+    ? "次の別図形をこちらに選んでほしい。どの形を選ぶかをこちらに任せている。既に相手が決めた対象をこちらに当ててほしい場合は除く"
+    : "次の別図形をこちらに選んでほしい。人が「そっち」「あなた」に選択を頼む場合、直前の委任の継続、次の候補をこちらに尋ねた場合を含む";
+  const unspecified = hasAgreement
+    ? "移行だけを求めた。相手が既に選んだ図形がどれか分からず、本人に手がかりを聞く必要がある場合はここ。移行は明確で選び手だけが不明な場合もここ"
+    : "移行だけを求めた。直近のやり取りを含めても、次の候補をこちらに尋ねたのか自分で選ぶのか本当に不明";
   const workChoices: readonly Readonly<{ work: RequestedWork; description: string }>[] = [
     ...destinations.map(destination => ({
       work: { kind: "specified", destination } as const,
@@ -66,16 +72,12 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
         ? `${targetLabel(destination)}へ移るか、以前のその論点へ戻るよう求めた`
         : `${targetLabel(destination)}へ移るよう求めた`,
     })),
-    { work: { kind: "delegate_to_ai" }, description: v38
-      ? "次の別図形をこちらに選んでほしい。人が「そっち」「あなた」に選択を頼む場合、直前の委任の継続、次の候補をこちらに尋ねた場合を含む"
-      : "次へ移るよう求め、行き先をAIに明示的に委任した" },
+    { work: { kind: "delegate_to_ai" }, description: v38 ? delegate : "次へ移るよう求め、行き先をAIに明示的に委任した" },
     { work: { kind: "human_selects_next" }, description: v38
-      ? "次へ移るよう求め、行き先は相手が自分で選ぶと明言した。人が自分から話す場合だけ。AIに選んでと頼む場合は除く"
+      ? "次へ移るよう求め、行き先は相手が自分で選ぶと明言した。人が自分から話す場合だけ。AIに選んでと頼む場合は除く" +
+        (hasAgreement ? "。これから本人が選ぶ場合に限る" : "")
       : "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
-    { work: { kind: "unspecified" }, description: v38
-      ? "移行だけを求めた。直近のやり取りを含めても、次の候補をこちらに尋ねたのか自分で選ぶのか本当に不明" +
-        (hasAgreement ? "。相手が移りたい特定の図形を公開情報から特定できず、本人に手がかりを求める必要がある場合も含む" : "")
-      : "次へ移るよう求め、行き先やその選択者は指定しなかった" },
+    { work: { kind: "unspecified" }, description: v38 ? unspecified : "次へ移るよう求め、行き先やその選択者は指定しなかった" },
   ];
   const directionHelp = "相手自身が明示的に求めた今の進行（以前の論点へ戻る求めを含む）を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。同じ図形にとどまったまま、細部の違いを許容して実用上の合意や呼び名で折り合いたい求めは、進行の移行（advance）ではなく none とし、practical_binding 欄で扱います。";
   const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
@@ -97,7 +99,7 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
   }));
   const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
   const afterAgreement = v38 && hasAgreement
-    ? "名前の合意後、相手が次の候補をこちらに問いかけたら、選び手を名指ししなくてもこちらへの委任です。こちらが先に選択を尋ねたことは、相手が自分で選ぶ意思の根拠にはなりません。相手自身の指定・再訪や、まだ答えていない本題への問いと区別してください。" +
+    ? "まず相手が既に対象を決めているか、今回の発話全体で判断します。名前の合意後、相手が次の候補をこちらに問いかけたら、選び手を名指ししなくてもこちらへの委任です。こちらが先に選択を尋ねたことは、相手が自分で選ぶ意思の根拠にはなりません。相手自身の指定・再訪や、まだ答えていない本題への問いと区別してください。" +
       "相手が既に選んだものがこちらに分かるか尋ねるのは、選択の委任ではありません。移行先が不明なら『移行だけ』を選び、対象の手がかりを確認します。"
     : "";
   const directions = choiceSet<DirectionChoice>(
