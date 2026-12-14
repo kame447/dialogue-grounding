@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { COMBO_GENERATION_TEXT } from "../dialogue-model/runtime/diagnostics/v38-combo-generation-text.ts";
 import { buildEvidenceTable } from "../dialogue-model/runtime/jev-strategy-trial/evidence.ts";
 import { captureGeneration } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
 import type { GenerationContext } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
@@ -34,9 +35,10 @@ const base: TrialPlan = {
   issues: [repair, { subject: y, action: hold }],
   severity: { x: { reason: "premise_of_other_answers", quoteId: first }, y: { reason: "both", quoteId: second } },
 };
-function render(plan = base, strategy: Strategy = "bypass-enabled", variant: Partial<V38Variant> = {}, orientation: V38Context["orientation"] = "same") {
+function render(plan = base, strategy: Strategy = "bypass-enabled", variant: Partial<V38Variant> = {},
+  orientation: V38Context["orientation"] = "same", combo?: V38Context["combo"]) {
   const { execution } = projectExecution(plan, strategy);
-  const request = captureGeneration({ ...context, v38: { orientation, variant: { ...V38_DEFAULT_VARIANT, severity: "reasons", ...variant } } }, execution);
+  const request = captureGeneration({ ...context, v38: { orientation, ...(combo && { combo }), variant: { ...V38_DEFAULT_VARIANT, severity: "reasons", ...variant } } }, execution);
   const payload = JSON.parse(String(request.messages.filter(row => row.role === "user").at(-1)!.content));
   return { request, common: String(request.messages[0].content), payload, rows: payload.論点への指示 };
 }
@@ -44,14 +46,24 @@ function render(plan = base, strategy: Strategy = "bypass-enabled", variant: Par
 test("T7/T9: answer the full question, distribute emphasis, and start the next task only at a free boundary", () => {
   const { common, payload } = render();
   assert.match(common, /具体的に聞かれたこと.*必要な内容を先に答え.*特徴一つ程度.*上限ではありません/);
-  assert.match(common, /まず全体の姿や見立て.*伝わらないとき.*見立てにくいとき.*細部を聞かれたとき.*取り違えそうなとき.*必要な部分の形/);
-  assert.equal(render(base, "repair-first").common, common);
   assert.match(common, /誤った名前.*ほかの返答の前提.*ほかの点にも指示に沿った短い反応/);
   assert.match(common, /ただし、この返信で名前が決まり、今扱うべき未決がなく、まだ作業が残り、相手が次を始めていない場合に限り.*次の作業を切り出し/);
   assert.doesNotMatch(common, /回転|向きの違い|割程度|[%％]/);
   assert.match(render(base, "bypass-enabled", {}, "differs").common, /回転で変わらない.*自分の画面に限.*別の図形に当てはめない/);
   assert.equal(payload.直接の返答[0].公開の問い.text, question);
   assert.match(payload.直接の返答[0].指示, /先に.*直接答える/);
+});
+
+test("measured H introduces the whole figure before detail under both strategies", () => {
+  function renderH(strategy: Strategy) {
+    return render(base, strategy, {}, "same", {
+      generation: COMBO_GENERATION_TEXT.intro_f71e611b,
+      get next(): never { throw new Error("generation must not read the Jev text"); },
+    });
+  }
+  const { common } = renderH("bypass-enabled");
+  assert.match(common, /まず全体の姿や見立て.*伝わらないとき.*見立てにくいとき.*細部を聞かれたとき.*取り違えそうなとき.*必要な部分の形/);
+  assert.equal(renderH("repair-first").common, common);
 });
 
 const textHold = `相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。
