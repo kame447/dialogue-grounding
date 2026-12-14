@@ -767,7 +767,7 @@ export function createTrialTurns(
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
     const { permittedNameFigures, requiredNameFigures, practicalNameFigures } = request;
     const publication = recordPublication(prepared, projection.execution, generation);
-    return { projection, generation: publication.generation, historyWindow: request.historyWindow, permittedNameFigures,
+    return { projection, generation: publication.generation, historyWindow: request.historyWindow, generationInputBudget: request.inputBudget, permittedNameFigures,
       requiredNameFigures, practicalNameFigures, published: publication.published, state: publication.state };
   }
 

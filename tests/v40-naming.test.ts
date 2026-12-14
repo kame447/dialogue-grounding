@@ -285,3 +285,39 @@ test('v40: both conditions preserve the shared effort instructions and send only
   const legacyPayload = JSON.parse(String(legacy.messages.filter(message => message.role === 'user').at(-1)!.content));
   assert.ok(legacyPayload.自側の比較);
 });
+
+test('v40: a large old naming quotation cannot bypass the generation input budget', () => {
+  const longOffer = human(1, '形の説明' + '◇'.repeat(65_000) + `呼び名は「${name}」でどう？`);
+  const latest = human(3, 'その呼び名でいい？');
+  const turns = [longOffer, ai(2, '同じ図形を見ているね。'), latest];
+  const evidence = evidenceOf(...turns);
+  const longSource: HumanNameSource = { quoteId: quoteId(longOffer), proposedBy: 'human', figureId: b,
+    span: { start: longOffer.text.indexOf(name), end: longOffer.text.indexOf(name) + name.length, name } };
+  const ledger: NamingLedger = { ...emptyNamingLedger(), humanSources: [longSource],
+    unadoptedHumanProposalQuoteIds: [longSource.quoteId] };
+  const { choices, rejected } = decode(evidence, ledger,
+    act(latest, { kind: 'reconfirm', name: null, priorQuoteId: longSource.quoteId }));
+  assert.deepEqual(rejected, []);
+  const context = generationContext(evidence, turns, ledger);
+  const original = structuredClone(context);
+  const plan: TrialPlan = { root: { kind: 'stay' }, requests: noRequests, arrival: null, replies: [], confirmDirection: false,
+    waitingIssueCount: 0, revisitOpportunity: false, naming: choices, parentCoverage: [], close: 'continue', issues: [] };
+  const request = captureGeneration(context, projectExecution(plan, 'repair-first').execution);
+  assert.ok(request.inputBudget && request.inputBudget.originalChars > 65_000);
+  assert.ok(request.inputBudget.sentChars <= 16_000);
+  assert.equal(request.inputBudget.judgmentIncomplete, true);
+  const payload = request.messages.flatMap(message => {
+    if (typeof message.content !== 'string') return [];
+    try { const value = JSON.parse(message.content); return value.inputBudget ? [value] : []; } catch { return []; }
+  })[0];
+  assert.ok(payload);
+  assert.equal(payload.currentHuman.text, latest.text);
+  assert.equal(payload.selectedPlan.naming[0].source.span.name, name);
+  assert.equal(payload.selectedPlan.naming[0].quoteId, longSource.quoteId);
+  assert.match(JSON.stringify(payload), /anchoredExcerpt/);
+  assert.deepEqual(context, original);
+  const textChars = request.messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : 0), 0);
+  assert.ok(textChars < 40_000);
+  const result = publish(ledger, evidence, choices, `うん、「${name}」にしよう。\n##採用 ${longSource.quoteId} ${b} ${name}`);
+  assert.equal(currentNamingAgreement(result, b)?.proposal.name, name);
+});

@@ -10,6 +10,8 @@ import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreeme
 import type { HumanAdoptionReport, NamingAuthority, NamingChoice, NamingLedger, NamingPublicationReport } from "./naming.ts";
 import type { PrestageResult } from "./prestage.ts";
 import { windowTerraHistory } from "./terra-history-window.ts";
+import { fitStructuredInput } from "./input-budget.ts";
+import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
 
@@ -97,6 +99,8 @@ export type TerraGenerationRequest = Readonly<{
   permittedNameFigures: readonly FigureId[];
   requiredNameFigures: readonly FigureId[];
   practicalNameFigures: readonly FigureId[];
+  /** Request-only reduction of unusually large selected evidence; durable memory stays intact. */
+  inputBudget?: InputBudgetReport;
   historyWindow?: Readonly<Omit<ReturnType<typeof windowTerraHistory>, "messages" | "restoredQuotes"> & {
     restoredQuoteIds: readonly QuoteId[];
   }>;
@@ -451,7 +455,9 @@ export function captureGeneration(
     終わり方: finishing,
   });
   const legacyPayload = JSON.stringify(makePayload(context.publicTurns));
-  const limits = { ...defaultHistoryLimits, ...context.historyLimits };
+  const limits = { ...defaultHistoryLimits,
+    ...(context.participantV40 && { maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 }),
+    ...context.historyLimits };
   const useWindow = context.publicTurns.length > 0 && (legacyPayload.length > limits.maxMessageChars ||
     context.publicTurns.length > limits.maxMessages ||
     context.publicTurns.reduce((total, turn) => total + turn.text.length, 0) > limits.maxChars);
@@ -468,7 +474,19 @@ export function captureGeneration(
       : participantV39 && action.kind === "retract" ? [action.evidenceQuoteId] : []),
     ...adoptionChoices.map(({ quoteId }) => quoteId),
   ];
-  const material = splitTerraFixedMaterial(makePayload(useWindow ? undefined : context.publicTurns));
+  const fixedPayload = makePayload(useWindow ? undefined : context.publicTurns);
+  // Selected evidence can contain a very long old utterance even after the history window was bounded.
+  // Bound this second path too, while retaining the current exchange and the externally selected actions.
+  const materialBudget = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000
+    ? fitStructuredInput({ ...fixedPayload,
+      currentHuman: [...context.publicTurns].reverse().find(turn => turn.speaker === "human") ?? null,
+      latestAi: [...context.publicTurns].reverse().find(turn => turn.speaker === "ai") ?? null,
+      selectedPlan: { root: execution.root, close: execution.close,
+        issues: activeIssues.map(({ subject, action }) => ({ figures: subject.figures, action })),
+        naming: execution.naming },
+    }, { maxChars: 16_000, focusText: quoteIds.join(" "),
+      preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前"] }) : null;
+  const material = splitTerraFixedMaterial(materialBudget ? JSON.parse(materialBudget.state) : fixedPayload);
   const namingPermission = participantV39 ? [
     "今回の命名操作:",
     `新規提案：${permittedNameFigures.length ? "対象共有が成立した図形で可" : "対象共有の成立が確認されていないため不可"}。`,
@@ -496,6 +514,7 @@ export function captureGeneration(
   }
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
+    ...(materialBudget?.report && { inputBudget: materialBudget.report }),
     ...(historyWindow && { historyWindow }),
     messages: [
       { role: "system", content: context.participantV40 ? V40_PARTICIPANT_INSTRUCTIONS : participantV39 ? commonV38(context.v38!) : context.agreedFixes ? `${context.v38 ? commonV38(context.v38) : common}\n${context.v38

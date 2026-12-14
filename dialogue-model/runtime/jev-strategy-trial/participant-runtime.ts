@@ -1316,6 +1316,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           trace = { ...trace, intervention: projection.changes, naming: selected.plan.naming };
         }));
       if (generated.historyWindow) research.historyWindow = generated.historyWindow;
+      if (generated.generationInputBudget) research.generationInputBudget = generated.generationInputBudget;
       const { published, projection, generation } = generated;
       checkActive(turn);
       const { root, issues } = projection.execution;
