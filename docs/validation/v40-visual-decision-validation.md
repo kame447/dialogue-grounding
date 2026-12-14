@@ -48,3 +48,18 @@ API の成功、意味の正しさ、自然な応答、記録の一致は分け�
 既存配備版へ新しい判断を送る試作では、論理段階 `visual_decision` に対して、Fast が有効な既存の転送段階 `local_extraction` を使う場合がある。その場合は両方の段階名を記録し、新しい段階が本番に導入済みとは報告しない。既存 RPC は任意の `response_format` を転送しないため、この試作はプロンプトで JSON を指示し実行時に検証する経路として記録する。
 
 期限を超えた要求は追加送信せず、実際に使用したトークン数が取れない場合は不明として残す。開始済みの応答を待って診断の資源を閉じる。
+
+## 局所場面ハーネス
+
+`dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts` の 13 場面は合成の機構検査である。画像は 3 個の単純な輪郭を実際に PNG 化し、観察メモには答えとなる形の説明を入れない。実験の 6 図形での識別精度を測るものではない。期待する対象・名称・履歴はモデルへ渡す入力と分離し、生成された名前や対象に合わせて正解を変更しない。
+
+`run-cases.ts` は両条件に同一の画像判断を適用し、生成はそれぞれ実行する。判断要求の完全な一致をハッシュで確かめ、条件 2 では判断結果を再生する。条件ごとの生成差を判断の偶然の差と混ぜない。自然さは公開発話と `manualReview` を読んで別に評価し、機械検査が通ったことを自然さの自動合格として扱わない。
+
+```sh
+node --test tests/v40-validation-transport.test.ts tests/v40-validation-cases.test.ts tests/v40-validation-pipeline.test.ts
+WRANGLER_LOG=error node dialogue-model/runtime/diagnostics/v40-vision-validation/run-cases.ts --execute-live --only ordinary-question,comparison-reference,full-literal-name --out /ABSOLUTE/PRIVATE/NEW-DIRECTORY
+```
+
+全場面には `--only` を省く。再現性を追加確認する場合は `--repeat 2` 等を指定できる。出力先は毎回新しい、Git 管理外の私用ディレクトリを使う。`calls.jsonl` は送信前にディスクへ記録し、要求本文や画像は含めない。`results.json` は判断結果・公開発話・更新記録・独立した検査結果を残し、`summary.json` は実測時間・回数・トークン数を集計する。
+
+模擬 API 検査には、短く切った名称や比較用の対象をわざと返して独立した正解検査が落ちることを確かめる負の対照を含む。単に実装と同じ答えを再度計算して合格にする検査ではない。
