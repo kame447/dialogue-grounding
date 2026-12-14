@@ -79,6 +79,7 @@ async function start(restore?: RecordData, fail?: string, failures: string[] = [
     strategy, seed, rotationMode, figureSelection, createTrial: () => trial, referenceMemory: true, runDir: null,
     restore, openingMode: 'scripted_v1', memoryPruneVersion: 'claim_prune_v3',
     client: { async complete(_messages: unknown, options: { phase: string }) {
+      if (options.phase === 'generation') assert.equal(JSON.stringify(_messages).includes('今回の命名操作:'), !legacy);
       sends.push(options.phase);
       await wait?.(options.phase);
       if (options.phase === 'final_submission') {

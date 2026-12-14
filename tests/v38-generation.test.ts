@@ -6,8 +6,7 @@ import { captureGeneration } from "../dialogue-model/runtime/jev-strategy-trial/
 import type { GenerationContext } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
 import { noRequests } from "../dialogue-model/runtime/jev-strategy-trial/human-requests.ts";
 import { projectExecution } from "../dialogue-model/runtime/jev-strategy-trial/intervention.ts";
-import { emptyNamingLedger, applyNamingChoices } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
-import type { NamingChoice } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
+import { emptyNamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
 import type { PlanSubject, TrialPlan } from "../dialogue-model/runtime/jev-strategy-trial/plan.ts";
 import { buildRotationMemoryComparisonIndex } from "../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts";
 import { V38_DEFAULT_VARIANT } from "../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts";
@@ -48,58 +47,11 @@ test("T7/T9: answer the full question, distribute emphasis, and start the next t
   const { common, payload } = render();
   assert.match(common, /具体的に聞かれたこと.*必要な内容を先に答え.*特徴一つ程度.*上限ではありません/);
   assert.match(common, /誤った名前.*ほかの返答の前提.*ほかの点にも指示に沿った短い反応/);
-  assert.doesNotMatch(common, /直前の図形を相手が話題に出した|この返信で名前が決まり/);
-  assert.equal(payload.命名合意後, undefined);
+  assert.match(common, /ただし、この返信で名前が決まり、今扱うべき未決がなく、まだ作業が残り、相手が次を始めていない場合に限り.*次の作業を切り出し/);
   assert.doesNotMatch(common, /回転|向きの違い|割程度|[%％]/);
   assert.match(render(base, "bypass-enabled", {}, "differs").common, /回転で変わらない.*自分の画面に限.*別の図形に当てはめない/);
   assert.equal(payload.直接の返答[0].公開の問い.text, question);
   assert.match(payload.直接の返答[0].指示, /先に.*直接答える/);
-});
-
-test("命名合意後の主導権交代指示は実際の合意・採用の機会にだけ付く", () => {
-  const name = "帆かけ舟";
-  const turns = [
-    { turn: 1, speaker: "human", text: "帆かけ舟みたいな図形はある？" },
-    { turn: 2, speaker: "ai", text: "あるよ。帆かけ舟にする？" },
-    { turn: 3, speaker: "human", text: "うん、帆かけ舟でいいよ。" },
-  ] as const;
-  const quoteId = `q_3_0_${turns[2].text.length}` as const;
-  const agree: NamingChoice = { kind: "agree", figureId: slots[0],
-    proposal: { figureId: slots[0], name, quoteId: `q_2_0_${turns[1].text.length}`, turn: 2, proposedBy: "ai" },
-    evidenceQuoteId: quoteId, mode: "full" };
-  const adopt: NamingChoice = { kind: "adopt_human_proposal", quoteId, mode: "full",
-    source: { quoteId, proposedBy: "human", figureId: slots[0], span: { start: 3, end: 7, name } } };
-  const plain: TrialPlan = { ...base, issues: [], replies: [], naming: [] };
-  const prior = applyNamingChoices(emptyNamingLedger(), slots.slice(1).map((figureId, i): NamingChoice => ({
-    kind: "agree", figureId, proposal: { ...agree.proposal, figureId, name: "既決" + i },
-    evidenceQuoteId: quoteId, mode: "full",
-  })), 2);
-  const source: GenerationContext = {
-    ...context, publicTurns: turns, recognition: { status: "unavailable", evidence: buildEvidenceTable({ publicTurns: turns }) },
-    v38: { variant: V38_DEFAULT_VARIANT, orientation: "same", combo: {
-      generation: COMBO_GENERATION_TEXT.intro_r1,
-      get next(): never { throw new Error("generation must not read the Jev text"); },
-    } },
-  };
-  for (const strategy of ["bypass-enabled", "repair-first"] as const) {
-    function read(plan: TrialPlan, naming = source.naming) {
-      const request = captureGeneration({ ...source, naming }, projectExecution(plan, strategy).execution);
-      const payload = JSON.parse(String(request.messages.filter(row => row.role === "user").at(-1)!.content));
-      assert.doesNotMatch(String(request.messages[0].content), /直前の図形を相手が話題に出した/);
-      return payload.命名合意後;
-    }
-    assert.equal(read(plain), undefined);
-    assert.equal(read({ ...plain, naming: [{ kind: "may_propose", figureId: slots[0] }] }), undefined);
-    const choices: NamingChoice[] = [agree, adopt];
-    for (const choice of choices) {
-      const plan: TrialPlan = { ...plain, naming: [choice] };
-      assert.match(read(plan), /合意を伝えた同じ発話.*直前の図形を相手が話題に出した場合.*自分から次の未命名図形の見立て/);
-      assert.match(read(plan), /相手が次の話題を示している場合はそれを優先/);
-      assert.equal(read(plan, prior), undefined);
-      assert.equal(read({ ...plan, close: "acknowledge_human" }), undefined);
-      assert.equal(read({ ...plan, confirmDirection: true }), undefined);
-    }
-  }
 });
 
 test("measured H introduces the whole figure before detail under both strategies", () => {

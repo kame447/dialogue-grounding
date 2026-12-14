@@ -873,7 +873,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
   const { runtimeVersion } = v36RecordOptions(V38_PARTICIPANT_PROFILE);
   const turnMode = { ...mode, agreedFixes: true } as const;
   const context = v38Context(V38_DEFAULT_VARIANT, options.rotationMode);
-  const v38 = binding ? Object.freeze({ ...context, combo: binding.text }) : context;
+  const v38 = binding ? Object.freeze({ ...context, combo: binding.text, ...(v39 && { participantV39: true as const }) }) : context;
   const now = options.now ?? (() => performance.now());
   const build = binding ? binding.build : buildExtractionMessages;
   const decode = binding && 'observeDecode' in binding ? observedDecode(binding.observeDecode) : decodeEnvelope;

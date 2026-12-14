@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { captureGeneration, readTrialGeneration, type GenerationContext } from "../dialogue-model/runtime/jev-strategy-trial/generation.ts";
+import { buildEvidenceTable } from "../dialogue-model/runtime/jev-strategy-trial/evidence.ts";
+import { noRequests } from "../dialogue-model/runtime/jev-strategy-trial/human-requests.ts";
+import { projectExecution } from "../dialogue-model/runtime/jev-strategy-trial/intervention.ts";
+import { applyNamingChoices, emptyNamingLedger, currentNamingAgreement, type NamingChoice, type NamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
+import { buildRotationMemoryComparisonIndex } from "../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts";
+import { V38_DEFAULT_VARIANT } from "../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts";
+import type { PlanSubject, TrialPlan } from "../dialogue-model/runtime/jev-strategy-trial/plan.ts";
+import type { Strategy } from "../dialogue-model/runtime/v26/contract.ts";
+import { resolveWorkerV39 } from "../workers/tangram-experiment/src/participant-runtime.ts";
+import { anchors, observationMemo, ownImage, slots } from "./support/v26-scenarios/fixtures.ts";
+
+const [a, b, c] = slots;
+const name = "帆かけ舟";
+const turns = [
+  { turn: 1, speaker: "human", text: "帆かけ舟みたいな図形はある？" },
+  { turn: 2, speaker: "ai", text: "あるよ。帆かけ舟にする？" },
+  { turn: 3, speaker: "human", text: "うん、帆かけ舟でいいよ。" },
+] as const;
+const q = `q_3_0_${turns[2].text.length}` as const;
+const agree = { kind: "agree", figureId: a, proposal: {
+  figureId: a, name, quoteId: `q_2_0_${turns[1].text.length}`, turn: 2, proposedBy: "ai",
+}, evidenceQuoteId: q, mode: "full" } as const satisfies NamingChoice;
+const adopt = { kind: "adopt_human_proposal", quoteId: q, mode: "full",
+  source: { quoteId: q, proposedBy: "human", figureId: a, span: { start: 3, end: 7, name } },
+} as const satisfies NamingChoice;
+const subject: PlanSubject = { id: "x", ref: { kind: "existing", id: "x" }, figures: [a], point: turns[2].text, evidence: [q] };
+const plain: TrialPlan = {
+  root: { kind: "stay" }, requests: noRequests, arrival: null, replies: [], confirmDirection: false,
+  waitingIssueCount: 0, revisitOpportunity: false, naming: [], parentCoverage: [], close: "continue", issues: [],
+};
+const { binding } = resolveWorkerV39({
+  modelPin: { schemaVersion: "participant_model_pin_v3", terraModelId: "gpt-6.1-terra", jevModelId: "typesafe/jev-1.14-20261014" },
+  rotationMode: "relative_0",
+});
+const context: GenerationContext = {
+  task: "図形の名前を決めよう。", publicTurns: turns, agreedFixes: true,
+  own: { ownImage, ownAnchors: anchors }, observationMemo,
+  comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo),
+  naming: emptyNamingLedger(), recognition: { status: "unavailable", evidence: buildEvidenceTable({ publicTurns: turns, existingIssues: [subject] }) },
+  v38: { variant: V38_DEFAULT_VARIANT, orientation: "same", combo: binding.text, participantV39: true },
+};
+const strategies = ["bypass-enabled", "repair-first"] as const;
+function render(plan: TrialPlan = plain, strategy: Strategy = "bypass-enabled", naming: NamingLedger = context.naming, legacy = false) {
+  const execution = projectExecution(plan, strategy).execution;
+  const v38 = context.v38!;
+  const request = captureGeneration({ ...context, naming, v38: legacy ? { ...v38, participantV39: undefined } : v38 }, execution);
+  const payload = JSON.parse(String(request.messages.filter(row => row.role === "user").at(-1)!.content));
+  return { request, payload, system: String(request.messages[0].content), naming: String(request.messages.at(-1)!.content) };
+}
+const settled = applyNamingChoices(emptyNamingLedger(), [agree], 4);
+const otherAgreements = applyNamingChoices(emptyNamingLedger(), [b,c].map((figureId, i): NamingChoice => ({
+  ...agree, figureId, proposal: { ...agree.proposal, figureId, name: "既決" + i },
+})), 2);
+
+test("v39: every turn explicitly states naming permissions, without changing the authorized figures", () => {
+  for (const strategy of strategies) {
+    const none = render(plain, strategy);
+    assert.match(none.naming, /新規提案：不可.*相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
+    assert.match(none.naming, /許可されていない操作は発話でも行わない/);
+    const proposal = render({ ...plain, naming: [{ kind: "may_propose", figureId: a }] }, strategy);
+    assert.match(proposal.naming, /新規提案：可.*相手案の採用：不可.*新たな合意の確定：不可/);
+    assert.match(proposal.naming, /見送って構いません/);
+    const adoption = render({ ...plain, naming: [adopt] }, strategy);
+    assert.match(adoption.naming, /相手案の採用：可.*新たな合意の確定：可.*名称の撤回：不可/);
+    const parsed = readTrialGeneration(`うん、帆かけ舟で決まり。\n##採用 ${q} ${a} ${name}`, adoption.request.permittedNameFigures, adoption.request.requiredNameFigures, true, true);
+    assert.deepEqual(parsed.recordedAdoption, { figure: a, name, quoteId: q });
+    const withdrawal = { kind: "retract", figureId: a, agreement: currentNamingAgreement(settled,a)!, evidenceQuoteId: q } as const;
+    assert.match(render({ ...plain, naming: [withdrawal] }, strategy, settled).naming, /名称の撤回：可/);
+    for (const plan of [plain, { ...plain, naming: [agree] }, { ...plain, naming: [adopt] }, { ...plain, naming: [withdrawal] }]) {
+      const current = render(plan, strategy, settled).request;
+      const previous = render(plan, strategy, settled, true).request;
+      for (const key of ["permittedNameFigures", "requiredNameFigures", "practicalNameFigures"] as const) assert.deepEqual(current[key], previous[key]);
+    }
+  }
+});
+test("v39: practical agreement keeps its selected action but does not require a verbal rationale", () => {
+  for (const strategy of strategies) {
+    const plan = { ...plain, issues: [{ subject, action: { kind: "practical", origin: { kind: "ai" } } }] } as const;
+    const proposed = render(plan, strategy);
+    assert.match(proposed.payload.論点への指示[0].指示, /追加で調整せず.*自然に呼び名を提案・受諾/);
+    assert.doesNotMatch(proposed.payload.論点への指示[0].指示, /作業に足りる|実用的な呼び名/);
+    const existing = render(plan, strategy, settled);
+    assert.match(existing.payload.論点への指示[0].指示, /決まっている呼び名を維持.*必要な場合だけ/);
+    const accepted = render({ ...plan, naming: [{ ...adopt, mode: "practical" }] }, strategy);
+    assert.match(accepted.payload.相手の案の採用.採用できる案[0].指示, /自然に合意.*判断理由の説明は不要/);
+    const direct = render({ ...plan, naming: [{ ...agree, mode: "practical" }] }, strategy);
+    assert.equal(direct.payload.名前への指示[0].mode, "practical");
+    assert.match(direct.payload.名前への指示[0].instruction, /自然に合意/);
+  }
+});
+test("v39: information selection is context-sensitive, without replacing the selected repair or hold", () => {
+  const plan = { ...plain, replies: [{ quoteId:q, kind:"answer" }], issues: [
+    { subject, action: { kind:"hold", origin:{kind:"ai"}, ifRefused:"repair_now" } },
+  ] } as const;
+  const bypass = render(plan);
+  const repair = render(plan,"repair-first");
+  assert.match(bypass.system, /聞いたことを中心.*理解や進展に役立つとき/);
+  assert.match(bypass.system, /未解決というだけで過去の話を持ち出したり/);
+  assert.doesNotMatch(bypass.system, /ほかの点にも指示に沿った短い反応|特徴一つ程度/);
+  assert.equal(bypass.payload.直接の返答[0].公開の問い.text, turns[2].text);
+  assert.match(bypass.payload.論点への指示[0].指示, /判断|まだ定まっていない/);
+  assert.match(repair.payload.論点への指示[0].指示, /この点の修復に必要な回答/);
+  assert.deepEqual(bypass.request.permittedNameFigures,repair.request.permittedNameFigures);
+  assert.doesNotMatch(JSON.stringify(bypass.request), /participantV39|bypass-enabled|repair-first/);
+});
+test("v39: handoff appears only with a new agreement or permitted adoption and other unnamed figures", () => {
+  for (const strategy of strategies) {
+    for (const choice of [agree, adopt] as const) {
+      const plan: TrialPlan = { ...plain, naming: [choice] };
+      const next = render(plan, strategy);
+      assert.match(next.payload.命名合意後, /合意に続けて.*直前の図形を相手が話題に出したなら.*自分から次の未命名図形/);
+      assert.match(next.payload.命名合意後, /相手が次の話題を出している場合はそれを優先/);
+      assert.doesNotMatch(next.system, /直前の図形を相手が話題に出した/);
+      assert.equal(render(plan,strategy,otherAgreements).payload.命名合意後,undefined);
+      assert.equal(render({...plan, close:"acknowledge_human"},strategy).payload.命名合意後,undefined);
+      assert.equal(render({...plan, confirmDirection:true},strategy).payload.命名合意後,undefined);
+    }
+    assert.equal(render(plain,strategy).payload.命名合意後,undefined);
+    assert.equal(render({...plain,naming:[{kind:"may_propose",figureId:a}]},strategy).payload.命名合意後,undefined);
+    assert.equal(render({...plain,naming:[agree]},strategy,settled).payload.命名合意後,undefined);
+    const legacy = render(plain,strategy,context.naming,true);
+    assert.match(legacy.system,/この返信で名前が決まり/);
+    assert.doesNotMatch(JSON.stringify(legacy.request),/今回の命名操作:|命名合意後/);
+  }
+});

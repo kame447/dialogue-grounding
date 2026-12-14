@@ -25,6 +25,8 @@ export type V38Variant = Readonly<{
 
 export type V38Context = Readonly<{
   variant: V38Variant; orientation: V38Orientation; combo?: import("./v38-combo-contract.ts").ComboText;
+  /** The existing v39 participant runtime uses its updated Terra wording; frozen v38 comparisons remain unchanged. */
+  participantV39?: true;
 }>;
 
 export const V38_DEFAULT_VARIANT: V38Variant = Object.freeze({
