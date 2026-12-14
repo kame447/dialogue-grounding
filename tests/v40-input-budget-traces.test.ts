@@ -8,6 +8,7 @@ import { researchHash } from '../dialogue-model/runtime/v2/research-profile.ts';
 import { assertJevLimits, jevRequestHash, jevInputBudgetTrace } from '../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import type { JevChoiceInput } from '../dialogue-model/runtime/local-grounding/jev-local-test.ts';
 import type { V26Event } from '../dialogue-model/runtime/v26/state.ts';
+import { validateObservationMemo } from '../dialogue-model/runtime/observation/observe.ts';
 import { anchors, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 
 const own = { ownAnchors: anchors, ownImage };
@@ -57,7 +58,7 @@ for (const candidate of [false, true]) test((candidate ? 'v39' : 'v36') + ' reco
     const common = {
       strategy: 'repair-first' as const, own, timeouts: { localMs: 1000, decisionMs: 1000, generationMs: 1000, observationMs: 1000 },
       observer: { async observeAll() { return structuredClone(memo); }, async reobserve() { assert.fail('unexpected reobservation'); } },
-      onPersistInFlight(saved: unknown) { checkpoint = structuredClone(saved); },
+      async onPersistInFlight(saved: unknown) { checkpoint = structuredClone(saved); },
       onJevTurnTrace(trace: object) { traces.push(structuredClone(trace)); },
       client: { async complete(messages: readonly any[], options: { phase?: string }) {
         if (options.phase === 'generation') {
@@ -68,7 +69,7 @@ for (const candidate of [false, true]) test((candidate ? 'v39' : 'v36') + ' reco
         return { text: JSON.stringify({ units: [{ start: 0, end: text.length, text }] }) };
       } },
     };
-    const make = () => candidate ? createV39TurnRuntime({ ...common, v39: {
+    const make = () => candidate ? createV39TurnRuntime({ ...common, onV39Turn() {}, v39: {
       participantDialogueProfile: V39_PARTICIPANT_PROFILE, resolved, jev,
       runLogicalExtraction: (_phase, run) => run(),
       async sendOnce(messages) {
@@ -104,5 +105,7 @@ for (const candidate of [false, true]) test((candidate ? 'v39' : 'v36') + ' reco
     assert.equal(output.text, 'こちらでは角が二つに見える。');
     assert.deepEqual(requests, originalRequests, 'cold recovery reuses persisted answers');
     assert.deepEqual(traces.at(-1).research.inputDegradations, firstAudit);
-    assert.equal(JSON.stringify(output.privateState.observationMemo), memoBytes);
+    assert.ok(output.privateState && typeof output.privateState === 'object' && 'observationMemo' in output.privateState);
+    const persistedMemo = validateObservationMemo(output.privateState.observationMemo, own);
+    assert.equal(JSON.stringify(persistedMemo), memoBytes);
   });

@@ -191,6 +191,8 @@ export async function runJevInputMode(input: JevInputCase, mode: JevInputMode, p
   const started = performance.now();
   async function send(envelope: JevModeRequest, refine = false) {
     requests.push(requestMetrics(envelope.stage, envelope.request));
+    // These diagnostic modes compare exact input projections; participant fallback must not silently change a mode.
+    assertJevLimits(envelope.request);
     const state = JSON.parse(envelope.request.state) as { issues: (JevLedgerRow | ReturnType<typeof compactRow>)[] };
     const answers = await selectJevChoices(envelope.request, async request => {
       requestCount++;

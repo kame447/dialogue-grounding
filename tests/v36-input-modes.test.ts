@@ -45,6 +45,7 @@ test("grouped naming and mixed-quote products preserve stage selections through 
 
 test("paged requests preserve exact ledger rows and stable cursors, reject an incomplete page, and do not send oversized full", async () => {
   const scene = inputComparisonScenes().at(-1)!;
+  const original = structuredClone(scene.input);
   const pages = buildJevInputPages(scene.input);
   assert.ok(pages.length > 1);
   assert.deepEqual(pages.flatMap(page => JSON.parse(page.request.state).issues), scene.input.ledger);
@@ -58,15 +59,26 @@ test("paged requests preserve exact ledger rows and stable cursors, reject an in
   const full = await runJevInputMode(scene.input, "full", async () => { sent++; throw new Error("unexpected send"); });
   assert.equal(sent, 0);
   assert.equal(full.limitEvent?.kind, "limit_exceeded");
+  assert.ok(full.stateChars > 40_000);
+  assert.equal(full.requestCount, 0);
+  assert.equal(full.error, null);
+  assert.equal(full.selection, null);
+  assert.deepEqual(Object.keys(full.assessments), []);
+  assert.deepEqual(full.presentedQuoteIds, []);
+  assert.deepEqual(full.unassessedIssueIds, scene.input.ledger.map(row => row.issue.id));
   const paged = await runJevInputMode(scene.input, "paged_full", async ({ request }, model) => {
     assert.equal(model, JEV_COMPARISON_MODEL);
+    assert.deepEqual(request, pages[sent].request);
+    assert.equal(jevLimitEvent(request), null);
     sent++;
     return { costUsd: 0, answers: sent === 1 ? answers(request) : {} };
   });
   assert.equal(sent, 2);
   assert.equal(paged.selection, null);
+  assert.equal(paged.error, "invalid_or_failed_response");
   assert.ok(paged.unassessedIssueIds.includes(pages[1].issueIds[0]));
   assert.ok(!Object.hasOwn(paged.assessments, pages[1].issueIds[0]));
+  assert.deepEqual(scene.input, original);
 });
 
 test("always compact waiting rows, exclude closed rows and fetch old revisit detail in summary phase two", async () => {
@@ -106,6 +118,18 @@ test("bounds the serialized state in the six-scene offline comparison", async ()
   assert.equal(report.failures, 0);
   assert.equal(report.rows.length, 24);
   assert.equal(report.rows.filter(row => row.expectedBlocked).length, 2);
+  for (const row of report.rows) {
+    if (row.expectedBlocked) {
+      assert.equal(row.requestCount, 0);
+      assert.equal(row.limitGuardPassed, false);
+      assert.ok(row.stateChars > 40_000);
+      assert.equal(row.stateChars, row.limitEvent?.size.stateChars);
+    } else {
+      assert.equal(row.requestCount, row.requests.length);
+      assert.ok(row.requests.every(request => request.stateChars <= 40_000 && request.questions <= 128 &&
+        request.maxChoices <= 256 && request.bodyBytes <= 1_048_576));
+    }
+  }
   assert.equal(report.agreementByMode.paged_full.compared, 4);
   assert.equal(jevRequestSize({ state: "{}", questions: {} }).maxChoices, 0);
 });
