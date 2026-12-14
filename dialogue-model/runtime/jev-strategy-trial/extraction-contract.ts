@@ -3,6 +3,7 @@ import type { PublicTurn, V26Runtime } from "../v26/contract.ts";
 import type { QuoteRef } from "./evidence.ts";
 import type { V36PrivateState, createV36TurnRuntime } from "./participant-runtime.ts";
 import type { HistoryMessage } from "./terra-history-window.ts";
+import type { V39Pin, V39Snapshot } from "./v39-contract.ts";
 
 export const EXTRACTION_CONTRACT_VERSION = "ordered_partition_v1";
 export const EXTRACTION_ALIGNMENT_VERSION = "internal_ws_v1";
@@ -81,6 +82,20 @@ export type CandidateFlight = Omit<NonNullable<V36PrivateState["inFlightTurn"]>,
 export type CandidateState = Omit<V36PrivateState, "inFlightTurn">
   & { inFlightTurn: CandidateFlight | null }
 export type CandidateSnapshot = Readonly<{ version: typeof CANDIDATE_SNAPSHOT_VERSION, profileSha256: string, state: CandidateState }>
+// The state lives once in queueState.privateState. Never synthesize a header on restore.
+export function v39SnapshotHeader({ version, profileSha256 }: CandidateSnapshot): V39Snapshot {
+  return { version, profileSha256 };
+}
+export function savedV39Snapshot(header: unknown, state: CandidateState, pin: V39Pin): CandidateSnapshot {
+  const saved = header as Partial<V39Snapshot> | null;
+  if (!saved || Object.getPrototypeOf(saved) !== Object.prototype || Reflect.ownKeys(saved).length !== 2 ||
+      !Object.hasOwn(saved, "version") || !Object.hasOwn(saved, "profileSha256") ||
+      saved.version !== CANDIDATE_SNAPSHOT_VERSION || saved.profileSha256 !== pin.profileSha256) {
+    throw new TypeError("invalid_v39_snapshot");
+  }
+  return { version: saved.version, profileSha256: saved.profileSha256, state };
+}
+
 export type CandidatePublishedEvidence = NonNullable<V36PrivateState["pendingEvidence"]>
 export type ExtractionDiagnostic = Readonly<{ eventId: string, requestSeq: number, stats: ExtractionStats }>
 type LegacyOptions = Parameters<typeof createV36TurnRuntime>[0]

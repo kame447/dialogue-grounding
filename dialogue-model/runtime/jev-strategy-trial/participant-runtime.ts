@@ -8,6 +8,7 @@ import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../observation/initial-observ
 import { mergeReobservation, snapshotObservationInput, validateObservationMemo } from '../observation/observe.ts';
 import { findLocalPublicationViolations } from '../v2/generation-guard.ts';
 import { JevTurnError } from '../v2/jev-turn.ts';
+import { SCRIPTED_OPENING_MODE } from '../v2/opening-mode.ts';
 import { validateParticipantModelPin } from '../v2/participant-model-pin.ts';
 import { researchHash } from '../v2/research-profile.ts';
 import { validateRotationMemoryRecord } from '../v2/rotation-memory-pin.ts';
@@ -20,12 +21,17 @@ import { isTerraServiceTierPolicy } from '../web/terra-service-tier.ts';
 import { isV36FamilyParticipantProfile, isV36FamilyRuntimeVersion, V34_MEMORY_VERSION, V34_STATE_VERSION, V36_GENERATION_VERSION,
   V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V36_STRATEGY_POLICY, V37_GENERATION_VERSION,
   V37_PARTICIPANT_PROFILE, V37_RUNTIME_VERSION, V38_GENERATION_VERSION, V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } from './contract.ts';
+import { V39_COMPOSITION, V39_PARTICIPANT_PROFILE, V39_PIN_VERSION, V39_RUNTIME_VERSION, V39_GENERATION_VERSION } from './v39-contract.ts';
+import type { V39Direction, V39ExtractionRow, V39IssueRow, V39Movement, V39Opportunities, V39Pin, V39TurnRow, V39TurnRuntimeOptions } from './v39-contract.ts';
+import { issueStatus } from './memory.ts';
+import type { TrialPlan } from './plan.ts';
+import type { ProjectedExecution } from './intervention.ts';
 import { V38_DEFAULT_VARIANT, v38Context } from './v38-variant.ts';
 import type { V38Context, V38Orientation, V38Variant } from './v38-variant.ts';
 import type { V36FamilyParticipantProfile, V36FamilyRuntimeVersion } from './contract.ts';
 import { bounded } from './deferred-split.ts';
 import { CANDIDATE_SNAPSHOT_VERSION, EXTRACTION_CONTRACT_VERSION, HUMAN_MAX_CHARS, candidateExtractionProfileHash,
-  isBlankUnitText, isValidExtractionSpec, toLegacyAiExtractionFailure } from './extraction-contract.ts';
+  isBlankUnitText, isValidExtractionSpec, savedV39Snapshot, toLegacyAiExtractionFailure } from './extraction-contract.ts';
 import type { CandidateFlight, CandidateHumanUnit, CandidateSnapshot, CandidateState, CandidateTurnRuntime,
   CandidateTurnRuntimeOptions, CreateCandidateTurnRuntime, ExtractionPorts, ExtractionStats } from './extraction-contract.ts';
 import type { ComboBinding } from './v38-combo-contract.ts';
@@ -127,8 +133,45 @@ export function hasV36RecordMarker(record: RecordData) {
 
 export function validateV36Record(record: RecordData, strategy: unknown, profileSha256: string,
   participantDialogueProfile: V36FamilyParticipantProfile = V36_PARTICIPANT_PROFILE) {
+  validateTurnRecord(record, strategy, profileSha256, participantDialogueProfile, v36RecordOptions(participantDialogueProfile));
+}
+
+export const v39RecordOptions = {
+  runtimeVersion: V39_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V39_GENERATION_VERSION,
+} as const;
+
+export function validateV39Record(value: unknown, strategy: unknown, pin: V39Pin): void {
+  if (!value || typeof value !== 'object' || !exact(pin, ['version', 'profileSha256']) ||
+      pin.version !== V39_PIN_VERSION || !hash(pin.profileSha256) ||
+      strategy !== 'bypass-enabled' && strategy !== 'repair-first') return invalid();
+  const record = value as RecordData;
+  const queue = record.queueState;
+  if (!queue || record.options?.openingMode !== SCRIPTED_OPENING_MODE || !Array.isArray(queue.events) ||
+      !Array.isArray(queue.pendingHumanEventIds) || !Array.isArray(record.events)) return invalid();
+  const snapshot = savedV39Snapshot(record.v39Snapshot, queue.privateState as CandidateState, pin);
+  const events = v26Events(queue.events);
+  const visible = v26Events(record.events);
+  const last = events.at(-1);
+  const state = snapshot.state;
+  const ledgerPin = (record.jevLedger as { pin?: unknown })?.pin;
+  const initial = state?.observationMemo && memoBase(state.observationMemo);
+  if (!events[0]?.nonReferential || visible.length !== events.length ||
+      events.some((event, index) => event.speaker !== (index % 2 ? 'human' : 'ai') ||
+        Boolean(event.nonReferential) !== (index === 0) || visible[index].speaker !== event.speaker ||
+        visible[index].text !== event.text) ||
+      !isDeepStrictEqual(queue.pendingHumanEventIds, last?.speaker === 'human' ? [last.id] : []) ||
+      !isDeepStrictEqual(ledgerPin, record.options.participantModelPin) ||
+      !initial || researchHash(initial) !== (record.initialObservation as { memoSha256?: unknown })?.memoSha256 ||
+      state.trialState && state.trialState.approvalSha256 !== researchHash({ profileSha256: pin.profileSha256, memo: initial })) return invalid();
+  validateTurnRecord(record, strategy, pin.profileSha256, V39_PARTICIPANT_PROFILE, v39RecordOptions);
+}
+
+// The v39 envelope is independent. Its engine still writes the v38 judgments and traces.
+function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256: string,
+  participantDialogueProfile: V36FamilyParticipantProfile | typeof V39_PARTICIPANT_PROFILE,
+  recordOptions: ReturnType<typeof v36RecordOptions> | typeof v39RecordOptions) {
   const options = record.options;
-  const recordOptions = v36RecordOptions(participantDialogueProfile);
+  const engine = recordOptions.runtimeVersion === V39_RUNTIME_VERSION ? V38_RUNTIME_VERSION : recordOptions.runtimeVersion;
   if (options?.jevResearch !== true || options.participantDialogueProfile !== participantDialogueProfile ||
       options.profileSha256 !== profileSha256 || !Object.entries(recordOptions).every(([key, value]) => options[key] === value) ||
       options.referenceMemory !== true || options.memoryPruneVersion !== CLAIM_PRUNE_V3 || record.strategy !== strategy ||
@@ -149,27 +192,28 @@ export function validateV36Record(record: RecordData, strategy: unknown, profile
       !Object.hasOwn(record, 'aiPublicSettlement') || !record.jevLedger) return invalid();
   const pending = record.queueState!.pendingHumanEventIds;
   const events = v26Events(record.queueState!.events as readonly unknown[]);
-  validateHumanProposals(state.trialState, recordOptions.runtimeVersion, events, Object.keys(state.ledger));
-  const flight = checkedInFlight(state, events);
+  validateHumanProposals(state.trialState, engine, events, Object.keys(state.ledger));
+  const flight = participantDialogueProfile === V39_PARTICIPANT_PROFILE
+    ? checkedCandidateInFlight(state as CandidateState, events) : checkedInFlight(state, events);
   if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
       record.queueState!.closed === true && !flight.fault || flight.fault && record.queueState!.errorCode !== 'ai_unavailable')) return invalid();
   const turns = new Map(state.judgments.map(turn => [turn.jevTurn.attemptNumber, turn]));
   const seen = new Set<number>();
   for (const trace of traces) {
-    if (!isV36FamilyTrace(trace) || trace.version !== recordOptions.runtimeVersion ||
+    if (!isV36FamilyTrace(trace) || trace.version !== engine ||
         !positive(trace.attemptNumber) || trace.attemptNumber > requestSeq || seen.has(trace.attemptNumber) ||
         !['committed', 'superseded', 'error'].includes(String(trace.status))) return invalid();
     seen.add(trace.attemptNumber);
     if (trace.status === 'committed') {
       const turn = turns.get(trace.attemptNumber);
-      if (!turn || turn.jevTurn.version !== recordOptions.runtimeVersion || !validExtractionFailure(turn, recordOptions.runtimeVersion) ||
+      if (!turn || turn.jevTurn.version !== engine || !validExtractionFailure(turn, engine) ||
           trace.turnIndex !== turn.turnIndex || trace.lastEventId !== turn.lastEventId ||
           trace.extractionStatus !== turn.extractionStatus || typeof trace.publicSpeech !== 'string' ||
           researchHash(trace.publicSpeech) !== turn.aiPublic.textSha256) return invalid();
       turns.delete(trace.attemptNumber);
     }
   }
-  if (turns.size || record.attempts.some(attempt => !isV36FamilyTrace(attempt) || attempt.version !== recordOptions.runtimeVersion ||
+  if (turns.size || record.attempts.some(attempt => !isV36FamilyTrace(attempt) || attempt.version !== engine ||
       !positive(attempt.attemptNumber) || !seen.has(attempt.attemptNumber))) return invalid();
 }
 
@@ -738,7 +782,87 @@ function observedDecode(observe: ComboBinding['observeDecode']): ExtractionPorts
   };
 }
 
-function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboBinding): CandidateTurnRuntime {
+/** Pin the resolver's candidate and its transport together. The diagnostic adapter stays independent. */
+export function createV39TurnRuntime(options: V39TurnRuntimeOptions): CandidateTurnRuntime {
+  const { v39, onV39Turn, ...common } = options;
+  // Only the resolver supplies these inputs. No fallback to the legacy profile is allowed.
+  const { manifest, seed, base, binding, spec, pin } = v39.resolved;
+  if (v39.participantDialogueProfile !== V39_PARTICIPANT_PROFILE || manifest.participantProfile !== V39_PARTICIPANT_PROFILE ||
+      !Object.entries(V39_COMPOSITION).every(([key, value]) => manifest[key as keyof typeof V39_COMPOSITION] === value) ||
+      manifest.runtimeVersion !== V39_RUNTIME_VERSION || manifest.generationVersion !== V39_GENERATION_VERSION ||
+      manifest.engineVersion !== V38_RUNTIME_VERSION || manifest.stateVersion !== V36_STATE_VERSION ||
+      manifest.strategyPolicy !== V36_STRATEGY_POLICY || manifest.agreedFixes !== true ||
+      manifest.openingMode !== SCRIPTED_OPENING_MODE || manifest.observationVersion !== INITIAL_OBSERVATION_STRUCTURED_V2 ||
+      manifest.memoryPruneVersion !== CLAIM_PRUNE_V3 || !isDeepStrictEqual(manifest.variant, V38_DEFAULT_VARIANT) ||
+      !isDeepStrictEqual(spec, manifest.extraction.spec) || !hash(base) || seed !== researchHash({ base, manifest }) ||
+      !exact(pin, ['version', 'profileSha256']) || pin.version !== V39_PIN_VERSION ||
+      candidateExtractionProfileHash(seed, spec) !== pin.profileSha256 ||
+      binding.text.next.version !== manifest.n || binding.text.generation.version !== manifest.g ||
+      typeof binding.build !== 'function' || typeof v39.jev !== 'function' || typeof v39.runLogicalExtraction !== 'function') return invalid();
+  return candidateRuntime({ ...common, rotationMode: manifest.rotationMode, spec, baseProfileSha256: seed,
+    jev: v39.jev, sendOnce: v39.sendOnce }, binding, { onV39Turn, runLogicalExtraction: v39.runLogicalExtraction });
+}
+
+function blankTurn(humanEventId: string, requestSeq: number): V39TurnRow {
+  return { humanEventId, requestSeq, aiEventId: null, human: null, ai: null, priorAgreement: null, pending: null,
+    prestageStatus: null, recognized: null, planned: null, frame: null, branch: null, waitingIssueCount: null,
+    revisitOpportunity: null, opportunities: null, before: null, after: null, issues: null };
+}
+
+function extractionRow(eventId: string, requestSeq: number, stats: ExtractionStats,
+  overflow: Map<number, boolean | null>): V39ExtractionRow {
+  const { phase, targetLength, acceptedAttempt, firstAttemptOk, repairAttempted, repairSkipped, repairedOk, finalOk,
+    finalCode, finalStage } = stats;
+  const attempts = stats.attempts.map(({ attempt, repairCode, code, failureStage, unitCount, exactConcat, gapCount, gapUnits }) =>
+    ({ attempt, repairCode, code, failureStage, unitCount, exactConcat, gapCount, gapUnits,
+      overflowDeclared: overflow.get(attempt) ?? null }));
+  return { eventId, requestSeq, phase,
+    source: finalOk ? 'terra' : phase === 'local_extraction' ? 'fallback_whole' : 'unassessed',
+    usedUnitCount: finalOk ? attempts.find(a => a.attempt === acceptedAttempt)?.unitCount ?? null
+      : phase === 'local_extraction' ? 1 : null,
+    result: { targetLength, acceptedAttempt, firstAttemptOk, repairAttempted, repairSkipped, repairedOk, finalOk,
+      finalCode, finalStage, attempts } };
+}
+
+function priorTurn(state: CandidateState): Pick<V39TurnRow, 'priorAgreement' | 'pending'> {
+  const memory = state.trialState?.memory;
+  return { priorAgreement: Object.values(state.ledger).some(entry => entry.status === 'agreed'),
+    pending: memory?.issues.flatMap(issue => {
+      if (issueStatus(issue, memory.naming) !== 'open') return [];
+      const last = issue.attempts.filter(a => a.kind !== 'observation').at(-1);
+      return last?.kind === 'hold' || last?.kind === 'carry'
+        ? [{ issueId: issue.id, action: last.kind, origin: last.origin.kind }] : [];
+    }) ?? [] };
+}
+
+function directionRow(value: TrialPlan['requests']['direction']): V39Direction {
+  return { direction: value.kind, requestedWork: value.kind === 'advance' ? value.requestedWork.kind : null };
+}
+
+function movement({ root, arrival, confirmDirection }: TrialPlan | ProjectedExecution['execution']): V39Movement {
+  return { root: root.kind, destination: root.kind === 'stay' ? null : root.destination, confirmDirection,
+    arrival: arrival?.kind ?? null };
+}
+
+function issueRows(plan: TrialPlan, projection: ProjectedExecution): V39IssueRow[] {
+  const { execution, changes } = projection;
+  function row({ subject, action }: TrialPlan['issues'][number], dependency: V39IssueRow['dependency'],
+    executed: ProjectedExecution['execution']['issues'][number] | undefined): V39IssueRow {
+    const actual = executed?.action;
+    return { issueId: subject.id, dependency, selected: action.kind, origin: 'origin' in action ? action.origin.kind : null,
+      ifRefused: 'ifRefused' in action ? action.ifRefused : null,
+      executed: actual?.kind ?? null, executedOrigin: actual && 'origin' in actual ? actual.origin.kind : null,
+      replacement: changes.find(change => change.issueId === subject.id && change.dependency === dependency)?.to ?? null };
+  }
+  const rows = plan.issues.map((issue, index) => row(issue, 'issue', execution.issues[index]));
+  if (plan.arrival?.kind === 'hold') rows.push(row(plan.arrival, plan.arrival.dependency,
+    execution.arrival?.kind === 'issue' ? execution.arrival.issue : undefined));
+  return rows;
+}
+
+type V39Observation = Pick<V39TurnRuntimeOptions, 'onV39Turn'> & Pick<V39TurnRuntimeOptions['v39'], 'runLogicalExtraction'>;
+function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboBinding | Omit<ComboBinding, 'observeDecode'>,
+  v39?: V39Observation): CandidateTurnRuntime {
   if (!isValidExtractionSpec(options.spec)) throw new TypeError('invalid_extraction_spec');
   if (!hash(options.baseProfileSha256) || typeof options.sendOnce !== 'function' || typeof options.onPersistInFlight !== 'function') {
     throw new TypeError('invalid_candidate_options');
@@ -752,8 +876,28 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
   const v38 = binding ? Object.freeze({ ...context, combo: binding.text }) : context;
   const now = options.now ?? (() => performance.now());
   const build = binding ? binding.build : buildExtractionMessages;
-  const decode = binding ? observedDecode(binding.observeDecode) : decodeEnvelope;
-  const runExtraction = createExtractionRunner({ build, decode, shape: checkShape, align: alignPartition, now });
+  const decode = binding && 'observeDecode' in binding ? observedDecode(binding.observeDecode) : decodeEnvelope;
+  const ports = { build, decode, shape: checkShape, align: alignPartition, now };
+  const runExtraction = createExtractionRunner(ports);
+  function report(row: () => V39TurnRow) {
+    if (!v39) return;
+    try { v39.onV39Turn(structuredClone(row())); } catch { /* Research data never drive the turn. */ }
+  }
+  function extract(input: Parameters<typeof runExtraction>[0], signal: AbortSignal | undefined,
+    overflow: Map<number, boolean | null>) {
+    if (!v39) return runExtraction(input, spec, sendOnce, signal);
+    // The builder identifies the initial and repair attempts even when one response never reaches decode.
+    let attempt = 1;
+    const run = createExtractionRunner({ ...ports,
+      build(target, specification, repair) {
+        attempt = repair ? 2 : 1;
+        return build(target, specification, repair);
+      },
+      decode: observedDecode(value => overflow.set(attempt, value)),
+    });
+    const phase = input.target.speaker === 'human' ? 'local_extraction' : 'ai_extraction';
+    return v39.runLogicalExtraction(phase, () => run(input, spec, sendOnce, signal));
+  }
 
   function snapshot(state: CandidateState): CandidateSnapshot {
     return { version: CANDIDATE_SNAPSHOT_VERSION, profileSha256, state: structuredClone(state) };
@@ -988,6 +1132,10 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     executing = true;
     const started = now();
     const timings: Record<string, number> = {};
+    let row: V39TurnRow;
+    function observe(fields: () => Partial<V39TurnRow>) {
+      report(() => row = { ...row, ...fields() });
+    }
     let extracting = false;
     let recoveryStage: InFlightFault['stage'] = 'extract_units';
     async function measured<T>(stage: string, faultStage: InFlightFault['stage'], work: () => Promise<T>) {
@@ -1029,6 +1177,11 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       // Only the same event's in-memory flags distinguish that case from cold recovery.
       const current = cache;
       const { journal } = current;
+      if (v39) row = blankTurn(last.id, input.requestSeq);
+      observe(() => ({ ...priorTurn(state), ...(!current.extractPending && {
+        human: { eventId: last.id, requestSeq: row.requestSeq, phase: 'local_extraction',
+          source: journal.semanticUnits[0].source, usedUnitCount: journal.semanticUnits.length, result: null },
+      }) }));
       if (current.extractPending && (current.unitsPersisted || current.answers.size || Object.keys(journal.calls).length || journal.reobservation ||
           journal.semanticUnits.length !== 1 || journal.semanticUnits[0].source !== 'fallback_whole' ||
           !verifyCandidateHumanUnits(target, journal.semanticUnits).ok)) return invalid();
@@ -1042,11 +1195,13 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         const signal = input.signal ? AbortSignal.any([input.signal, cancellation.signal]) : cancellation.signal;
         extracting = true;
         current.extractPending = false;
+        const overflow = new Map<number, boolean | null>();
         const result = await measured('semanticUnits', 'extract_units', () =>
-          runExtraction({ target, prefix: turns.slice(0, -1) }, spec, sendOnce, signal));
+          extract({ target, prefix: turns.slice(0, -1) }, signal, overflow));
         extracting = false;
         checkActive(turn);
         const units = asHumanUnits(target, result);
+        observe(() => ({ human: extractionRow(last.id, row.requestSeq, result.stats, overflow) }));
         if (!current.humanDiagEmitted) {
           current.humanDiagEmitted = true;
           try {
@@ -1054,7 +1209,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           } catch { /* Diagnostic loss does not invalidate a partition. */ }
         }
         checkActive(turn);
-        if (result.ok) {
+        if (result.ok || v39) {
           current.unitsPersisted = false;
           await updateFlight(turn, { semanticUnits: units });
           checkActive(turn);
@@ -1070,6 +1225,9 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         ...(state.pendingEvidence?.status === 'assessed' && { publicEvidence: { quotes: state.pendingEvidence.quotes } }) }));
       checkActive(turn);
       research.prestage = v38PrestageTrace(prepared);
+      observe(() => ({ prestageStatus: prepared.recognition.status,
+        recognized: prepared.recognition.status === 'ok' ? directionRow(prepared.recognition.requests.direction) : null,
+        waitingIssueCount: prepared.plan.waitingIssueCount, revisitOpportunity: prepared.plan.revisitOpportunity }));
       const route = (current.route ??= await measured('plan', 'plan', () => stages.planRoute(prepared, input.signal))) as
         Awaited<ReturnType<Stages['planRoute']>> & PlanPageMetadata;
       const routeMetadata = { planPageCount: route.pageCount,
@@ -1087,12 +1245,18 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           pagedEliminatedLabels: { ...routeMetadata.pagedEliminatedLabels, ...details.pagedEliminatedLabels },
           summaryFinalistComparison: routeMetadata.summaryFinalistComparison || details.summaryFinalistComparison }),
       };
-      const selected = stages.decodeStagedPlan(prepared, route.answers, details.answers);
+      let opportunities: V39Opportunities | null = null;
+      const selected = v39
+        ? stages.decodeStagedPlan(prepared, route.answers, details.answers, (value: V39Opportunities) => { opportunities = value; })
+        : stages.decodeStagedPlan(prepared, route.answers, details.answers);
       checkActive(turn);
       research.detailChoices = v38ChoiceLabels(details.answers);
       const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
         projection => {
           Object.assign(research, v38DecisionTrace(selected, projection));
+          observe(() => ({ planned: directionRow(selected.plan.requests.direction), frame: selected.frame,
+            branch: selected.branch, opportunities, before: movement(selected.plan), after: movement(projection.execution),
+            issues: issueRows(selected.plan, projection) }));
           trace = { ...trace, intervention: projection.changes, naming: selected.plan.naming };
         }));
       if (generated.historyWindow) research.historyWindow = generated.historyWindow;
@@ -1127,6 +1291,9 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       const code = [detail?.code, detail?.message, detail?.error].find((value): value is string => typeof value === 'string' && faultCode.test(value)) ?? 'request_failed';
       const sent = active?.failedSend?.error === error ? active?.failedSend : undefined;
       const stage = sent?.stage ?? recoveryStage;
+      if (!aborted && sent?.stage === 'prestage' && !active?.cache.answers.has(sent.hash)) {
+        observe(() => ({ prestageStatus: 'unavailable' }));
+      }
       trace = { ...trace, status: aborted ? 'superseded' : 'error', errorCode: code,
         ...(!aborted && { recoveryKind: 'transient_fault', recoveryStage: stage }) };
       const retries = active?.cache.journal.transientRetries ?? 0;
@@ -1198,6 +1365,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       let evidence: PublishedEvidence;
       let failure: ExtractionFailure | undefined;
       let stats: ExtractionStats;
+      const overflow = new Map<number, boolean | null>();
       checkGeneration(expected, signal);
       if (job.state === 'failed') {
         evidence = { eventId, status: 'unassessed', quotes: [] };
@@ -1214,12 +1382,14 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           checkGeneration(expected, signal);
         }
         const prefix = v26PublicTurns(events, source.seq).filter(turn => turn.turn < source.seq);
-        const result = await runExtraction({ target: published, prefix }, spec, sendOnce, signal);
+        const result = await extract({ target: published, prefix }, signal, overflow);
         evidence = asPublishedEvidence(eventId, result);
         failure = result.ok ? undefined : toLegacyAiExtractionFailure(result.code);
         stats = result.stats;
       }
       checkGeneration(expected, signal);
+      report(() => ({ ...blankTurn(job.humanEventId, requestSeq), aiEventId: eventId,
+        ai: extractionRow(eventId, requestSeq, stats, overflow) }));
       try {
         options.onAiExtractionDiagnostic?.({ eventId, requestSeq, stats: structuredClone(stats) });
       } catch { /* Diagnostics are not part of the publication transaction. */ }

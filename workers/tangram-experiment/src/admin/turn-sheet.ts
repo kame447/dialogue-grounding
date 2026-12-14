@@ -1,3 +1,4 @@
+import { V39_PARTICIPANT_PROFILE } from "../../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts";
 import type { LatencySummary } from "./latency.ts";
 import { isV36FamilyRuntimeVersion, V36_RUNTIME_VERSION, V36_STATE_VERSION } from "../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION,
@@ -394,7 +395,8 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       ' の処理記録</h3><button type="button" popovertarget="' + detailId + '" popovertargetaction="hide">閉じる</button></div>' +
       '<p class="utterance">' + escape(e.text) + '</p>' + details(row.entries) + '</div>' : empty;
     return '<tr' + id + '><td class="seq">' + escape(e.seq) + '</td><td class="speaker">' +
-      escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
+      escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) +
+      (record.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ? line("版", "v39") : "") + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
       escape(e.text) + (e.origin ? line("由来", e.origin) : "") + '</td><td>' + (candidate || empty) + '</td><td>' + (humanClassification + decision || empty) +
       '</td><td>' + (humanExecution + execution + postStatus + applicationStatus + link || empty) + (row.responseMs === null ? "" : line("応答", Math.round(row.responseMs) + " ms")) +
       '</td><td>' + (timing + decisionTiming + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';
