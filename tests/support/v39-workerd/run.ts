@@ -541,6 +541,14 @@ export class Participant {
   }
 }
 
+// Restoring a trial via /api/state may persist it again. Only its top-level write time may advance.
+function assertRestoredRecord(before: Record<string, unknown>, after: Record<string, unknown>) {
+  const { updatedAt: previous, ...original } = before;
+  const { updatedAt: current, ...restored } = after;
+  assert.deepEqual(restored, original);
+  assert.ok(typeof previous === 'string' && typeof current === 'string' && Date.parse(current) >= Date.parse(previous));
+}
+
 async function reload(p: Participant, version: Version) {
   const before = await p.export();
   const count = p.lab.upstream.posts.length;
@@ -553,7 +561,7 @@ async function reload(p: Participant, version: Version) {
   }
   assert.equal((await p.state()).trial.sessionId, p.record);
   const after = await p.export();
-  assert.deepEqual(after, before);
+  assertRestoredRecord(before, after);
   assert.equal(p.lab.upstream.posts.length, count);
   log({ number: p.number, version, identical: digest(after), additionalPosts: 0 });
 }
@@ -641,7 +649,7 @@ async function upgrade(lab: Lab, ui?: Browser) {
         assert.equal(state.reception.status, ({ pending: 'waiting', approved: 'ready', active: 'in_progress', finished: 'finished' } as Record<string, string>)[phase]);
         if (before) {
           assert.equal(state.trial.sessionId, p.record);
-          assert.deepEqual(await p.export(), before);
+          assertRestoredRecord(before, await p.export());
         }
         log({ number: p.number, profile, phase, from, to, same: before && digest(before) });
       }
