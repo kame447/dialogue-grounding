@@ -523,12 +523,12 @@ export function createTrialTurns(
       let visualDecision: VisualDecision | undefined;
       let failure: "request_failed" | "invalid_response" = "request_failed";
       let repairHint: string | null = null;
-      // One bounded format repair; a failed visual assessment is recorded as unassessed, never as no discrepancy.
+      // One bounded contract repair; a failed visual assessment is recorded as unassessed, never as no discrepancy.
       for (let attempt = 0; attempt < 2 && !visualDecision; attempt++) {
         signal?.throwIfAborted();
         try {
           const sent = attempt ? { ...request.request, messages: [...request.request.messages,
-            { role: "system" as const, content: "直前の出力はJSON形式か参照IDの検証を通りませんでした。指定された形と与えられた引用ID・図形IDだけを使い、JSONを作り直してください。" + (repairHint ? `\n${repairHint}` : "") }] } : request.request;
+            { role: "system" as const, content: "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。" + (repairHint ? `\n${repairHint}` : "") }] } : request.request;
           const raw = await ports.decideVisual(sent, { timeoutMs: approval.timeouts.localMs, signal });
           failure = "invalid_response";
           visualDecision = request.decode(raw);

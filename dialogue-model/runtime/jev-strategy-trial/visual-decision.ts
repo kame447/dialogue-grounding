@@ -48,11 +48,11 @@ export const V40_VISUAL_INSTRUCTIONS = [
   'references は今回必要な言及だけ。全図形・全保留問題を毎回採点しない。関係のない以前の問題は配列に含めず保存したままとする。未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
   'naming は見立ての説明と名前の提案・採否を区別する。name は原文の名前全体をそのままコピーし、形容部分を切らない。例えば「横を向いたふくろう」を「ふくろう」だけにしない。字の開始・終了位置は計算しない。quoteId は根拠の引用、priorQuoteId は既存提案の識別子。短い再確認では name=null と priorQuoteId を用い、前の案を再利用する。',
   'references で未採用の旧提案の引用を今回の対象に結び付け、その原文に今回と同じ名前全体があるなら、同じ案の継続・訂正として元の priorQuoteId を使う。旧記録の名前が短すぎたり対象が誤っていたりしても、新しい propose で重複登録して済ませない。別図形への意図的な同名提案なら、旧提案の引用はその旧対象に結び付け、新しい提案とは区別する。',
-  '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えを直すなら correct と correctReferent=true。両者を混ぜない。違う対象へ旧名称を移す合意がない限り既存合意は変えない。accept は過去のAI命名提案への人の同意。handling=adopt は採用すると決めた時だけで、この後の発話で明確に返答して記録する。一発話で adopt は最大一件。他の案は keep で残す。',
+  '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えだけを直すなら correct と correctReferent=true。未採用の案の対象訂正と、訂正先の既存名の明示的な変更が重なるなら rename と correctReferent=true を併用し、元の priorQuoteId を保つ。対象の訂正を理由に既存名を自動で置き換えない。accept は過去のAI命名提案への人の同意。handling=adopt は採用すると決めた時だけで、この後の発話で明確に返答して記録する。一発話で adopt は最大一件。他の案は keep で残す。',
   'gaps には参加者間の具体的な捉え方の差か、その可能性の根拠を記す。単に質問を受けた・情報が足りない・見立てがまだ浮かばないだけなら []。ownView、partnerView、discrepancy は観察できる内容を短く記し、思考過程は書かない。既存の同じ論点は existingIssueId を用いて重複作成しない。解消は公開の証拠がある時だけ resolve。省略された材料は、ずれがない／解消した証拠にならない。',
   '以前の論点を誤った図形に結び付けていたと分かった時だけ gaps.correctReferent=true として、以前の引用と今回の訂正根拠を evidence に含める。単に今回別の図形に話が移っただけでは古い論点の対象を書き換えない。',
   '普通の問いには replies=answer。複数の問いにも必要な答えを残す。ずれへの repair_now は自分の見え方の説明・必要な訂正・一つの確認等で調整することを表し、質問や謝罪を必須にしない。',
-  'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、naming.kind=correct、name=null、correctReferent=true とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
+  'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、name=null、correctReferent=true とし、訂正先が未命名なら naming.kind=correct、訂正先の既存名も明示的に変えるなら naming.kind=rename とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
   'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。人が主導した保留・移行は origin=human とその公開引用を付ける。',
   'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪、human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
   'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。次の図形を選んだら figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは gaps.existingIssueId に残す。stay は移動先なしでよい。',
@@ -66,9 +66,17 @@ const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_h
 const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
 const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
 const conflictingHumanTarget = 'invalid_v40_visual_decision:human_destination_target_conflict';
+const namingContractHints = new Map([
+  ['rename_required', '指定した案の対象には別の合意名があります。公開対話でその名前を変える根拠があるなら rename を使ってください。未採用の案の対象訂正も必要なら correctReferent=true を併用し、humanSources の元の quoteId を priorQuoteId に保ちます。対象訂正済みの再確認でも同じ元の ID を使います。'],
+  ['referent_correction_required', '指定した対象は元の案の記録と異なります。後の公開発話に対象訂正の根拠があるか確かめ、訂正する場合だけ correctReferent=true にしてください。訂正先の既存名も明示的に変える場合は rename を使います。'],
+  ['unknown_pending_proposal', 'priorQuoteId から再確認・訂正する人の保留案を確認できません。humanSources と unadoptedHumanProposalQuoteIds を照合し、現在の応答引用ではなく元の提案の quoteId を使ってください。'],
+  ['ambiguous_ai_proposal', 'priorQuoteId から受諾するAI提案を一意に確認できません。人の保留案なら humanSources の元の quoteId を使い、AI提案なら proposals の提案者と引用を照合してください。後の訂正・再確認の引用IDで元の提案IDを置き換えないでください。'],
+]);
+const namingRepairCaution = '名称変更や対象訂正の公開根拠を補って確定しないでください。採用できなければ有効な元案を handling=keep にするか、その命名操作を外し、既存合意を維持してください。';
 const repairHints = new Map([
+  ...[...namingContractHints].map(([reason, hint]) => [`invalid_v40_visual_decision:naming_${reason}`, hint + namingRepairCaution] as const),
   [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
-  [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
+  [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
   [conflictingMovementDestination, 'movement の移動先指定が重複しています。具体的な図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
   [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
 ]);
@@ -219,6 +227,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       if (duplicated) throw new TypeError(duplicatePendingProposal);
     }
     const decodedNaming = decodeSemanticNaming(evidence, prior.naming, figures, acts);
+    const invalidNaming = decodedNaming.rejected.find(({ reason }) => namingContractHints.has(reason));
+    if (invalidNaming) throw new TypeError(`invalid_v40_visual_decision:naming_${invalidNaming.reason}`);
     const naming: NamingChoice[] = [...decodedNaming.choices];
     for (const figureId of figureList(value.proposeNamesFor)) {
       if (!currentNamingAgreement(prior.naming, figureId) && !naming.some(n => 'figureId' in n && n.figureId === figureId))

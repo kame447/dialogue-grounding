@@ -4,7 +4,7 @@ import { prepareVisualDecision, visualDecisionRepairHint, VISUAL_DECISION_SHAPE 
 import type { VisualDecisionInput, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
 import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
-import { currentNamingAgreement, emptyNamingLedger } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
+import { applyNamingChoices, currentNamingAgreement, emptyNamingLedger } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { createTrialTurns, type TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
@@ -182,9 +182,8 @@ test('a short confirmation and explicit target correction reuse the full pending
   assert.deepEqual(choice.source?.span, source.span);
   assert.equal(choice.source?.figureId, b);
   assert.deepEqual(choice.source?.corrections, [{ quoteId: quoteId(current), figureId: a, span: source.span }]);
-  const unsafe = decode(prepared, base({ naming: [{ ...act, figureId: b }] }));
-  assert.deepEqual(unsafe.selected.plan.naming, []);
-  assert.equal(unsafe.trace.rejectedNaming[0]?.reason, 'referent_correction_required');
+  assert.throws(() => decode(prepared, base({ naming: [{ ...act, figureId: b }] })),
+    /invalid_v40_visual_decision:naming_referent_correction_required/);
 });
 
 test('current decisions cannot borrow an earlier human quote as their present trigger or use an invented reference', () => {
@@ -479,4 +478,142 @@ test('a human destination and unique current referent cannot silently keep the p
   assert.equal(result.selected.plan.root.kind, 'human');
   assert.deepEqual(result.selected.plan.root.destination, { kind: 'figure', figureId: b });
   assert.deepEqual(previousAttention, { mode: 'global', figures: [a, b, c], center: null });
+});
+
+function pendingRenameCorrectionScene(currentText?: string) {
+  const name = '首下げた馬', oldName = 'ナイト';
+  const oldOffer = ai(1, `先端が二つある図形を「${oldName}」と呼ぶのはどう？`);
+  const accepted = human(2, `その図形は${oldName}にしよう。`);
+  const proposal = human(4, `ほかの図形を「${name}」と呼ぶのはどう？`);
+  const current = human(6, currentText ??
+    `前の「${name}」は、先端が二つある${oldName}と呼んだ図形を指していたよ。${oldName}からその呼び名に変えよう。`);
+  const source = { quoteId: quoteId(proposal), proposedBy: 'human' as const, figureId: a,
+    span: { start: proposal.text.indexOf(name), end: proposal.text.indexOf(name) + name.length, name } };
+  const named = applyNamingChoices(emptyNamingLedger(), [{ kind: 'agree', figureId: b, mode: 'full',
+    evidenceQuoteId: quoteId(accepted), proposal: { figureId: b, name: oldName,
+      quoteId: quoteId(oldOffer), turn: oldOffer.turn, proposedBy: 'ai' } }], 3);
+  const prior = { ...createTrialMemory(), naming: { ...named,
+    humanSources: [source], unadoptedHumanProposalQuoteIds: [source.quoteId] } };
+  const input = { task: '共通の呼び名を決めよう。', prior, publicTurns: [
+    oldOffer, accepted, ai(3, `うん、${oldName}だね。`), proposal,
+    ai(5, '細く伸びた部分のある形のことかな。'), current,
+  ] };
+  const act = { kind: 'correct', quoteId: quoteId(current), name: null, figureId: b,
+    priorQuoteId: source.quoteId, handling: 'adopt', mode: 'full', correctReferent: true };
+  const output = base({ target: { figures: [b], center: b, comparisonFigures: [a] },
+    references: [{ quoteId: source.quoteId, role: 'target', figures: [b] },
+      { quoteId: quoteId(current), role: 'target', figures: [b] }],
+    observations: [{ figureId: b, shapeFacts: ['先端が二つある'], uncertain: [] }],
+    replies: [{ quoteId: quoteId(current), kind: 'answer' }], naming: [act] });
+  return { input, current, source, name, oldName, act, output };
+}
+
+test('a pending target correction and explicit rename receive one contract repair and publish together in both conditions', async () => {
+  const { input, current, source, name, oldName, act, output } = pendingRenameCorrectionScene();
+  const before = structuredClone(input.prior);
+  const repaired = { ...output, naming: [{ ...act, kind: 'rename' }] };
+  const requests: VisualDecisionRequest[][] = [];
+  for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
+    const sent: VisualDecisionRequest[] = [];
+    requests.push(sent);
+    const result = await runtime(request => {
+      sent.push(request);
+      return sent.length === 1 ? output : repaired;
+    }, `うん、${oldName}と呼んでいた形を「${name}」に変えよう。
+##撤回 ${quoteId(current)} ${b} ${oldName}
+##採用 ${source.quoteId} ${b} ${name}`).runTurn(input, strategy);
+    assert.equal(sent.length, 2);
+    assert.match(String(sent[1].messages.at(-1)!.content), /rename.*correctReferent=true/);
+    assert.match(String(sent[1].messages.at(-1)!.content), /元の.*quoteId.*priorQuoteId/);
+    assert.match(String(sent[1].messages.at(-1)!.content), /keep/);
+    assert.equal(result.status, 'published');
+    if (result.status !== 'published') continue;
+    assert.deepEqual(result.selected.plan.naming.map(choice => choice.kind), ['retract', 'adopt_human_proposal']);
+    assert.deepEqual(result.prepared.visualDecision?.trace.rejectedNaming, []);
+    assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.name, name);
+    assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.quoteId, source.quoteId);
+    assert.equal(currentNamingAgreement(result.state.memory.naming, a), undefined);
+    assert.equal(result.state.memory.naming.withdrawals[0]?.agreement.proposal.name, oldName);
+    assert.deepEqual(result.state.memory.naming.humanSources?.[0].corrections,
+      [{ quoteId: quoteId(current), figureId: a, span: source.span }]);
+    assert.deepEqual(result.state.memory.naming.unadoptedHumanProposalQuoteIds, []);
+    assert.deepEqual(input.prior, before);
+    assert.equal(result.state.memory.issues.length, 0, 'an operation mismatch must not invent a perceptual discrepancy');
+    assert.doesNotMatch(result.published.text, /invalid_v40|rename_required|##|q_[0-9]/);
+    assert.doesNotMatch(JSON.stringify(result.generationRequest.messages), /invalid_v40|rename_required/);
+  }
+  assert.deepEqual(requests[0], requests[1], 'the condition cannot affect either visual attempt');
+});
+
+test('contract repair can keep an unconfirmed rename and later reuse the corrected source without replacing its identity', async () => {
+  const { input, current, source, name, oldName, act, output } = pendingRenameCorrectionScene(
+    '前の「首下げた馬」は、先端が二つあるナイトと呼んだ図形を指していたよ。呼び名を変えるかはまだ考えたい。');
+  const kept = { ...output, naming: [{ ...act, handling: 'keep' }] };
+  let attempts = 0;
+  const first = await runtime(() => ++attempts === 1 ? output : kept,
+    'そちらの図形だったんだね。呼び名はナイトのままにしておこう。').runTurn(input, 'bypass-enabled');
+  assert.equal(attempts, 2);
+  assert.equal(first.status, 'published');
+  if (first.status !== 'published') return;
+  assert.equal(currentNamingAgreement(first.state.memory.naming, b)?.proposal.name, oldName);
+  assert.equal(first.state.memory.naming.withdrawals.length, 0);
+  assert.equal(first.state.memory.naming.humanSources?.[0].figureId, b);
+  assert.deepEqual(first.state.memory.naming.unadoptedHumanProposalQuoteIds, [source.quoteId]);
+  const saved: TrialTurnState = JSON.parse(JSON.stringify(first.state));
+  const before = structuredClone(saved);
+  const question = human(8, `呼び名はやっぱり「${name}」に変えていい？`);
+  const confirmation = { ...act, kind: 'reconfirm', quoteId: quoteId(question), correctReferent: false };
+  const next = base({ target: { figures: [b], center: b, comparisonFigures: [] },
+    replies: [{ quoteId: quoteId(question), kind: 'answer' }], naming: [confirmation] });
+  attempts = 0;
+  const second = await runtime(() => ++attempts === 1 ? next : { ...next, naming: [{ ...confirmation, kind: 'rename' }] },
+    `うん、その呼び名に変えよう。
+##撤回 ${quoteId(question)} ${b} ${oldName}
+##採用 ${source.quoteId} ${b} ${name}`).runTurn({ task: input.task,
+      publicTurns: [...input.publicTurns, first.published, question], priorState: saved }, 'bypass-enabled');
+  assert.equal(attempts, 2);
+  assert.equal(second.status, 'published');
+  if (second.status !== 'published') return;
+  const ledger = second.state.memory.naming;
+  assert.equal(currentNamingAgreement(ledger, b)?.proposal.name, name);
+  assert.equal(currentNamingAgreement(ledger, b)?.proposal.quoteId, source.quoteId);
+  assert.equal(ledger.humanSources?.length, 1);
+  assert.deepEqual(ledger.humanSources?.[0].corrections, [{ quoteId: quoteId(current), figureId: a, span: source.span }]);
+  assert.deepEqual(ledger.unadoptedHumanProposalQuoteIds, []);
+  assert.deepEqual(saved, before);
+});
+
+test('unrepaired naming operation mismatches retain prior agreements and publish after exactly one retry', async () => {
+  const { input, current, act, output, oldName } = pendingRenameCorrectionScene();
+  const prepared = prepare(input.publicTurns, { prior: input.prior });
+  const invalidActs = [
+    { reason: 'rename_required', act },
+    { reason: 'referent_correction_required', act: { ...act, kind: 'rename', correctReferent: false } },
+    { reason: 'unknown_pending_proposal', act: { ...act, priorQuoteId: quoteId(current) } },
+    { reason: 'ambiguous_ai_proposal', act: { ...act, kind: 'rename', priorQuoteId: quoteId(current) } },
+  ];
+  for (const { reason, act: invalidAct } of invalidActs) {
+    const invalid = { ...output, naming: [invalidAct] };
+    assert.throws(() => decode(prepared, invalid), (error: unknown) => {
+      const hint = visualDecisionRepairHint(error);
+      assert.match(String(hint), /keep/);
+      assert.match(String(hint), /既存合意を維持/);
+      return error instanceof TypeError && error.message === 'invalid_v40_visual_decision:naming_' + reason;
+    });
+    let attempts = 0;
+    const result = await runtime(() => { attempts++; return invalid; },
+      '呼び名の案は保留しておこう。').runTurn(input, 'bypass-enabled');
+    assert.equal(attempts, 2, reason);
+    assert.equal(result.status, 'published', reason);
+    if (result.status !== 'published') continue;
+    assert.equal(result.selected.branch, 'unassessed');
+    assert.equal(result.prepared.visualDecision?.trace.fallbackReason, 'invalid_response');
+    assert.equal(result.prepared.visualDecision?.summary.assessmentStatus, 'unavailable');
+    assert.deepEqual(result.state.memory.naming, input.prior.naming);
+    assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.name, oldName);
+    assert.equal(result.state.memory.issues.length, 0);
+    const instructions = result.generationRequest.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+    assert.match(instructions, /今回は新規提案の指定なし/);
+    assert.doesNotMatch(instructions, /対象共有の成立が確認されていないため不可|invalid_v40|rename_required/);
+  }
 });

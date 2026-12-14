@@ -350,3 +350,22 @@ test('v40: a large old naming quotation cannot bypass the generation input budge
   const result = publish(ledger, evidence, choices, `うん、「${name}」にしよう。\n##採用 ${longSource.quoteId} ${b} ${name}`);
   assert.equal(currentNamingAgreement(result, b)?.proposal.name, name);
 });
+
+test('v40: an absent naming operation does not assert a failure to share the target, including unassessed turns', () => {
+  const context = generationContext(renameEvidence, [oldAi, oldHuman, ai(4, '決まりだね。'), renameTurn], named);
+  const plan: TrialPlan = { root: { kind: 'stay' }, requests: noRequests, arrival: null, replies: [], confirmDirection: false,
+    waitingIssueCount: 0, revisitOpportunity: false, naming: [], parentCoverage: [], close: 'continue', issues: [] };
+  const execution = projectExecution(plan, 'repair-first').execution;
+  for (const assessmentStatus of ['ok', 'unavailable'] as const) {
+    const request = captureGeneration({ ...context, visualSummary: { ...context.visualSummary!, assessmentStatus } }, execution);
+    const instructions = request.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+    assert.match(instructions, /新規提案：不可（今回は新規提案の指定なし）/);
+    assert.doesNotMatch(instructions, /対象共有の成立が確認されていないため不可/);
+    assert.match(instructions, /判断が未評価.*命名操作が未指定・見送り.*根拠にしない/);
+    assert.match(instructions, /確認や見送りの理由は、画像と公開対話の具体的な内容/);
+    assert.match(instructions, /相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
+  }
+  const legacy = captureGeneration({ ...context, participantV40: undefined }, execution);
+  assert.match(legacy.messages.filter(message => message.role === 'system').map(message => message.content).join('\n'),
+    /対象共有の成立が確認されていないため不可/);
+});
