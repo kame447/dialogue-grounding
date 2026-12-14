@@ -29,6 +29,7 @@ import { applyNamingChoices, currentNamingAgreement, namingSourceIds, recordHuma
 import type { NamingAuthority } from "./naming.ts";
 import { applyRelatedNaming, settleNaming } from "./naming-v38.ts";
 import { preparePlan } from "./plan.ts";
+import type { ObserveV39Opportunities } from "./v39-contract.ts";
 import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
 import { pagePlanDetails, pagePlanRoute } from "./plan-paged.ts";
 import { assertJevLimits, boundedJevAnswers, checkedJevAnswers, jevLimitEvent, jevRequestHash } from "./jev-limit-guard.ts";
@@ -636,8 +637,13 @@ export function createTrialTurns(
     return result;
   }
 
-  function decodeStagedPlan(prepared: StagedTurn, route: unknown, details: unknown): DecodedPlan {
-    return prepared.plan.ordinary ?? prepared.plan.prepareDetails(route).decode(details);
+  function decodeStagedPlan(prepared: StagedTurn, route: unknown, details: unknown, observe?: ObserveV39Opportunities): DecodedPlan {
+    if (!prepared.plan.ordinary) return prepared.plan.prepareDetails(route).decode(details, observe);
+    if (observe) {
+      try { observe({ routeCarryOffered: false, destinationCount: 0, noDestinationOffered: false, rows: [] }); }
+      catch { /* Observation must not affect publication. */ }
+    }
+    return prepared.plan.ordinary;
   }
 
   async function planDetails(prepared: StagedTurn, route: unknown, signal?: AbortSignal) {

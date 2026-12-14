@@ -19,6 +19,7 @@ import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
 import type { V38Context } from "./v38-variant.ts";
+import type { ObserveV39Opportunities, V39Opportunities, V39OpportunityRow } from "./v39-contract.ts";
 import type { GapLabel } from "./memory.ts";
 import { projectV38Judgment } from "./transition-v38.ts";
 import { v38AdvanceCriterion } from "./transition-v38.ts";
@@ -103,7 +104,7 @@ type PlanDetails = Readonly<{
   fullRequest?: JevChoiceInput;
   issueChoices?: DetailIssueChoices;
   waitingEvidence?: WaitingPlanEvidence;
-  decode(raw: unknown): DecodedPlan;
+  decode(raw: unknown, observe?: ObserveV39Opportunities): DecodedPlan;
 }>;
 export type PreparedPlan = PlanDetails & RevisitFacts & Readonly<{
   routeRequest: JevChoiceInput;
@@ -228,6 +229,57 @@ type Branch = Readonly<{
   rows: readonly Readonly<{ subject: PlanSubject; field: string }>[];
   arrival?: Readonly<{ field: string; menu: ReturnType<typeof choiceSet<Arrival | null>> }>;
 }>;
+
+// The route pages collectively present the eligible destinations, including candidates
+// eliminated before the final comparison. Only the chosen branch's details are active.
+function opportunities(branches: ReadonlyMap<string, Branch>, chosen: Branch, source: ConfiguredAction | null,
+  rows: ReadonlyMap<string, Row>, memory: TrialMemory): V39Opportunities {
+  const destinations = new Set<string>();
+  let noDestinationOffered = false, routeCarryOffered = false;
+  for (const { root, source, rows: ordinary } of branches.values()) {
+    if (root.kind === "stay") continue;
+    if (!root.destination) { noDestinationOffered = true; continue; }
+    destinations.add(JSON.stringify(root.destination));
+    if (source || ordinary.some(({ field }) =>
+      Object.values(rows.get(field)!.byLabel).some(({ action }) => action.kind === "carry"))) routeCarryOffered = true;
+  }
+
+  const offered = new Map<string, V39OpportunityRow>();
+  const seen = new Set<string>();
+  function add(row: V39OpportunityRow["row"], dependency: V39OpportunityRow["dependency"],
+    { subject, action }: ConfiguredAction) {
+    if (action.kind !== "hold" && action.kind !== "carry") return;
+    const origin = action.origin.kind;
+    if (origin === "ai" && !("ifRefused" in action)) return;
+    const id = subject.id;
+    // The same carry can be offered both as a mandatory source and in an ordinary
+    // row, with or without a correction. Count it once, retaining the source row.
+    const choice = JSON.stringify([id, dependency, origin, action.kind]);
+    if (seen.has(choice)) return;
+    seen.add(choice);
+    const key = JSON.stringify([id, dependency, origin, row]);
+    const prior = offered.get(key);
+    const issue = memory.issues.find(issue => issue.id === id);
+    offered.set(key, {
+      issueId: id, dependency, row, origin, aiHoldUsed: issue ? aiHoldUsed(issue) : false,
+      holdOffered: action.kind === "hold" || !!prior?.holdOffered,
+      carryOffered: action.kind === "carry" || !!prior?.carryOffered,
+    });
+  }
+  if (chosen.source) {
+    for (const option of Object.values(rows.get(chosen.source)!.byLabel)) add("source", "issue", option);
+  }
+  for (const { field, subject } of chosen.rows) {
+    if (subject === source?.subject) continue;
+    for (const option of Object.values(rows.get(field)!.byLabel)) add("ordinary", "issue", option);
+  }
+  if (chosen.arrival) {
+    for (const option of Object.values(chosen.arrival.menu.byLabel)) {
+      if (option?.kind === "hold") add("arrival", option.dependency, option);
+    }
+  }
+  return { routeCarryOffered, destinationCount: destinations.size, noDestinationOffered, rows: [...offered.values()] };
+}
 
 const ATTEMPT_LABELS = {
   in_progress: "継続", repair_now: "修復", consult: "相談", practical: "実用上の合意提案", revisit: "再訪",
@@ -740,7 +792,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return { frame, requests, branch, chosen };
   }
 
-  function decodeLabels(labels: Readonly<Record<string, string>>, severity?: ReturnType<typeof buildSeverityQuestions>): DecodedPlan {
+  function decodeLabels(labels: Readonly<Record<string, string>>, severity?: ReturnType<typeof buildSeverityQuestions>,
+    observe?: ObserveV39Opportunities): DecodedPlan {
     const active = new Set<string>();
     const take = (field: string) => {
       active.add(field);
@@ -791,6 +844,10 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       })),
       close: close.byLabel[take("close")],
     };
+    if (observe) {
+      try { observe(opportunities(frames.get(frame)!.branches, chosen, source, rows, memory)); }
+      catch { /* A missing observation cannot invalidate the plan. */ }
+    }
     return { plan, frame, branch, inactive: Object.keys(labels).filter(field => !active.has(field)) };
   }
 
@@ -817,7 +874,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return { plan, frame: "recognized", branch: "ordinary", inactive: [] };
   }
 
-  return { request, routeRequest, ...(routePaging && { routePaging }), ...revisitFacts, ordinary: ordinaryPlan(), decode: raw => decodeLabels(choiceLabels(raw, questions)), prepareDetails(raw) {
+  return { request, routeRequest, ...(routePaging && { routePaging }), ...revisitFacts, ordinary: ordinaryPlan(),
+    decode: (raw, observe) => decodeLabels(choiceLabels(raw, questions), undefined, observe), prepareDetails(raw) {
     const routeLabels = choiceLabels(raw, routeRequest.questions);
     const selections: Record<string, string> = {};
     const { branch, requests, chosen } = selectBranch(field => {
@@ -879,7 +937,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     return {
       request: wireView(fullRequest),
       ...(retained && { fullRequest, waitingEvidence: retained, issueChoices: Object.fromEntries([...issueChoices].map(([field, ids]) => [field, [...ids]])) }),
-      decode: detailRaw => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }, severity),
+      decode: (detailRaw, observe) => decodeLabels({ ...routeLabels, ...choiceLabels(detailRaw, detailQuestions) }, severity, observe),
     };
   } };
 }
