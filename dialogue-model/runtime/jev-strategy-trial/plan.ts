@@ -153,7 +153,9 @@ function revisitContext(publicTurns: readonly PublicTurn[], throughTurn: number,
   const turns = prefix.slice(-8).map(({ turn, speaker, text }) => ({
     turn, speaker, text: text.slice(0, 320), ...(text.length > 320 && { clipped: true }),
   }));
-  return { guide: REVISIT_GUIDE + (v38 ? proposalGuide : ""), earlierTurnsOmitted: prefix.length - turns.length, turns };
+  return { guide: REVISIT_GUIDE + (v38 ? proposalGuide : "") + (v38?.participantV39
+    ? "未解決という理由だけで今のやり取りを中断しない。次の図形を選ぶ場面で、以前に解決を持ち越した点がその図形の命名を妨げている場合に再訪を選ぶ。戻ることを宣言するための操作ではない。" : ""),
+    earlierTurnsOmitted: prefix.length - turns.length, turns };
 }
 
 function humanOrigin(quoteId: QuoteId, suffix: string): HumanOrigin {
@@ -200,6 +202,7 @@ function isDestination(subject: PlanSubject, destination: TrialWorkTarget): bool
     case "figure": return subject.figures[0] === destination.figureId &&
       subject.figures.every(figure => figure === destination.figureId);
     case "aspect":
+    case "ai_choice":
     case "partner_choice": return false;
   }
 }
@@ -373,6 +376,7 @@ function compactState<State extends { relationAssessment: unknown; progress: { i
 
 export function preparePlan(input: PlanInput): PreparedPlan {
   const { recognition, memory, figures } = input;
+  const participantV39 = input.v38?.participantV39 === true;
   const { evidence } = recognition;
   const normal = recognition.status === "ok" ? recognition : null;
   const ledger = normal?.namingLedger ?? memory.naming;
@@ -425,7 +429,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   const settledJustBefore = latestAiTurn > 0 && (
     memory.naming.agreements.some(agreement => agreement.turn === latestAiTurn) ||
     memory.issues.some(issue => issue.resolution?.turn === latestAiTurn));
-  const atBoundary = !involvedSubjects.length && (settledNow || settledJustBefore);
+  const requestedNext = participantV39 && normal?.requests.direction.kind === "advance" &&
+    (normal.requests.direction.requestedWork.kind === "delegate_to_ai" || normal.requests.direction.requestedWork.kind === "unspecified");
+  const atBoundary = !involvedSubjects.length && (settledNow || settledJustBefore || requestedNext);
   const named = new Set(figures.filter(id => currentNamingAgreement(ledger, id)));
   // Jev has already decided which human offers to adopt. They have not been
   // published yet, so the naming ledger alone cannot tell the planner about them.
@@ -485,7 +491,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   const P3 = input.v38
     ? holdCriterion + "具体的に聞かれたことには先に答えます。保留する点では相手の示した説明や見立てに短く反応し、同定・一致・採用の結論、確認の質問、補足の催促は避けます。"
     : "対象を一図形に絞れていないか、上位の呼び名に進む確信がまだ持てないとき。会話上で食い違いが明示された場合や一致の確認を求められた場合を除き、相手が示した説明・候補・見立てには反応し、見比べ中・考え中の様子を見せつつ、一致・不一致・採用の結論や確認質問・補足催促はせず、まだ決めきれない言いさしで話を続ける。同じ論点で AI 主導の保留が未使用（onIssues の aiHoldUsed が false）で、相手が新しい見え方や説明を一区切りで出した直後に限る。直接質問があるときは事実で短く答えたうえで全体の結論を保留する。";
-  const P5 = "双方が対象を1図形に絞って共有できており、残る細部の違いが呼び名を決める妨げにならないとき、その違いを認めて作業に足りる呼び名を提案する。すでに呼び名がある場合は、その名で作業を進めてよいか確かめる。先に判断保留を試す必要はない。";
+  const P5 = participantV39
+    ? "双方が対象を1図形に絞って共有できており、残る見え方や細部の違いをすべて解消しなくても呼び名を共有して進められるときに選ぶ。違いの修復より命名の達成を優先する。名前の提案・採用・合意は命名欄に従い、合意済みなら確認を求め直さない。先に判断保留を試す必要はない。"
+    : "双方が対象を1図形に絞って共有できており、残る細部の違いが呼び名を決める妨げにならないとき、その違いを認めて作業に足りる呼び名を提案する。すでに呼び名がある場合は、その名で作業を進めてよいか確かめる。先に判断保留を試す必要はない。";
 
   function issueRow(subject: PlanSubject, root: PlanRoot, requests: RecognizedRequests, field: string, instruction: string) {
     const hold = holdOrigin(requests, subject);
@@ -502,7 +510,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     } else if (!involved(subject)) {
       add("unrelated_this_turn", "この手番と無関係の背景の論点。以前の状態を保つ。", { kind: "unrelated_this_turn" });
     } else {
-      if (root.kind === "revisit") {
+      if (root.kind === "revisit" && !participantV39) {
         add("repair_before_revisit", "再訪の前に、この点のズレや迷いを短く解消する。" + (input.v38 ? P1 : ""), { kind: "repair_before_revisit" });
       } else {
         add("repair_now", P1, { kind: "repair_now" });
@@ -512,7 +520,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         add("practical", P5, { kind: "practical", origin: requestedPractical ?? AI });
       }
       const uncertain = requests.holds.find(item => item.kind === "uncertain" && sameIssue(item.issue, subject.ref));
-      if (uncertain) {
+      if (uncertain && !participantV39) {
         add("confirm_request", "この論点を置くよう求めているか、相手に範囲を短く確認する。", { kind: "confirm_request", quoteId: uncertain.quoteId });
       }
     }
@@ -565,7 +573,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         return [{ subject, field }];
       });
       let arrival: Branch["arrival"];
-      if (destination && destination.kind !== "partner_choice") {
+      if (destination && destination.kind !== "partner_choice" && destination.kind !== "ai_choice" &&
+          !(participantV39 && root.kind === "revisit")) {
         const subject = destinationSubject;
         const field = `at_${key}`;
         const at: [string, string, Arrival | null][] = [
@@ -608,9 +617,11 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       // An explicit destination or revisit may still name a settled figure. Delegation
       // asks us to pick a different one, including when the preceding name was only pending.
       const focus = input.previousFocus ?? normal?.attention.center;
-      const delegated: (TrialWorkTarget | null)[] = input.v38
-        ? figures.filter(id => !named.has(id) && id !== focus && !pendingAdoptions.some(row => row.figureId === id))
-          .map(figureId => ({ kind: "figure", figureId }))
+      const eligible = figures.filter(id => !named.has(id) && id !== focus && !pendingAdoptions.some(row => row.figureId === id));
+      const delegated: (TrialWorkTarget | null)[] = input.v38?.participantV39
+        ? eligible.length ? [{ kind: "ai_choice", figures: eligible }] : []
+        : input.v38
+        ? eligible.map(figureId => ({ kind: "figure", figureId }))
         : [
           ...figures.map(figureId => ({ kind: "figure", figureId } as const)),
           ...subjects.filter(subject => !holdOrigin(requests, subject)).map(({ id }) => ({ kind: "issue", issueId: id } as const)),
@@ -621,14 +632,34 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       destinations.forEach((destination, index) => branch(`human_${index}`,
         destination ? `相手の現在の求めに応じて ${targetLabel(destination)} へ。` :
           requested.kind === "human_selects_next" ? "相手が自分で次を選ぶという求めを受け止めて待つ。" :
-          input.v38 && delegated.length ? nextPlan.noDestination :
+          input.v38 && delegated.length ? input.v38.participantV39
+            ? "選択を任されたか確認しないと進められない場合だけ確認する。"
+            : nextPlan.noDestination :
           "移るという求めを受け止め、行き先を決めつけずに確認する。",
         { kind: "human", destination, origin }));
+      if (participantV39 && atBoundary && (requested.kind === "delegate_to_ai" || requested.kind === "unspecified")) {
+        work.forEach((destination, index) => {
+          if (destination.kind === "issue" && waiting.some(subject => subject.id === destination.issueId)) {
+            branch(`revisit_${index}`, `次の図形を選ぶ場面で、命名の妨げとして残った ${targetLabel(destination)} を再び扱う。`, { kind: "revisit", destination });
+          }
+        });
+      }
     } else {
       branch("stay", rootCriteria.stay, STAY);
       // What this turn is already about is stay, not a place to move to: its own issues and the figures they concern.
       const involvedFigures = new Set(involvedSubjects.flatMap(subject => subject.figures));
-      if (direction.kind !== "close") work.forEach((destination, index) => {
+      const newFigures = input.v38?.participantV39
+        ? figures.filter(id => !named.has(id) && !involvedFigures.has(id) &&
+          id !== (input.previousFocus ?? normal?.attention.center) && !pendingAdoptions.some(row => row.figureId === id))
+        : [];
+      if (direction.kind !== "close") work.forEach((candidate, index) => {
+        // Collapse individual new figures to one self-selection option. Keep all other
+        // branch indices and explicit issue/aspect destinations for repair/revisit.
+        let destination = candidate;
+        if (input.v38?.participantV39 && candidate.kind === "figure") {
+          if (candidate.figureId !== newFigures[0]) return;
+          destination = { kind: "ai_choice", figures: newFigures };
+        }
         if (destination.kind === "figure" && involvedFigures.has(destination.figureId)) return;
         const involvedIssue = destination.kind === "issue" && involvedSubjects.some(subject => subject.id === destination.issueId);
         if (destination.kind === "issue" && subjects.some(subject =>
@@ -640,7 +671,9 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         if (sources.length && !involvedIssue) {
           const description = input.v38 && destination.kind === "partner_choice"
             ? "一つ以上の未決を残して次の作業を相手に選ぶよう促す場合も、移行として partner_choice を選ぶ。提案だけで別の作業に着手したとは扱わない。"
-            : `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`;
+            : destination.kind === "ai_choice"
+              ? "一つ以上の未決を残して別の未命名図形へ実際に進む。どの図形にするかはTerraが選ぶ。"
+              : `一つ以上の未決を残し ${advanceTargetLabel(destination, input.comparison)} へ実際に進む。進行優先。`;
           branch(`advance_${index}`, description, { kind: "advance", destination }, sources);
         }
         if (atBoundary && destination.kind === "issue" && waiting.some(subject => subject.id === destination.issueId)) {
@@ -658,8 +691,12 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       const field = destinationField(kind);
       let guidance = kind === "revisit" ? revisitInstruction : "";
       if (input.v38 && kind === "human" && direction.kind === "advance" && direction.requestedWork.kind === "unspecified") {
-        guidance = options.some(([, , branch]) => branch.root.kind === "human" && branch.root.destination)
-          ? nextPlan.withCandidates : nextPlan.withoutCandidates;
+        const hasCandidates = options.some(([, , branch]) => branch.root.kind === "human" && branch.root.destination);
+        guidance = input.v38.participantV39
+          ? hasCandidates
+            ? "直近のやり取りから次の候補を求められているなら、Terraが選ぶ方を選ぶ。選択を任されたか本当に不明なら確認する。"
+            : "次の未命名図形の候補がなければ、相手と今後の進め方を確認する。"
+          : hasCandidates ? nextPlan.withCandidates : nextPlan.withoutCandidates;
       }
       questions[field] = choiceSet(
         `${premise}${rootField} で ${kind} を選んだ場合の行き先を一つ選ぶ。${guidance}`,
@@ -726,8 +763,8 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     normal?.requests.direction.kind === "close" ?
       [["acknowledge_human", "相手が求めた終了を受け止める。独立の直接回答は先に答える。", "acknowledge_human"]] :
       [["continue", "終了の相談は加えない。", "continue"], ["consult", "必要な扱い・返答のあと、終えてよいかを相談する。", "consult"]]);
-  questions.close = close.question;
-  if (normal?.requests.direction.kind === "uncertain" || fallback) {
+  if (!participantV39) questions.close = close.question;
+  if (!participantV39 && (normal?.requests.direction.kind === "uncertain" || fallback)) {
     questions.confirm_direction = {
       type: "choice",
       instructions: "進行の求めがあるか判断できない場合にだけ、進行の確認を加えるか判断する。他の論点の扱いは独立です。",
@@ -834,7 +871,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       issues,
       arrival,
       requests,
-      confirmDirection: requests.direction.kind === "uncertain" && take("confirm_direction") === "yes",
+      confirmDirection: !participantV39 && requests.direction.kind === "uncertain" && take("confirm_direction") === "yes",
       replies: replies ? replies.decode(Object.fromEntries(Object.keys(replies.questions).map(field => [field, take(field)]))) : normal!.replies,
       naming: normal?.naming ?? [...namingRows.map((entry, index) => entry.byLabel[take(`naming_${index}`)]),
         ...humanProposals?.decode(take) ?? []],
@@ -842,7 +879,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
         issueId: subject.id,
         coverage: { turn: evidence.throughTurn, parents, decision: take(field) as ParentCoverage["decision"] },
       })),
-      close: close.byLabel[take("close")],
+      close: participantV39 ? "continue" : close.byLabel[take("close")],
     };
     if (observe) {
       try { observe(opportunities(frames.get(frame)!.branches, chosen, source, rows, memory)); }

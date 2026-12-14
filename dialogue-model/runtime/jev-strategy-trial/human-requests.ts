@@ -45,6 +45,7 @@ export function targetLabel(target: TrialWorkTarget): string {
   if (target.kind === "aspect") return `図形 ${target.figureId} の別の観点（${ASPECT_LABELS[target.aspect]}）`;
   if (target.kind === "issue") return `論点 ${target.issueId}`;
   if (target.kind === "public_topic") return `公開の主題 ${target.quoteId}`;
+  if (target.kind === "ai_choice") return "次の未命名図形を対話参加者（Terra）が選ぶ";
   return "次の作業を相手自身が選ぶ";
 }
 

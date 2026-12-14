@@ -10,7 +10,9 @@ export type WorkTarget =
   | Readonly<{ kind: 'issue'; issueId: string }>
   /** A different question about the same figure. It needs no pre-registered issue. */
   | Readonly<{ kind: 'aspect'; figureId: FigureId; aspect: 'whole' | 'contrast' | 'orientation' | 'naming' }>
-  | Readonly<{ kind: 'partner_choice' }>;
+  | Readonly<{ kind: 'partner_choice' }>
+  // v39: the strategy chooses to move, but Terra chooses the actual new figure.
+  | Readonly<{ kind: 'ai_choice'; figures: readonly FigureId[] }>;
 
 export type Attention =
   | Readonly<{ mode: 'global'; figures: readonly FigureId[]; center: null }>

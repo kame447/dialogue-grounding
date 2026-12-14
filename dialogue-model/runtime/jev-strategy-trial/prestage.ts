@@ -79,7 +79,7 @@ export type ProgressJudgment = V38Judgment | Readonly<{
 }>;
 
 export function replyQuestions(evidence: EvidenceTable, v38?: V38Context) {
-  const rows = evidence.currentHuman.map((quoteId, index) => ({
+  const rows = (v38?.participantV39 ? [] : evidence.currentHuman).map((quoteId, index) => ({
     name: `reply_${index}`,
     menu: choiceSet<ReplyDuty | null>(
       `公開の引用 ${quoteId} について、相手への直接の返答が必要かを選んでください。論点の保留・持ち越しとは独立です。` +

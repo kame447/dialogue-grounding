@@ -293,6 +293,10 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     Readonly<{ kind: "in_progress"; origin?: TrialOrigin }> |
     Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation"; executedAs?: TrialAttempt["executedAs"] }>,
   quoteIds: readonly QuoteId[]): void {
+    if (generationContext.v38?.participantV39 && (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human") {
+      addEvidence(issueId, quoteIds);
+      return;
+    }
     attempts.push({ issueId, attempt: { id: `attempt_${turn}_${attempts.length + 1}`, turn, evidence: quoteIds, ...action } });
   }
 
