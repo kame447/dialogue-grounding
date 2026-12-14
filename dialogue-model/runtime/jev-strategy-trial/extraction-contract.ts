@@ -78,7 +78,7 @@ export type CandidateHumanUnit = QuoteRef & Readonly<{
 }>
 export type CandidateWireUnit = Readonly<Pick<CandidateHumanUnit, "id" | "kind"> & { source?: never }>
 export type CandidateFlight = Omit<NonNullable<V36PrivateState["inFlightTurn"]>, "semanticUnits">
-  & { semanticUnits: readonly CandidateHumanUnit[] }
+  & { semanticUnits: readonly CandidateHumanUnit[]; visualCalls?: Readonly<Record<string, string>> }
 export type CandidateState = Omit<V36PrivateState, "inFlightTurn">
   & { inFlightTurn: CandidateFlight | null }
 export type CandidateSnapshot = Readonly<{ version: typeof CANDIDATE_SNAPSHOT_VERSION, profileSha256: string, state: CandidateState }>
