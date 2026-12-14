@@ -101,11 +101,11 @@ test('approve and cancel require same origin before reading or mutating receptio
   }
 });
 test('no saved selection and no v36 default keeps cancellation and links to settings instead of approval', async () => {
-  for (const profile of [undefined, 'participant_dialogue_v39_jev_strategy']) {
+  for (const profile of [undefined, 'participant_dialogue_v39_jev_strategy', 'participant_dialogue_v40_visual_strategy']) {
     const f = fixture();
     f.deps.participantDialogueProfile = profile;
     const html = await (await handleAdmin(get(), f.deps)).text();
-    assert.ok(html.includes('href="/admin/reception-settings">受付の設定で v36 か v39 を選んでください</a>'));
+    assert.ok(html.includes('href="/admin/reception-settings">受付の設定で対話バージョンを選んでください</a>'));
     assert.ok(!html.includes('/approve"'));
     assert.ok(html.includes('/cancel"'));
     assert.equal(mutations(f).length, 0);
