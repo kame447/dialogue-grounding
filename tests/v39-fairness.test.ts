@@ -89,6 +89,41 @@ test('v39 observes no opportunity for an ordinary response and distinguishes a f
   const fallback = await compare({ parts: ['もう一度。'], choices: {}, unavailable: true });
   assert.equal(fallback.enabled.status, 'unavailable');
   assert.notEqual(fallback.enabled.selected.frame, 'recognized');
+  for (const run of [enabled, fallback.enabled]) for (const value of run.sent) {
+    const fields = Object.keys(JSON.parse(value).request.questions);
+    assert.ok(fields.every(field => !field.startsWith('reply_') && field !== 'close' && field !== 'confirm_direction'));
+  }
+});
+
+test('v39 revisits an unfinished figure at a next-topic request without adding another hold', async () => {
+  const text = '猫っぽい図形の耳が分からない。';
+  const quoteId = `q_1_0_${text.length}` as const;
+  const scene: Scene = { history: [
+    { turn: 1, speaker: 'human', text }, { turn: 2, speaker: 'ai', text: '二つの突起が見えるよ。' },
+    { turn: 3, speaker: 'human', text: '別の図形は船に見える。' }, { turn: 4, speaker: 'ai', text: '帆があるように見えるね。' },
+  ], memory: createTrialMemory({ newIssues: [{ id: 'cat_ears', figures: [anchors[0].id], point: text, evidence: [quoteId] }],
+    attempts: [{ issueId: 'cat_ears', attempt: { id: 'repair_cat', kind: 'repair_now', turn: 2, evidence: [quoteId] } }] }) };
+  const { enabled, repair } = await compare({ scene, parts: ['次は何にする？'], choices: {
+    request_direction: 'advance_0_5', turn_plan: 'revisit', revisit_destination: 'revisit_3',
+  } });
+  for (const run of [enabled, repair]) {
+    assert.deepEqual(run.execution.root, { kind: 'revisit', destination: { kind: 'issue', issueId: 'cat_ears' } });
+    assert.equal(run.execution.arrival, null);
+    const issue = run.next.memory.issues[0];
+    assert.equal(issue.resolution, null);
+    assert.deepEqual(issue.attempts.map(attempt => attempt.kind), ['repair_now', 'revisit']);
+    for (const sent of run.sent) {
+      const questions = JSON.parse(sent).request.questions;
+      assert.ok(Object.keys(questions).every(field => !field.startsWith('at_revisit_')));
+      assert.ok(Object.values(questions).every((question: any) => !('repair_before_revisit' in question.criteria) && !('confirm_request' in question.criteria)));
+    }
+  }
+  for (const request_direction of ['advance_0_0', 'advance_0_6']) {
+    const fixed = await compare({ scene, parts: ['次の図形へ。'], choices: { request_direction, turn_plan: 'human' } });
+    for (const sent of fixed.enabled.sent) assert.ok(!JSON.parse(sent).request.questions.revisit_destination);
+  }
+  const current = await compare({ scene, parts: ['船の胴は三角に見えない。'], choices: { new_gap_local_1: 'explicit' } });
+  for (const sent of current.enabled.sent) assert.ok(!JSON.parse(sent).request.questions.revisit_destination);
 });
 
 test('v39 counts offered AI holds even if not selected, and preserves a human hold', async () => {
@@ -158,7 +193,7 @@ test('v39 separates source alternatives, protected holds and arrival loss under 
   const { next: scene } = await execute('bypass-enabled', { parts: ['翼のようだね。'], choices: { ...gap, row_stay_0: 'repair_now' } });
   const { enabled, repair, offered } = await compare({ scene, parts: ['頭が二つある？', '羽の名前は迷う。'], choices: {
     new_gap_local_1: 'explicit', new_gap_local_2: 'doubtful', new_gap_local_3: 'same_as_units',
-    reply_0: 'answer', hold_binding_2: 'hold_1', turn_plan: 'advance', advance_destination: 'advance_3',
+    hold_binding_2: 'hold_1', turn_plan: 'advance', advance_destination: 'advance_3',
     source_advance_3: 's1_carry_else_repair_now', row_advance_3_2: 'carry_keep_requested_hold',
     at_advance_3: 'on_arrival_hold_else_repair_now',
   } });

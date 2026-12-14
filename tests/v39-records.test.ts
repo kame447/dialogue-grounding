@@ -165,7 +165,7 @@ test('carry substitution and lost arrival are separate from a second repair', as
 test('the strategy replaces only an AI hold and preserves a requested hold', async () => {
   for (const strategy of strategies) for (const human of [true, false]) {
     const h = await session(strategy);
-    const { row } = await h.send('鳥かな。', '別の形も見よう。', {
+    const { row, memory, statuses } = await h.send('鳥かな。', '別の形も見よう。', {
       new_gap_local_1: 'doubtful', ...(human ? { hold_binding_0: 'hold_0' } : { row_stay_0: 'hold' }),
     });
     const change = !human && strategy === 'repair-first';
@@ -174,13 +174,35 @@ test('the strategy replaces only an AI hold and preserves a requested hold', asy
     assert.equal(row.issues?.[0].origin, human ? 'human' : 'ai');
     assert.equal(row.issues?.[0].replacement, change ? 'repair_now' : null);
     assert.equal(row.issues?.[0].executed, change ? 'repair_now' : 'hold');
+    assert.deepEqual(statuses, ['open']);
+    assert.equal(memory.issues[0].attempts.length, human ? 0 : 1);
+    assert.ok(memory.issues[0].evidence.includes('q_2_0_4'));
     const next = await h.send('次は？', '舟に見えるね。');
-    assert.equal(next.row.pending?.length, change ? 0 : 1);
+    assert.equal(next.row.pending?.length, change || human ? 0 : 1);
+  }
+});
+
+test('a human-requested carry retains its issue and evidence without recording a strategy attempt', async () => {
+  for (const strategy of strategies) {
+    const h = await session(strategy);
+    await h.send('耳はどんな形？', 'こちらでは先が尖っているよ。', { new_gap_local_1: 'explicit' });
+    const text = 'その点は置いて、次の図形へ。';
+    const moved = await h.send(text, '船のような図形があるよ。', {
+      request_direction: 'advance_0_1', affected_scope_0: 'included', turn_plan: 'human', row_human_0_0: 'carry_requested',
+    });
+    assert.equal(moved.row.issues?.[0].executed, 'carry');
+    assert.equal(moved.row.issues?.[0].replacement, null);
+    assert.deepEqual(moved.statuses, ['open']);
+    assert.deepEqual(moved.memory.issues[0].attempts.map(attempt => attempt.kind), ['repair_now']);
+    assert.ok(moved.memory.issues[0].evidence.includes(`q_4_0_${text.length}`));
+    h.restore();
+    const next = await h.send('船の先は丸いね。', 'こちらでも丸く見える。');
+    assert.equal(next.memory.issues[0].resolution, null);
   }
 });
 test('delegation, unspecified selection, confirmation and waiting for the partner remain distinguishable', async () => {
   for (const strategy of strategies) {
-    const instructions: string[] = [];
+    const instructions: (string | undefined)[] = [];
     for (const [direction, selection, work] of [
       ['advance_0_4', 'human_0', 'delegate_to_ai'],
       ['advance_0_6', 'human_1', 'unspecified'],
@@ -210,11 +232,11 @@ test('delegation, unspecified selection, confirmation and waiting for the partne
       const payload = messages.findLast((message: { role: string; content: unknown }) =>
         message.role === 'user' && typeof message.content === 'string');
       assert.ok(payload);
-      instructions.push(JSON.parse(payload.content).次の作業.指示);
+      instructions.push(JSON.parse(payload.content).次の作業?.指示);
     }
     assert.equal(instructions[0], instructions[1]);
-    assert.match(instructions[2], /行き先を決めつけずに確認/);
-    assert.match(instructions[3], /相手が自分で選ぶ/);
+    assert.equal(instructions[2], undefined);
+    assert.equal(instructions[3], undefined);
   }
 });
 
@@ -234,7 +256,7 @@ test('an explicitly requested figure remains specified, even when already named'
     const payload = JSON.parse(messages.findLast((message: { role: string; content: unknown }) =>
       message.role === 'user' && typeof message.content === 'string').content);
     assert.deepEqual(payload.次の作業.行き先, { kind: 'figure', figure: a });
-    assert.match(payload.次の作業.指示, /相手の求めた範囲で、指定された次の作業/);
+    assert.equal(payload.次の作業.指示, undefined);
   }
 });
 

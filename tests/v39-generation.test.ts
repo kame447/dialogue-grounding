@@ -73,7 +73,7 @@ test("v39: a joint task participant understands shared figures and perceptual pa
     assert.equal(current.payload.課題, undefined);
     assert.equal(legacy.payload.課題, context.task);
     assert.deepEqual(current.payload.自側の比較, projectComparisonForGeneration(context.comparisonIndex, { comparisonFigures: slots }));
-    for (const key of ["公開履歴", "自側の観察", "合意済みの名前", "直接の返答", "論点への指示"]) {
+    for (const key of ["公開履歴", "自側の観察", "合意済みの名前", "論点への指示"]) {
       assert.deepEqual(current.payload[key], legacy.payload[key]);
     }
   }
@@ -111,12 +111,13 @@ test("v39: practical agreement keeps its selected action but does not require a 
   for (const strategy of strategies) {
     const plan = { ...plain, issues: [{ subject, action: { kind: "practical", origin: { kind: "ai" } } }] } as const;
     const proposed = render(plan, strategy);
-    assert.match(proposed.payload.論点への指示[0].指示, /追加で調整せず.*自然に呼び名を提案・受諾/);
+    assert.match(proposed.payload.論点への指示[0].指示, /呼び名を共有して課題を進める.*命名操作に従って/);
     assert.doesNotMatch(proposed.payload.論点への指示[0].指示, /作業に足りる|実用的な呼び名/);
     const existing = render(plan, strategy, settled);
-    assert.match(existing.payload.論点への指示[0].指示, /決まっている呼び名を維持.*必要な場合だけ/);
+    assert.equal(existing.payload.論点への指示[0].指示, proposed.payload.論点への指示[0].指示);
+    assert.match(existing.payload.論点への指示[0].指示, /命名操作に従って.*合意の取り直し/);
     const accepted = render({ ...plan, naming: [{ ...adopt, mode: "practical" }] }, strategy);
-    assert.match(accepted.payload.相手の案の採用.採用できる案[0].指示, /自然に合意.*判断理由の説明は不要/);
+    assert.equal(accepted.payload.相手の案の採用.採用できる案[0].指示, proposed.payload.論点への指示[0].指示 + "この呼び名に自然に合意してください。");
     const direct = render({ ...plan, naming: [{ ...agree, mode: "practical" }] }, strategy);
     assert.equal(direct.payload.名前への指示[0].mode, "practical");
     assert.match(direct.payload.名前への指示[0].instruction, /自然に合意/);
@@ -133,13 +134,14 @@ test("v39: information selection is context-sensitive, without replacing the sel
   assert.match(bypass.system, /詳しく説明すれば伝わりやすくなるとは限りません/);
   assert.match(bypass.system, /特定の部分について聞かれた場合は、その部分を中心/);
   assert.doesNotMatch(bypass.system, /未解決というだけで過去の話を持ち出したり|修復する点では|保留する点には/);
-  assert.match(bypass.system, /指示のない保留や持ち越しは行わない/);
+  assert.match(bypass.system, /相手の明示的な求めに応じる場合を除き.*指定されていない保留や進行優先/);
   assert.doesNotMatch(bypass.system, /ほかの点にも指示に沿った短い反応|特徴一つ程度/);
-  assert.equal(bypass.payload.直接の返答[0].公開の問い.text, turns[2].text);
+  assert.equal(bypass.payload.直接の返答, undefined);
+  assert.deepEqual(bypass.payload.公開履歴, turns);
   assert.match(bypass.payload.論点への指示[0].指示, /判断|まだ定まっていない/);
   assert.match(bypass.payload.論点への指示[0].指示, /保留する点には追加の特徴や質問を足さない/);
   assert.doesNotMatch(repair.payload.論点への指示[0].指示, /保留する点には追加の特徴/);
-  assert.match(repair.payload.論点への指示[0].指示, /この点の修復に必要な回答/);
+  assert.match(repair.payload.論点への指示[0].指示, /疑問や食い違いを解消.*自分の見え方や違いの表明/);
   assert.deepEqual(bypass.request.permittedNameFigures,repair.request.permittedNameFigures);
   assert.doesNotMatch(JSON.stringify(bypass.request), /participantV39|bypass-enabled|repair-first/);
 });
@@ -153,6 +155,7 @@ test("v39: handoff appears only with a new agreement or permitted adoption and o
       assert.doesNotMatch(next.system, /直前の図形を相手が話題に出した/);
       assert.equal(render(plan,strategy,otherAgreements).payload.命名合意後,undefined);
       assert.equal(render({...plan, close:"acknowledge_human"},strategy).payload.命名合意後,undefined);
+      assert.equal(render({...plan, requests: {...noRequests, direction: {kind:"close", quoteId:q, initiator:"human"}}},strategy).payload.命名合意後,undefined);
       assert.equal(render({...plan, confirmDirection:true},strategy).payload.命名合意後,undefined);
     }
     assert.equal(render(plain,strategy).payload.命名合意後,undefined);
@@ -162,4 +165,36 @@ test("v39: handoff appears only with a new agreement or permitted adoption and o
     assert.match(legacy.system,/この返信で名前が決まり/);
     assert.doesNotMatch(JSON.stringify(legacy.request),/今回の命名操作:|命名合意後/);
   }
+});
+
+test("v39: ordinary responses and human requests do not create utterance directives", () => {
+  const origin = { kind: "human", requestId: "hold", evidence: [q] } as const;
+  for (const strategy of strategies) {
+    const plan: TrialPlan = { ...plain, close: "consult", confirmDirection: true, replies: [{ quoteId: q, kind: "clarify" }], issues: [
+      { subject, action: { kind: "hold", origin } },
+      { subject, action: { kind: "resolve", evidence: [q] } },
+    ] };
+    const current = render(plan, strategy);
+    assert.deepEqual(current.payload.論点への指示, []);
+    for (const key of ["直接の返答", "進行の確認", "終わり方"]) assert.equal(current.payload[key], undefined);
+    assert.deepEqual(current.payload.公開履歴, turns);
+    assert.deepEqual(render(plan, strategy, context.naming, true).payload.論点への指示.length, 2);
+  }
+});
+
+test("v39: revisiting preserves the earlier description when the public history is windowed", () => {
+  const history = [
+    { turn: 1, speaker: "human", text: "耳が二つある猫みたいな図形。" },
+    { turn: 2, speaker: "ai", text: "別の図形の話をしている。".repeat(40) },
+    { turn: 3, speaker: "human", text: "次は何にする？" },
+  ] as const;
+  const quoteId = `q_1_0_${history[0].text.length}` as const;
+  const destinationSubject = { ...subject, evidence: [quoteId], point: "耳の形が分からない。" };
+  const plan: TrialPlan = { ...plain, root: { kind: "revisit", destination: { kind: "issue", issueId: subject.id } }, destinationSubject };
+  const request = captureGeneration({ ...context, publicTurns: history,
+    recognition: { status: "unavailable", evidence: buildEvidenceTable({ publicTurns: history, existingIssues: [destinationSubject] }) },
+    historyLimits: { maxMessages: 2, maxChars: 250, recentTurns: 1 },
+  }, projectExecution(plan, "bypass-enabled").execution);
+  assert.ok(request.historyWindow?.restoredQuoteIds.includes(quoteId));
+  assert.ok(request.messages.some(message => typeof message.content === "string" && message.content.includes(history[0].text)));
 });
