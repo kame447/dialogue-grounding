@@ -225,7 +225,8 @@ async function receptionMutation(request: Request, port: ReceptionAdminPort, id:
       if (!protocol.configured) return fail(409, 'protocol_unconfigured');
       if (protocol.mode === 'off') return fail(409, 'reception_closed');
       const currentProfileRevision = protocol.dialogueProfile?.revision ?? 0;
-      if (protocol.protocolId !== shown.protocolId || protocol.revision !== shown.revision || protocol.sha256 !== shown.sha256 ||
+      if (protocol.dialogueProfile && !isDialogueProfileChoice(protocol.dialogueProfile.value) ||
+          protocol.protocolId !== shown.protocolId || protocol.revision !== shown.revision || protocol.sha256 !== shown.sha256 ||
           (dialogueProfileRevision ?? 0) !== currentProfileRevision) return fail(409, 'protocol_changed');
       // The owner compares the same protocol identity again, so the plan can only come from the setting checked here.
       if (protocol.legacyFigures) return fail(409, 'protocol_legacy_figures');

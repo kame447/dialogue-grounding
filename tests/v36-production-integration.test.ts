@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V37_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import type { V36FamilyParticipantProfile } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { V38_GENERATION_VERSION, V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V39_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
 import { createV36TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { V38_COMPARISON_BASE_VARIANT, V38_DEFAULT_VARIANT, validateV38Variant } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { anchors, ownImage } from './support/v26-scenarios/fixtures.ts';
@@ -431,7 +432,7 @@ for (const condition of [0, 1]) test(`v36 multi-turn publication, restore, P5 an
   assert.match(html, /前段のJev判断の時間/u);
 });
 
-test('admin profile selection freezes both trials and survives reset, publication and naming restore', { timeout: 15000 }, async t => {
+test('admin profile selection freezes v39 for both trials across a switch to v36', { timeout: 15000 }, async () => {
   const TangramSession = await loadTangramSession();
   const { AdminIndex } = await import(new URL('../workers/tangram-experiment/src/index.ts', import.meta.url).href);
   const { protocol, env } = approvalInputs(4, V36_PARTICIPANT_PROFILE, 'relative_90_180_270');
@@ -490,19 +491,26 @@ test('admin profile selection freezes both trials and survives reset, publicatio
     const request = new Request(origin + path, { method: 'POST', headers: { ...headers, Accept: 'application/json' }, body });
     return handleAdmin(request, { ...deps, receptions: port });
   }
-  await select(V38_PARTICIPANT_PROFILE, 0, V38_PARTICIPANT_PROFILE);
+  for (const value of [V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default']) {
+    const request = new Request(origin + '/admin/reception-settings/dialogue-profile', { method: 'POST', headers,
+      body: new URLSearchParams({ value, expectedRevision: '0' }) });
+    assert.equal((await handleAdmin(request, deps)).status, 400);
+    assert.equal((await index.readReceptionSettings()).dialogueProfile, undefined);
+  }
+  await select(V39_PARTICIPANT_PROFILE, 0, V39_PARTICIPANT_PROFILE);
   assert.equal((await index.saveReceptionProtocol({ expectedRevision: 0, fields })).ok, true);
   const { owner: first, id: a } = await pending('a'.repeat(64));
   const { owner: second, id: b } = await pending('b'.repeat(64));
   const selected = await list();
-  assert.ok(selected.body.textContent.includes('新規受付の対話バージョン：v38_jev_strategy'));
+  assert.ok(selected.body.textContent.includes('新規受付の対話バージョン：v39_jev_strategy'));
   assert.equal((await permit(selected, a)).status, 200);
   const frozen = await first.adminReception();
-  assert.equal(frozen.plan.participantDialogueProfile, V38_PARTICIPANT_PROFILE);
+  assert.equal(frozen.plan.participantDialogueProfile, V39_PARTICIPANT_PROFILE);
+  assert.match(frozen.plan.v39Pin.profileSha256, /^[a-f0-9]{64}$/u);
   const before = await second.adminReception();
   const shown = await receptions.protocol();
   assert.ok(shown.configured);
-  await select('default', 1, V36_PARTICIPANT_PROFILE);
+  await select(V36_PARTICIPANT_PROFILE, 1, V36_PARTICIPANT_PROFILE);
   // Check both read points. A route that read before the switch still calls the real owner after it.
   async function rejected(port = receptions) {
     const stale = await permit(selected, b, port);
@@ -520,9 +528,20 @@ test('admin profile selection freezes both trials and survives reset, publicatio
   assert.equal((await permit(await list(), b)).status, 200);
   assert.equal(env.PARTICIPANT_DIALOGUE_PROFILE, V36_PARTICIPANT_PROFILE);
   assert.deepEqual(await first.adminReception(), frozen);
-  for (const [owner, expected, version] of [[first,V38_PARTICIPANT_PROFILE,V38_RUNTIME_VERSION],
-    [second,V36_PARTICIPANT_PROFILE,V36_RUNTIME_VERSION]] as const) {
+  for (const [owner, expected] of [[first,V39_PARTICIPANT_PROFILE],[second,V36_PARTICIPANT_PROFILE]] as const) {
     const plan = (await owner.adminReception()).plan as ReceptionPlanV3;
+    assert.equal(plan.participantDialogueProfile, expected);
+    assert.deepEqual(plan.trials.map(trial => trial.strategy), ['repair-first', 'bypass-enabled']);
+    assert.equal(Object.hasOwn(plan, 'v39Pin'), expected === V39_PARTICIPANT_PROFILE);
+  }
+});
+
+test('saved v38 and v36 plans retain publication and 帆 naming on restore in both trials', { timeout: 15000 }, async t => {
+  for (const [expected, version] of [[V38_PARTICIPANT_PROFILE,V38_RUNTIME_VERSION],
+    [V36_PARTICIPANT_PROFILE,V36_RUNTIME_VERSION]] as const) {
+    const historical = await fixture(4, expected, 'relative_90_180_270');
+    const plan = validateReceptionPlan(structuredClone(historical.plan)) as ReceptionPlanV3;
+    assert.equal(Object.hasOwn(plan, 'v39Pin'), false);
     assert.equal(plan.participantDialogueProfile, expected);
     assert.deepEqual(plan.trials.map(trial => trial.strategy), ['repair-first', 'bypass-enabled']);
     for (const [i, trial] of plan.trials.entries()) {

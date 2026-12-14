@@ -37,7 +37,7 @@ import { ReceptionError, validateReception, createReception, approveReception, v
 import { isAdminTermination, isIncompleteTrialStatus } from '../../../dialogue-model/runtime/v2/admin-termination.ts';
 import type { AdminTermination } from '../../../dialogue-model/runtime/v2/admin-termination.ts';
 import { isSubmittedQuestionnaire } from '../../../dialogue-model/runtime/v2/questionnaire-gate.ts';
-import { receptionOpen, validateReceptionSettings, withDialogueProfileOverride } from './admin/reception-settings.ts';
+import { receptionOpen, selectableSetting, validateReceptionSettings } from './admin/reception-settings.ts';
 import type { ProtocolEntry, ReceptionSettings } from './admin/reception-settings.ts';
 import type { RotationMode } from '../../../dialogue-model/runtime/v2/reception.ts';
 import type { Reception } from '../../../dialogue-model/runtime/v2/reception.ts';
@@ -47,10 +47,11 @@ import { BROWSER_SESSIONS_KEY, EMPTY_TAB_SESSION_MAX_AGE_MS, MAX_EMPTY_TAB_SESSI
 import type { BrowserSession, BrowserSessionSummary, ReceptionMode } from './tab-sessions.ts';
 import { createTrialV2, modelView } from "../../../dialogue-model/runtime/stimuli/scatter-v2.mjs";
 import { V36_STATE_VERSION } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V39_PARTICIPANT_PROFILE, type V39Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
 import { resolveWorkerParticipantModelPin } from "../../../dialogue-model/runtime/v2/participant-model-pin.ts";
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../../../dialogue-model/runtime/web/participant-usage-policy.ts';
 import { ParticipantUsageLedger, type ParticipantUsageStore } from '../../../dialogue-model/runtime/web/participant-usage.ts';
-import { createWorkerParticipantRuntime, workerParticipantPolicy, matchesWorkerDialogueProfile,
+import { createWorkerParticipantRuntime, workerParticipantPolicy, matchesWorkerDialogueProfile, resolveWorkerV39,
   type ParticipantService, type ParticipantTerraServiceTier } from "./participant-runtime.ts";
 import { restoredTerraServiceTierCalls } from "../../../dialogue-model/runtime/web/terra-service-tier.ts";
 import { resolveParticipantConfiguration } from './participant-configuration.ts';
@@ -317,21 +318,29 @@ export class TangramSession extends DurableObject<Env> {
       const settings = await this.settings();
       if (!receptionOpen(settings.mode)) throw new ReceptionError('reception_closed');
       if (!settings.protocol) throw new ReceptionError('protocol_unconfigured');
-      // Legacy forms without a profile revision are valid only before the first profile save.
-      const currentProfileRevision = settings.dialogueProfile?.revision ?? 0;
+      // Only an unsaved v36 default can accept an old form without a revision.
+      const selected = selectableSetting(settings.dialogueProfile, this.env.PARTICIPANT_DIALOGUE_PROFILE);
       const shown = input?.dialogueProfileRevision;
-      if (shown === undefined ? currentProfileRevision !== 0 :
-          !Number.isSafeInteger(shown) || shown < 0 || shown !== currentProfileRevision) throw new ReceptionError('protocol_changed');
+      if (!selected || (shown === undefined ? selected.revision !== 0 :
+          !Number.isSafeInteger(shown) || shown < 0 || shown !== selected.revision)) throw new ReceptionError('protocol_changed');
       const protocol = settings.protocol.protocol, expected = input?.protocol;
       const existing = await this.readReception();
       if (!existing) throw new ReceptionError('reception_unavailable');
       const approval = { expectedRevision: input.expectedRevision, order: input.order, protocol, expected };
       validateReceptionApprovalInput(existing, approval);
-      const { participant } = await resolveParticipantConfiguration(withDialogueProfileOverride(this.env, settings.dialogueProfile), protocol);
+      const { participant } = await resolveParticipantConfiguration(this.env, protocol, selected.value);
       const check = hasPostGenerationCheckProfile(participant.participantDialogueProfile)
         ? { postGenerationCheck: settings.postGenerationCheck?.value ?? 'off' as const } : {};
       // A new reception freezes the rotation-memory bundle and reads it at the start: it claims no prepared Terra memo, so approval never waits for stock.
       const rotationMemory = rotationMemoryFor(participant, protocol.referenceMemory);
+      if (selected.value === V39_PARTICIPANT_PROFILE) {
+        const modelPin = participant.participantModelPin;
+        if (!rotationMemory || modelPin?.schemaVersion !== 'participant_model_pin_v3') throw new ReceptionError('reception_unavailable');
+        try {
+          participant.v39Pin = resolveWorkerV39({ modelPin, rotationMode: protocol.rotationMode,
+            terraServiceTierPolicy: participant.terraServiceTierPolicy }).pin;
+        } catch { throw new ReceptionError('reception_unavailable'); }
+      }
       const needsPrepared = !rotationMemory && participant.participantRuntimeProfile === PARTICIPANT_PRODUCTION_PROFILE &&
         participant.participantModelPin !== undefined && protocol.referenceMemory;
       let prepared: { reception: Reception; entries: PreparedObservationBundle['entries'] } | undefined;
@@ -620,7 +629,14 @@ export class TangramSession extends DurableObject<Env> {
       predecessor = body.expectedRecordId;
       const record = await this.baseReadRecord(predecessor);
       if (!record || record.status !== 'completed') throw new ReceptionError('reception_conflict');
-      if (!matchesWorkerDialogueProfile(plan?.participantDialogueProfile, record)) throw new BaseSessionError('trial_unavailable');
+      const source = record.assignment?.source;
+      if (plan?.participantDialogueProfile === V39_PARTICIPANT_PROFILE &&
+          (source?.kind !== 'reception_plan_v3' || source.receptionId !== r.receptionId ||
+           source.trialIndex !== index - 1 || JSON.stringify(source.plan) !== JSON.stringify(plan))) {
+        throw new BaseSessionError('trial_unavailable');
+      }
+      const priorPin = source?.kind === 'reception_plan_v3' ? source.plan.v39Pin : undefined;
+      if (!matchesWorkerDialogueProfile(plan?.participantDialogueProfile, record, priorPin)) throw new BaseSessionError('trial_unavailable');
       // Frozen at approval: a later protocol change never adds or removes this requirement.
       if (effectiveBetweenTrials(r.plan) === 'questionnaire_required' && !await this.questionnaireSubmitted(predecessor)) {
         throw new ReceptionError('questionnaire_required');
@@ -1144,7 +1160,11 @@ export class TangramSession extends DurableObject<Env> {
             const dialogueProfile = plan?.participantDialogueProfile;
             if (dialogueProfile !== source.plan.participantDialogueProfile ||
                 plan?.postGenerationCheck !== source.plan.postGenerationCheck ||
-                current?.record && !matchesWorkerDialogueProfile(dialogueProfile, current.record)) {
+                dialogueProfile === V39_PARTICIPANT_PROFILE &&
+                  (source.kind !== 'reception_plan_v3' || reception?.receptionId !== source.receptionId ||
+                   reception.objectId !== owner.ownerId || JSON.stringify(plan) !== JSON.stringify(source.plan) ||
+                   reception.trials[source.trialIndex]?.recordId !== (current?.record?.recordId ?? null)) ||
+                current?.record && !matchesWorkerDialogueProfile(dialogueProfile, current.record, plan?.v39Pin)) {
               throw new BaseSessionError('trial_unavailable');
             }
           }
@@ -1259,7 +1279,8 @@ export class TangramSession extends DurableObject<Env> {
 
   private async createTrial(binding: Parameters<MakeBaseTask>[0]): Promise<NamingTask> {
     const {seed,strategy,referenceMemory,restore,participantRuntime,initialObservationGeneration,memoryPruneVersion,participantDialogueProfile,openingMode,preparedObservation,partObservationVersion,rotationMemory,postGenerationCheck,terraServiceTierPolicy} = binding;
-    if (restore && !matchesWorkerDialogueProfile(participantDialogueProfile, restore) ||
+    if ((participantDialogueProfile === V39_PARTICIPANT_PROFILE) !== (binding.v39Pin !== undefined) ||
+        restore && !matchesWorkerDialogueProfile(participantDialogueProfile, restore, binding.v39Pin) ||
         terraServiceTierPolicy !== undefined && participantDialogueProfile === undefined ||
         participantDialogueProfile !== undefined &&
           (memoryPruneVersion !== participantMemoryPruneVersion(participantDialogueProfile) ||
@@ -1316,6 +1337,20 @@ export class TangramSession extends DurableObject<Env> {
       this.ctx.waitUntil(this.registerSummary(record));
     };
     if (pin && policy) {
+      let v39Resolved: V39Resolved | undefined;
+      if (binding.v39Pin) {
+        try {
+          // Restores omit binding.rotationMode. The validated assignment identifies the approved trial.
+          const source = restore?.assignment.source;
+          const rotationMode = source?.kind === 'reception_plan_v3'
+            ? source.plan.trials[source.trialIndex].rotationMode : binding.rotationMode;
+          if (pin.schemaVersion !== 'participant_model_pin_v3' || !rotationMode ||
+              restore && (source?.kind !== 'reception_plan_v3' || restore.options.rotationMode !== rotationMode)) throw new Error();
+          v39Resolved = resolveWorkerV39({ modelPin: pin, rotationMode, terraServiceTierPolicy });
+          if (v39Resolved.pin.version !== binding.v39Pin.version ||
+              v39Resolved.pin.profileSha256 !== binding.v39Pin.profileSha256) throw new Error();
+        } catch { throw new BaseSessionError('trial_unavailable'); }
+      }
       // A pin-only plan can start in production with no historical limit. On
       // restore, keep the already recorded limits and the old accounting format.
       const savedLimits = restore && !participantRuntime ? data(restore.jevLedger).limits : undefined;
@@ -1335,6 +1370,7 @@ export class TangramSession extends DurableObject<Env> {
       const { trial, figures, own } = participantTrialMaterial(seed, rotationMode, figureSelection, partObservationVersion);
       const runtime = createWorkerParticipantRuntime({
         proxy: policy.proxy, pin, ...runtimeMode, initialObservationGeneration, participantDialogueProfile, preparedObservation, postGenerationCheck,
+        ...(v39Resolved ? { v39Resolved } : {}),
         ...(terraServiceTier ? { terraServiceTier } : {}),
         own, cache: preparedObservation ? {
           read: key => this.storage.get(key),
