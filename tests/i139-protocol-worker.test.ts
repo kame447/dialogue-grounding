@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { approveReception } from '../dialogue-model/runtime/v2/reception.ts';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { existsSync } from 'node:fs';
@@ -65,21 +66,44 @@ function rpc(target: any, control: IndexControl) {
     };
   } });
 }
-function harness() {
+function harness(approval: 'legacy' | 'v36' = 'legacy') {
   const stores = new Map<string, ReturnType<typeof memory>>(), objects = new Map<string, any>(), tasks = new Map<string, any>(), inputs: any[] = [];
   const pending: Promise<unknown>[] = []; let modelCalls = 0;
   const indexStorage = memory();
   let index = new AdminIndex({ storage: indexStorage }, {});
   const control: IndexControl = { down: false, indexRemovalUnavailable: false };
+  const rejectModel = async () => { modelCalls++; throw Error('no synthetic test may call a model'); };
   const objectEnv: any = { BASE_ASSIGNMENT_JSON: JSON.stringify(config()), RECEPTION_REQUIRED: 'on',
+    ...(approval === 'v36' ? {
+      PARTICIPANT_DIALOGUE_PROFILE: 'participant_dialogue_v36_jev_strategy',
+      PARTICIPANT_TERRA_PROFILE: 'participant_production_usage_v1', PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
+      PARTICIPANT_AI_PROXY: {
+        participantUsagePolicyV3: async () => ({ schemaVersion: 'participant_model_pin_v3',
+          terraModelId: 'gpt-6.1-terra', jevModelId: 'typesafe/jev-1.14-20261014' }),
+        participantInitialObservationPolicy: async () => 'structured_outputs_v2',
+        participantPolicy: rejectModel, participantUsagePolicy: rejectModel, participantChat: rejectModel,
+        participantChoices: rejectModel, participantUsageChat: rejectModel, participantUsageGeneration: rejectModel, participantUsageChoices: rejectModel,
+      },
+    } : {}),
     ADMIN_INDEX: { idFromName: (id: string) => id, get: () => rpc(index, control) },
-    AI_PROXY: { async chat() { modelCalls++; throw Error('no synthetic test may call a model'); } } };
+    AI_PROXY: { chat: rejectModel } };
   function get(id: string) {
     if (!stores.has(id)) stores.set(id, memory());
     if (!objects.has(id)) {
       const o = new TangramSession({ storage: stores.get(id), id: { toString: () => id }, waitUntil(p: Promise<unknown>) { pending.push(p); } }, objectEnv);
+      const createTrial = o.createTrial.bind(o);
       o.createTrial = async (input: any) => {
         inputs.push({ ...input, restore: input.restore ? clone(input.restore) : null });
+        if (approval === 'v36') {
+          // Keep the real scripted opening and pinned record. Simulate completion only.
+          const task = await createTrial(input);
+          const recordId = task.getState().sessionId;
+          tasks.set(recordId, { complete: async () => {
+            const saved = stores.get(id)!.snapshot()['record:' + recordId];
+            await input.onPersist({ ...saved, status: 'completed', closed: true });
+          } });
+          return task;
+        }
         const record = clone(input.restore ?? raw());
         if (!input.restore) {
           record.recordId = crypto.randomUUID(); record.seed = input.seed; record.strategy = input.strategy; record.options.referenceMemory = input.referenceMemory;
@@ -113,7 +137,8 @@ function harness() {
     async done() { await Promise.all(pending); assert.equal(modelCalls, 0); },
     async protocol(patch: Record<string, unknown> = {}) {
       const current = (await index.readReceptionSettings()).protocol;
-      const r = await index.saveReceptionProtocol({ expectedRevision: current?.revision ?? 0, fields: fields(patch) }); assert.equal(r.ok, true);
+      const r = await index.saveReceptionProtocol({ expectedRevision: current?.revision ?? 0,
+        fields: fields({ referenceMemory: approval === 'v36', ...patch }) }); assert.equal(r.ok, true);
     },
     async mode(value: 'on' | 'off') { const m = (await index.readReceptionSettings()).mode; const r = await index.saveReceptionMode({ expectedRevision: m.revision, value }); assert.equal(r.ok, true); },
     async displayed() { const p = (await index.readReceptionSettings()).protocol; return { protocolId: p.protocol.protocolId, revision: p.revision, sha256: p.sha256 }; },
@@ -123,14 +148,23 @@ function harness() {
 type H = ReturnType<typeof harness>;
 const receive = async (h: H, cookie: string) => { const r = await h.edge(new Request('https://i139.invalid/api/reception', { method: 'POST', headers: { Cookie: cookie } })); return r; };
 const reception = (h: H, cookie: string) => h.snapshot(cookie)['reception:v1'];
+// Only post-approval cases use this saved pre-selection plan.
 async function approve(h: H, cookie: string, order = 0) {
   assert.equal((await receive(h, cookie)).status, 200);
-  return h.object(cookie).adminApproveReception({ expectedRevision: reception(h, cookie).revision, order, protocol: await h.displayed() });
+  const owner = h.object(cookie), { protocol, sha256 } = (await h.index.readReceptionSettings()).protocol;
+  const saved = await approveReception(await owner.adminReception(), { expectedRevision: 0, order, protocol,
+    expected: { protocolId: protocol.protocolId, revision: protocol.revision, sha256 }, openingMode: 'scripted_v1',
+    approvedAt: new Date().toISOString(), randomSeed: () => crypto.getRandomValues(new Uint32Array(1))[0] });
+  await owner.ctx.storage.put({ 'reception:v1': saved });
+  await owner.indexReception(saved);
+  return saved;
 }
 const start = (h: H, cookie: string, patch: Record<string, unknown> = {}) => h.edge(req('/api/start', { version: 2, expectedReceptionRevision: reception(h, cookie).revision, ...patch }, cookie));
 const state = async (h: H, cookie: string) => (await h.edge(req('/api/state', undefined, cookie))).json();
 const errorOf = async (r: Response) => (await r.json()).error;
-async function configured(patch: Record<string, unknown> = {}) { const h = harness(); await h.protocol(patch); await h.mode('on'); return h; }
+async function configured(patch: Record<string, unknown> = {}, approval: 'legacy' | 'v36' = 'legacy') {
+  const h = harness(approval); await h.protocol(patch); await h.mode('on'); return h;
+}
 
 test('env reception values are ignored: unsaved settings mean the default-on reception, even with no protocol and whatever the env says', async () => {
   for (const env of [{ RECEPTION_REQUIRED: 'on' }, { RECEPTION_REQUIRED: 'off', RECEPTION_PROTOCOL_JSON: '{"schemaVersion":"reception_protocol_v1"}' }]) {
@@ -168,7 +202,7 @@ test('N1 default on, nothing saved: two browsers wait with numbers, one receptio
 
 test('N2 the mode is never saved: saving a protocol lets the researcher approve the waiting reception, and the plan reaches the trial', async () => {
   for (const rotationMode of ['relative_0', 'relative_pm90']) {
-    const h = harness(), cookie = await h.browser(); assert.equal((await receive(h, cookie)).status, 200);
+    const h = harness('v36'), cookie = await h.browser(); assert.equal((await receive(h, cookie)).status, 200);
     await h.protocol({ rotationMode, allowedOrders: [[BE, RF]] });
     await h.object(cookie).adminApproveReception({ expectedRevision: 0, order: 0, protocol: await h.displayed() });
     assert.equal(reception(h, cookie).status, 'approved'); assert.deepEqual(reception(h, cookie).plan.trials.map((t: any) => t.rotationMode), [rotationMode, rotationMode]);
@@ -227,7 +261,7 @@ test('R2 a previous-version legacy owner with an in-progress trial keeps it unde
 });
 
 test('D1: approval uses one snapshot; a stale protocol version or stale reception revision creates no plan', async () => {
-  const h = await configured(), cookie = await h.browser(); assert.equal((await receive(h, cookie)).status, 200);
+  const h = await configured({}, 'v36'), cookie = await h.browser(); assert.equal((await receive(h, cookie)).status, 200);
   const shown = await h.displayed(), o = h.object(cookie);
   await h.protocol({ rotationMode: 'relative_pm90' });
   const before = h.snapshot(cookie);
@@ -245,13 +279,14 @@ test('D1: approval uses one snapshot; a stale protocol version or stale receptio
   assert.deepEqual(plan.trials.map((t: any) => t.rotationMode), ['relative_pm90', 'relative_pm90']);
   // Concurrent save and approval: whichever order wins, the frozen plan matches the displayed version or nothing is approved.
   for (let i = 0; i < 4; i++) {
-    const g = await configured(), c = await g.browser(); assert.equal((await receive(g, c)).status, 200);
+    const g = await configured({}, 'v36'), c = await g.browser(); assert.equal((await receive(g, c)).status, 200);
     const shownNow = await g.displayed();
     const [, approval] = await Promise.allSettled([g.protocol({ rotationMode: 'relative_pm90' }),
       g.object(c).adminApproveReception({ expectedRevision: 0, order: 0, protocol: shownNow })]);
     const saved = reception(g, c);
     if (approval.status === 'fulfilled') { assert.equal(saved.plan.protocolSha256, shownNow.sha256); assert.equal(saved.plan.trials[0].rotationMode, 'relative_0'); }
     else { assert.equal(saved.status, 'pending'); assert.equal(saved.plan, null); }
+    await g.done();
   }
   await h.done();
 });
@@ -686,7 +721,6 @@ test('#209 role integration: deletion before batch refuses stale IDs even while 
 
 test('legacy v1 plans and their records restore as the old mechanism', async () => {
   const h = await configured(), cookie = await h.browser(); assert.equal((await receive(h, cookie)).status, 200);
-  const { approveReception }: any = await import(pathToFileURL(root + '/dialogue-model/runtime/v2/reception.ts').href);
   const store = h.stores.get(cookie.split('=')[1])!;
   const v1 = { schemaVersion: 'reception_protocol_v1', protocolId: '22222222-2222-4222-8222-222222222222', revision: 1, allowedOrders: [[RF]],
     seedPolicy: 'shared', referenceMemory: false, betweenTrials: 'none', receptionNumberFormat: 'daily_seq3' };

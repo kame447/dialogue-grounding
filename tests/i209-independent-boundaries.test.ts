@@ -9,6 +9,7 @@ import { clone, config, raw } from './support/s5-base/support.ts';
 import { summarizeRecord } from '../workers/tangram-experiment/src/admin/summary.ts';
 import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
 import { applyQuestionnaire } from '../dialogue-model/runtime/v2/participant-records.ts';
+import { approveReception, receptionSummary } from '../dialogue-model/runtime/v2/reception.ts';
 
 const hooks = registerHooks({
   resolve(specifier, context, next) {
@@ -201,13 +202,19 @@ async function fixture(mode: 'on' | 'off' = 'on') {
     const owner = () => object(id);
     return {
       id, cookie, owner, store: store(id), participant,
-      async approve() {
+      async saveLegacyApproval() {
         await ok(await participant('/api/reception', { method: 'POST' }));
         const row = await owner().adminReception();
         const { protocol: selected } = await index.readReceptionSettings();
-        return owner().adminApproveReception({ expectedRevision: row.revision, order: 0, protocol: {
-          protocolId: selected.protocol.protocolId, revision: selected.revision, sha256: selected.sha256,
-        } });
+        // These role tests start from a saved reception with reference memory disabled.
+        const approved = await approveReception(row, {
+          expectedRevision: row.revision, order: 0, protocol: selected.protocol,
+          expected: { protocolId: selected.protocol.protocolId, revision: selected.revision, sha256: selected.sha256 },
+          approvedAt: new Date().toISOString(), randomSeed: () => crypto.getRandomValues(new Uint32Array(1))[0],
+        });
+        await store(id).put({ 'reception:v1': approved });
+        await index.upsertReception(receptionSummary(approved));
+        return approved;
       },
       async start(previousId?: string) {
         const reception = mode === 'on' ? await owner().adminReception() : null;
@@ -252,7 +259,7 @@ type Browser = Awaited<ReturnType<Fixture['browser']>>;
 
 async function receptionFixture(h: Fixture, count: 1 | 2) {
   const browser = await h.browser();
-  const { receptionId } = await browser.approve();
+  const { receptionId } = await browser.saveLegacyApproval();
   const first = await browser.start();
   await h.tasks.get(first)!.complete();
   const ids = [first];

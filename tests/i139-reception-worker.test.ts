@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { approveReception } from '../dialogue-model/runtime/v2/reception.ts';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { existsSync } from 'node:fs';
@@ -60,27 +61,39 @@ function memory() {
     async setAlarm() {}, async deleteAlarm() {},
   };
 }
-function harness(overrides: Record<string, unknown> = {}, settings: 'on' | 'unset' | 'off' = 'on') {
+function harness(overrides: Record<string, unknown> = {}, settings: 'on' | 'unset' | 'off' = 'on', approval: 'legacy' | 'v36' = 'legacy') {
   const stores = new Map<string, ReturnType<typeof memory>>(), objects = new Map<string, any>();
   const tasks = new Map<string, any>(), pending: Promise<unknown>[] = []; let modelCalls = 0, factories = 0;
   const indexStorage = memory();
   let index = new AdminIndex({ storage: indexStorage }, {});
   const configured = settings === 'unset' ? Promise.resolve()
     : settings === 'off' ? (async () => { assert.equal((await index.saveReceptionMode({ expectedRevision: 0, value: 'off' })).ok, true); })() : (async () => {
-    assert.equal((await index.saveReceptionProtocol({ expectedRevision: 0, fields: settingsFields() })).ok, true);
+    assert.equal((await index.saveReceptionProtocol({ expectedRevision: 0, fields: { ...settingsFields(), referenceMemory: approval === 'v36' } })).ok, true);
     assert.equal((await index.saveReceptionMode({ expectedRevision: 0, value: 'on' })).ok, true);
   })();
+  const rejectModel = async () => { modelCalls++; throw Error('no synthetic test should call a model'); };
   const objectEnv: any = { BASE_ASSIGNMENT_JSON: JSON.stringify(config()),
+    ...(approval === 'v36' ? {
+      PARTICIPANT_DIALOGUE_PROFILE: 'participant_dialogue_v36_jev_strategy',
+      PARTICIPANT_TERRA_PROFILE: 'participant_production_usage_v1', PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
+      PARTICIPANT_AI_PROXY: {
+        participantUsagePolicyV3: async () => ({ schemaVersion: 'participant_model_pin_v3',
+          terraModelId: 'gpt-6.1-terra', jevModelId: 'typesafe/jev-1.14-20261014' }),
+        participantInitialObservationPolicy: async () => 'structured_outputs_v2',
+        participantPolicy: rejectModel, participantUsagePolicy: rejectModel, participantChat: rejectModel,
+        participantChoices: rejectModel, participantUsageChat: rejectModel, participantUsageGeneration: rejectModel, participantUsageChoices: rejectModel,
+      },
+    } : {}),
     ADMIN_INDEX: { idFromName: (id: string) => id, get: () => index },
-    AI_PROXY: { async chat() { modelCalls++; throw Error('no synthetic test should call a model'); } }, ...overrides };
+    AI_PROXY: { chat: rejectModel }, ...overrides };
   function get(id: string) {
     if (!stores.has(id)) stores.set(id, memory());
     if (!objects.has(id)) {
       const o = new TangramSession({ storage: stores.get(id), id: { toString: () => id }, waitUntil(p: Promise<unknown>) { pending.push(p); } }, objectEnv);
-      // Replace only the model/task factory, preserving the real assignment,
-      // storage, Worker routing and reception admission logic.
+      const createTrial = o.createTrial.bind(o);
       o.createTrial = async (input: any) => {
         factories++;
+        if (approval === 'v36') return createTrial(input);
         const record = clone(input.restore ?? raw());
         if (!input.restore) { record.recordId = crypto.randomUUID(); record.seed = input.seed; record.strategy = input.strategy; record.options.referenceMemory = input.referenceMemory;
           // Stands in for implementer A's task: new records carry the mode and generated stimulus.
@@ -127,8 +140,17 @@ async function receive(h: ReturnType<typeof harness>, cookie: string) {
 }
 async function approved(h: ReturnType<typeof harness>, cookie: string, order = 0) {
   await receive(h, cookie);
-  const o = h.object(cookie), r = await o.adminReception();
-  return o.adminApproveReception({ expectedRevision: r.revision, order, protocol: await h.displayed() });
+  return saveLegacyApproval(h, cookie, order);
+}
+// Reproduce the stored pre-selection plan for post-approval operations.
+async function saveLegacyApproval(h: ReturnType<typeof harness>, cookie: string, order = 0) {
+  const owner = h.object(cookie), { protocol, sha256 } = (await h.index.readReceptionSettings()).protocol;
+  const saved = await approveReception(await owner.adminReception(), { expectedRevision: 0, order, protocol,
+    expected: { protocolId: protocol.protocolId, revision: protocol.revision, sha256 }, openingMode: 'scripted_v1',
+    approvedAt: new Date().toISOString(), randomSeed: () => crypto.getRandomValues(new Uint32Array(1))[0] });
+  await owner.ctx.storage.put({ 'reception:v1': saved });
+  await owner.indexReception(saved);
+  return saved;
 }
 const reception = (h: ReturnType<typeof harness>, cookie: string) => h.snapshot(cookie)['reception:v1'];
 const start = (h: ReturnType<typeof harness>, cookie: string, patch: Record<string, unknown> = {}) => h.object(cookie).fetch(req('/api/start', {
@@ -207,7 +229,7 @@ for (const rollback of [false, true]) test('transaction fake preserves concurren
 });
 
 test('real edge state/reception/approval/state/start contract exposes only public reception and trial identifiers', async () => {
-  const h = harness({ BASE_ASSIGNMENT_JSON: undefined }), cookie = await h.browser();
+  const h = harness({ BASE_ASSIGNMENT_JSON: undefined }, 'on', 'v36'), cookie = await h.browser();
   const initial = await h.edge(req('/api/state', undefined, cookie)); assert.equal(initial.status, 200);
   assert.equal((await initial.json()).trial, null); assert.equal(reception(h, cookie), undefined);
   const received = await receive(h, cookie); noPrivate(received);
@@ -251,7 +273,7 @@ test('approved plan survives DO recreation and distinct cookies concurrently cre
   await Promise.all([receive(h, a), receive(h, b)]);
   assert.notEqual(reception(h, a).receptionId, reception(h, b).receptionId);
   assert.notEqual(reception(h, a).number, reception(h, b).number);
-  await h.object(a).adminApproveReception({ expectedRevision: 0, order: 0, protocol: await h.displayed() });
+  await saveLegacyApproval(h, a);
   const saved = reception(h, a); h.evict();
   const response = await start(h, a); assert.equal(response.status, 200);
   const recordId = (await response.json()).trial.sessionId;
@@ -288,7 +310,7 @@ for (const protocol of ['index unavailable', 'current removed', 'content damaged
 });
 
 test('pending start is 409, and approval CAS permits exactly one winner', async () => {
-  const h = harness(), cookie = await h.browser(); await receive(h, cookie);
+  const h = harness({}, 'on', 'v36'), cookie = await h.browser(); await receive(h, cookie);
   assert.equal((await start(h, cookie)).status, 409); assert.equal(h.factories, 0);
   const shown = await h.displayed();
   const results = await Promise.allSettled([0, 1].map(order => h.object(cookie).adminApproveReception({ expectedRevision: 0, order, protocol: shown })));
@@ -820,6 +842,7 @@ test('participant bundle and experiment log link both conditions by their recept
   // Both records must come from the authoritative reception, not from the log index.
   // The synthetic fixture does not automatically index these records.
   const pair = await download();
+  assert.ok(r.plan);
   assert.deepEqual(pair.conditionOrder, r.plan.order);
   assert.equal(pair.status, 'finished');
   assert.deepEqual(pair.trials.map((t: any) => [t.trialIndex, t.strategy, t.record.recordId]), [

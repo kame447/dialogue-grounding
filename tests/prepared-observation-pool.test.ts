@@ -166,143 +166,141 @@ function coordinator(base: typeof trio = trio) {
   return { storage, env, settings, service, control, alarms };
 }
 
-test('status and preparation scheduling do not observe; only the pre-admission alarm creates memos', async () => {
-  const f = coordinator();
-  assert.equal((await f.service.status()).orders[0].ready, 0);
+// Use the deployed bundle only for the current admission cases. Keep the historical
+// pool tests and the explicit deployment controls on their original fixtures.
+const deployedBundle = { pin: rotationMemoryPin, project: projectOwnRotationMemory };
+function currentCoordinator(t: import('node:test').TestContext, base = trio) {
+  const previous = overrideRotationMemorySource(deployedBundle);
+  if (previous !== deployedBundle) t.after(() => { overrideRotationMemorySource(previous); });
+  const f = coordinator(base);
+  Object.assign(f.env, { PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on', PARTICIPANT_DIALOGUE_PROFILE: 'participant_dialogue_v36_jev_strategy' });
+  const policy = validateParticipantModelPin({ schemaVersion: 'participant_model_pin_v3',
+    terraModelId: pin.terraModelId, jevModelId: pin.jevModelId });
+  const proxy = f.env.PARTICIPANT_AI_PROXY;
+  proxy.participantUsagePolicyV3 = async () => policy;
+  proxy.participantInitialObservationPolicy = async () => 'structured_outputs_v2';
+  proxy.participantUsageGeneration = async () => { f.control.posts++; throw Error('unexpected generation'); };
+  return { ...f, policy };
+}
+
+type Current = ReturnType<typeof currentCoordinator>;
+function revise(f: Current, base = trio) {
+  const next = { ...base, revision: f.settings.protocol.revision + 1 };
+  f.settings.protocol = { protocol: next, revision: next.revision, savedAt: now, sha256: receptionProtocolSha256(JSON.stringify(next)) };
+}
+
+async function expectNoStock(f: Current, receptionId = newId()) {
+  const { protocol: current, revision } = f.settings.protocol;
+  const before = await f.storage.list({ prefix: '' });
+  const { participant: bound } = await resolveParticipantConfiguration(f.env, current);
+  assert.equal(bound.participantDialogueProfile, 'participant_dialogue_v36_jev_strategy');
+  assert.deepEqual(await f.service.status(), {
+    supported: false, protocolRevision: revision, targetPerOrder: PREPARED_OBSERVATION_TARGET, orders: [], errorCode: null,
+  });
+  assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: revision }), { ok: false, error: 'unconfigured' });
+  const input = { ...request(receptionId, current), participant: bound };
+  await assert.rejects(f.service.claim(input), { message: 'reception_conflict' });
+  assert.deepEqual(await f.storage.list({ prefix: '' }), before);
+  assert.deepEqual(f.alarms, []);
+  assert.equal(f.control.posts, 0);
+}
+
+test('v36 rejects stale scheduling and neither prepares nor claims shared observations', async t => {
+  const f = currentCoordinator(t);
   assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 99 }), { ok: false, error: 'conflict' });
-  assert.equal(f.control.posts, 0);
-  assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 1 }), { ok: true });
-  assert.ok(f.alarms.length);
-  assert.equal(f.control.posts, 0);
+  await expectNoStock(f);
   await f.service.alarm();
-  assert.equal(f.control.posts, 1, 'shared conditions reuse one exact prepared observation');
-  assert.equal((await f.service.status()).orders[0].ready, 1);
-  const { participant: bound } = await resolveParticipantConfiguration(f.env, trio);
-  const input = { ...request(undefined, trio), participant: bound };
-  const bundle = await f.service.claim(input);
-  assert.equal(f.control.posts, 1, 'claim only reads; replenishment is queued for later');
-  assert.equal(bundle.entries.length, 1);
-  assert.equal((await f.service.claim(input)).bundleId, bundle.bundleId);
-  assert.equal(f.control.posts, 1);
-  const current = await f.storage.get<{ specs: unknown[] }>(PREPARED_OBSERVATION_ACTIVE);
-  assert.equal(current?.specs.length, 2);
+  assert.equal(f.control.posts, 0);
+  assert.equal((await f.storage.list({ prefix: '' })).size, 0);
 });
 
-test('failed preparation and changed model pins never fall through to observation on claim', async () => {
-  const f = coordinator();
-  await f.service.prepare({ expectedProtocolRevision: 1 });
+test('a failing provider and a changed model pin cannot trigger v36 stock creation', async t => {
+  const f = currentCoordinator(t);
   f.control.fail = true;
   await f.service.alarm();
-  assert.equal((await f.service.status()).orders[0].failed, 1);
-  const { participant: bound } = await resolveParticipantConfiguration(f.env, trio);
-  await assert.rejects(f.service.claim({ ...request(undefined, trio), participant: bound }), { message: 'prepared_observations_unavailable' });
-  assert.equal(f.control.posts, 1);
-  f.control.policy = { ...pin, terraModelId: 'gpt-6.1-terra-2026-11-02' };
+  await expectNoStock(f);
+  f.env.PARTICIPANT_AI_PROXY.participantUsagePolicyV3 = async () => ({
+    ...f.policy, terraModelId: 'gpt-6.1-terra-2026-11-02',
+  });
   await f.service.alarm();
-  assert.equal(f.control.posts, 1, 'configuration changes stop pending generation');
-  assert.equal((await f.service.status()).orders[0].ready, 0);
+  await expectNoStock(f);
 });
-
 
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
   return { promise, resolve };
 }
-function revise(f: ReturnType<typeof coordinator>) {
-  const next = { ...trio, revision: f.settings.protocol.revision + 1 };
-  f.settings.protocol = { protocol: next, revision: next.revision, savedAt: now, sha256: receptionProtocolSha256(JSON.stringify(next)) };
+
+// Only older deployments could leave these jobs behind. Seed them through the
+// pool API, independently of the current coordinator's eligibility checks.
+async function oldStock(f: Current) {
+  const old = { ...spec, protocol: trio, poolKey: preparedObservationPoolKey({ ...spec, protocol: trio }) };
+  await ensurePreparedObservationJobs(f.storage, [old], now, { target: 1, newId, randomSeed: seed });
+  return old;
 }
 
-test('a delayed old preparation cannot overwrite a newer configuration or start an obsolete job', async () => {
+test('delayed policy reads cannot enqueue a stale preparation or run an old alarm under v36', async t => {
   for (const operation of ['prepare', 'alarm'] as const) {
-    const f = coordinator();
-    if (operation === 'alarm') await f.service.prepare({ expectedProtocolRevision: 1 });
+    const f = currentCoordinator(t);
+    if (operation === 'alarm') await oldStock(f);
+    const jobs = await f.storage.list({ prefix: 'prepared-observations:v1:job:' });
     const entered = deferred(), release = deferred();
-    f.env.PARTICIPANT_AI_PROXY.participantUsagePolicy = async () => {
-      entered.resolve(); await release.promise; return pin;
+    f.env.PARTICIPANT_AI_PROXY.participantUsagePolicyV3 = async () => {
+      entered.resolve(); await release.promise; return f.policy;
     };
     const old = operation === 'prepare' ? f.service.prepare({ expectedProtocolRevision: 1 }) : f.service.alarm();
-    await entered.promise;
+    // Fail immediately if the operation settles without reaching the policy read.
+    assert.equal(await Promise.race([entered.promise.then(() => true), old.then(() => false)]), true);
     revise(f);
-    f.env.PARTICIPANT_AI_PROXY.participantUsagePolicy = async () => pin;
-    assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 2 }), { ok: true });
-    release.resolve();
+    f.env.PARTICIPANT_AI_PROXY.participantUsagePolicyV3 = async () => f.policy;
+    try { await expectNoStock(f); } finally { release.resolve(); }
     const result = await old;
-    if (operation === 'prepare') assert.deepEqual(result, { ok: false, error: 'conflict' });
-    const active = await f.storage.get<{ specs: PreparedPoolSpec[] }>(PREPARED_OBSERVATION_ACTIVE);
-    assert.ok(active?.specs.every(item => item.protocol.revision === 2));
+    if (operation === 'prepare') assert.deepEqual(result, { ok: false, error: 'unconfigured' });
+    assert.deepEqual(await f.storage.list({ prefix: 'prepared-observations:v1:job:' }), jobs);
     assert.equal(f.control.posts, 0);
-    assert.equal((await f.service.status()).orders[0].queued, PREPARED_OBSERVATION_TARGET);
+    assert.deepEqual(f.alarms, []);
   }
 });
 
-test('an invalid ready memo is quarantined before claim so the same pending reception can recover', async () => {
-  const f = coordinator();
-  await f.service.prepare({ expectedProtocolRevision: 1 });
-  await f.service.alarm();
+test('an invalid legacy ready memo cannot be claimed or regenerated by a pending v36 reception', async t => {
+  const f = currentCoordinator(t);
+  const old = await oldStock(f);
+  await ready(f.storage, old);
   const rows = await f.storage.list<any>({ prefix: 'prepared-observations:v1:job:' });
   const [key, job] = [...rows].find(([, value]) => value.status === 'ready')!;
-  job.bundle.entries[0].entry.memo.figures[0].analytic.composition = 'changed after preparation';
+  job.bundle.entries = [{ entry: { memo: { figures: [{ analytic: { composition: 'changed after preparation' } }] } } }];
   await f.storage.put({ [key]: job });
-  const { participant: bound } = await resolveParticipantConfiguration(f.env, trio);
-  const input = { ...request(undefined, trio), participant: bound };
-  await assert.rejects(f.service.claim(input), { message: 'prepared_observations_unavailable' });
-  assert.equal(f.control.posts, 1);
-  assert.equal((await f.service.status()).orders[0].failed, 1);
-  await f.service.prepare({ expectedProtocolRevision: 1 });
-  await f.service.alarm();
-  const recovered = await f.service.claim(input);
-  assert.notEqual(recovered.bundleId, job.recipe.bundleId);
-  assert.equal(f.control.posts, 2, 'the claim never observes; only the explicit preparation alarm did');
-  assert.equal((await f.service.claim(input)).bundleId, recovered.bundleId);
+  const id = newId();
+  await expectNoStock(f, id);
+  await expectNoStock(f, id);
 });
 
-test('a lost owner write can be followed by an explicit approval of a new protocol without recycling the old bundle', async () => {
-  const f = coordinator();
-  await f.service.prepare({ expectedProtocolRevision: 1 });
-  await f.service.alarm();
-  const { participant: bound } = await resolveParticipantConfiguration(f.env, trio);
-  const input = { ...request(undefined, trio), participant: bound };
-  const first = await f.service.claim(input);
+test('after a lost owner write v36 leaves the prior claim intact across a protocol revision', async t => {
+  const f = currentCoordinator(t);
+  const old = await oldStock(f);
+  await ready(f.storage, old);
+  const input = request(undefined, trio);
+  const first = await claimPreparedObservation(f.storage, old.poolKey, input, now);
+  await expectNoStock(f, input.receptionId);
   revise(f);
-  await f.service.prepare({ expectedProtocolRevision: 2 });
-  await f.service.alarm();
-  const changed = { ...input, protocolSha256: f.settings.protocol.sha256 };
-  const second = await f.service.claim(changed);
-  assert.notEqual(second.bundleId, first.bundleId);
-  assert.equal((await f.service.claim(changed)).bundleId, second.bundleId);
-  const jobs = [...(await f.storage.list<any>({ prefix: 'prepared-observations:v1:job:' })).values()];
-  assert.equal(jobs.find(job => job.recipe.bundleId === first.bundleId)?.status, 'claimed');
-  assert.equal(f.control.posts, 2);
+  await expectNoStock(f, input.receptionId);
+  assert.equal((await claimPreparedObservation(f.storage, old.poolKey, input, now)).recipe.bundleId, first.recipe.bundleId);
 });
 
-test('a three-figure setting is prepared for exactly as before, and a migration from a legacy preset starts preparing for the new revision', async () => {
-  const f = coordinator(protocol);
-  assert.deepEqual(await f.service.status(), { supported: false, protocolRevision: 1, targetPerOrder: PREPARED_OBSERVATION_TARGET, orders: [], errorCode: null });
-  // The researcher saves three figures as the next revision of the same protocol.
-  const migrated = { ...trio, revision: 2 };
-  f.settings.protocol = { protocol: migrated, revision: 2, savedAt: now, sha256: receptionProtocolSha256(JSON.stringify(migrated)) };
-  assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 2 }), { ok: true });
-  assert.equal((await f.service.status()).orders[0].queued, PREPARED_OBSERVATION_TARGET);
-  assert.equal(f.control.posts, 0, 'preparing only queues; the alarm observes');
+test('migrating a legacy preset to three figures still leaves v36 stock unavailable', async t => {
+  const f = currentCoordinator(t, protocol);
+  await expectNoStock(f);
+  revise(f);
   await f.service.alarm();
-  assert.equal(f.control.posts, 1);
-  assert.equal((await f.service.status()).orders[0].ready, 1);
+  await expectNoStock(f);
 });
 
-test('five-figure observation preparation uses five anchors and claims only the prepared memo', async () => {
+test('a five-figure v36 protocol also rejects observation preparation and claims', async t => {
   const five = validateReceptionProtocolV3({ ...protocol, figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3', 'F4', 'F5'] } });
-  const f = coordinator(five);
-  assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 1 }), { ok: true });
-  assert.equal(f.control.posts, 0);
+  const f = currentCoordinator(t, five);
   await f.service.alarm();
-  assert.equal(f.control.posts, 1);
-  assert.equal((await f.service.status()).orders[0].ready, 1);
-  const { participant: bound } = await resolveParticipantConfiguration(f.env, five);
-  const bundle = await f.service.claim({ ...request(undefined, five), participant: bound });
-  assert.equal(bundle.entries.length, 1);
-  assert.equal(f.control.posts, 1);
+  await expectNoStock(f);
 });
 
 test('an implicit legacy selection is never prepared for: status is unsupported, preparation and claim refuse, and no model is called (#268)', async () => {
@@ -320,16 +318,17 @@ test('an implicit legacy selection is never prepared for: status is unsupported,
   }
 });
 
-test('a preparation that was running for three figures stops when the setting becomes a legacy preset, and spends nothing', async () => {
-  const f = coordinator();
-  assert.deepEqual(await f.service.prepare({ expectedProtocolRevision: 1 }), { ok: true });
-  const legacy = { ...protocol, revision: 2 };
-  f.settings.protocol = { protocol: legacy, revision: 2, savedAt: now, sha256: receptionProtocolSha256(JSON.stringify(legacy)) };
+test('a legacy preset interrupts an old three-figure job without spending or claiming under v36', async t => {
+  const f = currentCoordinator(t);
+  const old = await oldStock(f);
+  assert.ok(await takePreparedObservationJob(f.storage, [old], now));
+  const jobs = await f.storage.list({ prefix: 'prepared-observations:v1:job:' });
+  revise(f, protocol);
   await f.service.alarm();
-  assert.equal(f.control.posts, 0);
-  assert.equal((await f.service.status()).supported, false);
+  assert.deepEqual(await f.storage.list({ prefix: 'prepared-observations:v1:job:' }), jobs);
   const active = await f.storage.get<{ errorCode: string | null }>(PREPARED_OBSERVATION_ACTIVE);
   assert.equal(active?.errorCode, 'configuration_changed');
+  await expectNoStock(f);
 });
 
 test('a deploy with the rotation-memory bundle prepares nothing: a new reception claims no stock, so there is nothing to wait for', async () => {
