@@ -154,7 +154,7 @@ function revisitContext(publicTurns: readonly PublicTurn[], throughTurn: number,
     turn, speaker, text: text.slice(0, 320), ...(text.length > 320 && { clipped: true }),
   }));
   return { guide: REVISIT_GUIDE + (v38 ? proposalGuide : "") + (v38?.participantV39
-    ? "未解決という理由だけで今のやり取りを中断しない。次の図形を選ぶ場面で、以前に解決を持ち越した点がその図形の命名を妨げている場合に再訪を選ぶ。戻ることを宣言するための操作ではない。" : ""),
+    ? "未解決であることに加え、公開のやり取りでその問題から一度離れていることと、今の対象共有や共同命名を進めるためにその点を解消する必要があることを確かめて再訪を選ぶ。離れたかどうかは進行優先や保留の記録の有無では決めず、相手が話題を移した場合や同じ図形の別の論点へ移った場合も公開履歴から判断する。未解決という理由だけで今のやり取りを中断しない。次の図形や論点を選ぶ区切りで、必要な点だけを再び扱う。他の特徴で対象共有ができ、残る違いが妨げにならなければ追及しない。waitingEvidence の context は離れたか判断するための周辺発話であり、すべてが当該論点の発話とは限らない。戻ることを宣言するための操作ではない。" : ""),
     earlierTurnsOmitted: prefix.length - turns.length, turns };
 }
 
@@ -483,6 +483,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
     ...ROOT_CRITERIA,
     stay: ROOT_CRITERIA.stay + "今の同定のための比較は、何枚と見比べても stay に含みます。",
     advance: v38AdvanceCriterion(input.v38.variant),
+    ...(participantV39 && { revisit: "未解決の問題から公開のやり取りで一度離れ、今の対象共有や共同命名のためにその点の解消が必要になった場合に、図形や論点を選ぶ区切りで戻る。進行優先の記録は前提にしない。" }),
   } : ROOT_CRITERIA;
   const P1 = input.v38
     ? "同じ点を解くために、必要な回答・説明・訂正・確認を使い分けて修復を続けます。説明を終えるたびに確認を足さず、伝わらなかった聞き方は変えます。一致の確認を求められたら答えます。食い違いが明示された場合も、対象を一図形に絞って共有し、残る細部の違いを許容して実用上の合意（practical）で進める場合を除き、ここを選びます。"
@@ -640,7 +641,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       if (participantV39 && atBoundary && (requested.kind === "delegate_to_ai" || requested.kind === "unspecified")) {
         work.forEach((destination, index) => {
           if (destination.kind === "issue" && waiting.some(subject => subject.id === destination.issueId)) {
-            branch(`revisit_${index}`, `次の図形を選ぶ場面で、命名の妨げとして残った ${targetLabel(destination)} を再び扱う。`, { kind: "revisit", destination });
+            branch(`revisit_${index}`, `次の図形や論点を選ぶ場面で、今の対象共有や共同命名の妨げとして残った ${targetLabel(destination)} を再び扱う。`, { kind: "revisit", destination });
           }
         });
       }
@@ -742,10 +743,12 @@ export function preparePlan(input: PlanInput): PreparedPlan {
   // When the first stage failed, nobody has judged naming or coverage by an upper-level name yet. Keep both here so that
   // the chance to record an agreement ("はい、山でいいです") is not lost with the first stage.
   const namingRows = normal ? [] : buildNamingMenu({ evidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
-    ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }) });
-  const humanProposals = !normal && input.agreedFixes ? buildHumanProposalMenu(evidence, memory.naming) : null;
+    ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }),
+    ...(participantV39 && { participantV39: true }) });
+  const humanProposals = !normal && input.agreedFixes ? buildHumanProposalMenu(evidence, memory.naming, participantV39) : null;
   namingRows.forEach(({ figureId, criteria }, index) => {
-    questions[`naming_${index}`] = { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria };
+    questions[`naming_${index}`] = { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。` +
+      (participantV39 ? "共同命名に十分な対象共有や、既存の案への受諾・撤回の公開根拠を判断する。名前を提案するタイミングや発話はTerraに委ねる。agree・retractもTerraが発話とともに申告するまで台帳には確定しない。" : ""), criteria };
   });
   Object.assign(questions, humanProposals?.questions);
   const coverageRows = normal ? [] : subjects.flatMap((subject, index) => {
@@ -804,7 +807,7 @@ export function preparePlan(input: PlanInput): PreparedPlan {
       ? projectV38Judgment(row, input.v38.variant, id => !!projected.quotes[id]) : row) ?? [],
   };
   const retained = input.planStateMode === "compact_with_evidence"
-    ? waitingPlanEvidence(waiting.map(subject => subject.id), memory, input.publicTurns ?? [], evidence) : null;
+    ? waitingPlanEvidence(waiting.map(subject => subject.id), memory, input.publicTurns ?? [], evidence, participantV39) : null;
   // The legacy threshold stays available for replay. v36 keeps one compact representation at any size.
   const compaction = retained ? null : compactState(fullState, subjects, resolvedSubjects, waiting);
   const state = compaction?.state ?? fullState;

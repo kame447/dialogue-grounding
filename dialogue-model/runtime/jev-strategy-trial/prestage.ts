@@ -263,12 +263,14 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     };
   }) : [];
   const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
+    ...(input.v38?.participantV39 && { participantV39: true }),
     ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }) });
-  const humanProposals = input.v38 ? buildV38HumanProposalMenu(modelEvidence, memory.naming, figures)
+  const humanProposals = input.v38 ? buildV38HumanProposalMenu(modelEvidence, memory.naming, figures, input.v38.participantV39)
     : input.agreedFixes ? buildHumanProposalMenu(modelEvidence, memory.naming) : null;
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
     question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。` +
+      (input.v38?.participantV39 ? "共同命名に十分な対象共有や、既存の案への受諾・撤回の公開根拠を判断する。名前を提案するタイミングや発話はTerraに委ねる。agree・retractもTerraが発話とともに申告するまで台帳には確定しない。" : "") +
       (input.v38 ? "自分の提案への合意には、その名前を相手が受け入れた引用が必要。似た別名の希望や次へ移る求めだけなら合意にしない。相手の案の採否は partner 欄で選ぶ。" : ""),
       criteria } satisfies ChoiceQuestion,
   }));

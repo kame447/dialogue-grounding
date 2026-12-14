@@ -128,6 +128,8 @@ class Upstream {
         text = script[this.step][1];
         if (this.step === 0 && (this.profile === v38 || this.profile === v39)) text += '\n##採用 ' + this.slots[0] + ' 風車';
         if (this.step === 2) text += '\n##提案 ' + this.slots[1] + ' 帆';
+        if (this.profile === v39 && this.step === 3) text += '\n##合意 q_8_0_' + script[3][0].length + ' ' + this.slots[1] + ' 帆';
+        if (this.profile === v39 && this.step === 4) text += '\n##撤回 q_10_0_' + script[4][0].length + ' ' + this.slots[0] + ' 風車';
       } else return this.reject();
       const expectedTier = ['local_extraction', 'generation'].includes(phase) ? 'fast' : null;
       assert.equal(body.service_tier ?? null, expectedTier);

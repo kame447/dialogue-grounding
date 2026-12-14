@@ -6,6 +6,9 @@ import type { HumanNameSource, HumanNameLink, RelatedNameDecision } from './nami
 export type NamingAuthority = "jev_permit" | "jev_command";
 export type NamingProposal = Readonly<NamingGround & { turn: number; proposedBy: 'ai' | 'human' }>;
 export type HumanAdoptionReport = Readonly<{ figure: FigureId; name: string; quoteId?: QuoteId }>;
+export type NamingPublicationReport = Readonly<{
+  kind: 'agree' | 'retract'; figure: FigureId; name: string; quoteId: QuoteId;
+}>;
 export type NamingAgreement = Readonly<{
   proposal: NamingProposal;
   evidenceQuoteId: QuoteId;
@@ -91,6 +94,7 @@ const MODES = {
 } satisfies Record<AgreementMode, string>;
 const MAY_PROPOSE = '対話の文脈から、相手とこの図形の対象共有が十分に成立している（同じ特徴や見立てを相手が受け止めた、消去法で対象を絞って共有できた、相手から呼び名やまとめを求められた等）ため、見立ての説明にとどまらず呼び名の提案へ進んでよい。完全な一致は要らず、消去法・相手の明示・実用上の呼び名も含む。初めて話題に出す図形や、対象共有がまだの段階ではこれを選ばず none を選ぶ。名前の内容はここでは決めない。';
 const COMMAND_PROPOSAL = MAY_PROPOSE.replace('呼び名の提案へ進んでよい', 'この手番でこの図形の呼び名を提案する');
+const V39_GROUNDED = '公開対話から、相手と同じ図形を指していると分かり、共同命名に進める基盤が成立している。特徴や見立ての完全な一致は要らないが、名前を求められたことだけでは対象共有の根拠にならない。名前の内容と、いつ提案するかはTerraに委ねる。';
 export const nameKey = (name: string) => name.normalize('NFKC').trim();
 
 function afterWithdrawal(quote: QuoteRef, withdrawal: NamingWithdrawal, source: QuoteRef | undefined): boolean {
@@ -98,10 +102,11 @@ function afterWithdrawal(quote: QuoteRef, withdrawal: NamingWithdrawal, source: 
     : quote.turn > withdrawal.turn;
 }
 
-export function buildHumanProposalMenu(evidence: EvidenceTable, ledger: NamingLedger) {
+export function buildHumanProposalMenu(evidence: EvidenceTable, ledger: NamingLedger, participantV39 = false) {
   const rows: { field: string; instructions: string; choices: Record<string, HumanProposalChoice | null>; criteria: Record<string, string> }[] = [];
   const modes = Object.keys(MODES) as AgreementMode[];
-  const instruction = '呼び名として出された案だけを扱う。見立てや特徴の説明に同じ語が出ただけなら案ではない。対象を区別できないなら採用せず残す。';
+  const instruction = '呼び名として出された案だけを扱う。見立てや特徴の説明に同じ語が出ただけなら案ではない。対象を区別できないなら採用せず残す。' +
+    (participantV39 ? '採用の選択肢では、その案で共同命名に進める基盤が成立しているかを判断する。実際に採るかと応答の仕方はTerraに委ね、申告された採用だけを記録する。' : '');
   const current = evidence.currentHuman.filter(id => evidence.quotes[id]?.speaker === 'human');
   if (current.length) {
     const choices: Record<string, HumanProposalChoice | null> = { none: null };
@@ -153,6 +158,7 @@ export function buildNamingMenu(input: Readonly<{
   namingAuthority?: NamingAuthority;
   agreedFixes?: boolean;
   publicTurns?: readonly PublicTurn[];
+  participantV39?: boolean;
 }>): NamingMenu {
   const { evidence, ledger, figures } = input;
   const proposals = recordNamingGrounds(emptyNamingLedger(), evidence, [...ledger.proposals, ...evidence.namingGrounds]).proposals;
@@ -160,7 +166,9 @@ export function buildNamingMenu(input: Readonly<{
   const aiTurns = input.agreedFixes ? input.publicTurns?.filter(turn => turn.speaker === 'ai') ?? [] : [];
   return Object.freeze([...new Set(figures)].map(figureId => {
     const byLabel: Record<string, NamingChoice> = { none: Object.freeze({ kind: 'none', figureId }) };
-    const criteria: Record<string, string> = { none: 'この図形の命名について、今回追加で決めることはない。まだ全体の見立てや特徴で対象を共有している段階や、共有前の初めて話題に出す図形を含む。' };
+    const criteria: Record<string, string> = { none: input.participantV39
+      ? '共同命名に十分な対象共有や、受諾・撤回の新たな公開根拠がまだそろっていない。対象の照合中や、既存の合意をそのまま維持する場合を含む。'
+      : 'この図形の命名について、今回追加で決めることはない。まだ全体の見立てや特徴で対象を共有している段階や、共有前の初めて話題に出す図形を含む。' };
     function add(label: string, criterion: string, choice: NamingChoice): void {
       byLabel[label] = Object.freeze(choice);
       criteria[label] = criterion;
@@ -175,7 +183,9 @@ export function buildNamingMenu(input: Readonly<{
         }
       }
     } else {
-      if (input.namingAuthority === 'jev_command') {
+      if (input.participantV39) {
+        add('may_propose', V39_GROUNDED, { kind: 'may_propose', figureId });
+      } else if (input.namingAuthority === 'jev_command') {
         add('propose_now', COMMAND_PROPOSAL, { kind: 'propose_now', figureId });
       } else {
         add('may_propose', MAY_PROPOSE, { kind: 'may_propose', figureId });
@@ -208,6 +218,27 @@ export function buildNamingMenu(input: Readonly<{
     }
     return Object.freeze({ figureId, byLabel: Object.freeze(byLabel), criteria: Object.freeze(criteria) });
   }));
+}
+
+/** v39: a selected agreement or withdrawal is committed only with Terra's matching publication report. */
+export function publishedNamingChoices(choices: readonly NamingChoice[], reports: readonly NamingPublicationReport[] = []): readonly NamingChoice[] {
+  const byFigure = new Map<FigureId, NamingPublicationReport[]>();
+  for (const report of reports) {
+    const rows = byFigure.get(report.figure) ?? [];
+    if (!rows.some(row => row.kind === report.kind && row.quoteId === report.quoteId && nameKey(row.name) === nameKey(report.name))) rows.push(report);
+    byFigure.set(report.figure, rows);
+  }
+  const committed = new Set<FigureId>();
+  return choices.filter(choice => {
+    if (choice.kind !== 'agree' && choice.kind !== 'retract') return true;
+    const rows = byFigure.get(choice.figureId);
+    const report = rows?.length === 1 ? rows[0] : undefined;
+    const name = choice.kind === 'agree' ? choice.proposal.name : choice.agreement.proposal.name;
+    if (!report || committed.has(choice.figureId) || report.kind !== choice.kind ||
+        report.quoteId !== choice.evidenceQuoteId || nameKey(report.name) !== nameKey(name)) return false;
+    committed.add(choice.figureId);
+    return true;
+  });
 }
 
 export function decodeNamingChoice(menu: NamingMenu, figureId: FigureId, label: string): NamingChoice | undefined {

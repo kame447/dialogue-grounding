@@ -74,7 +74,7 @@ async function session(strategy: Strategy) {
     state = await runtime.completeDeferredAiExtraction(result.privateState, events, null);
     assert.equal(row.requestSeq, seq);
     const memory = state.trialState!.memory;
-    return { row: JSON.parse(JSON.stringify(row)) as V39TurnRow, memory, ledger: state.ledger,
+    return { row: JSON.parse(JSON.stringify(row)) as V39TurnRow, memory, ledger: state.ledger, speech: result.text,
       statuses: memory.issues.map(issue => issueStatus(issue, memory.naming)) };
   }
   return { send, restore, requests, generations };
@@ -112,12 +112,14 @@ for (const strategy of strategies) {
     assert.deepEqual(payload.次の作業.行き先, { kind: 'ai_choice', 候補: slots.slice(1) });
     assert.match(payload.次の作業.指示, /自分で一つ選び、全体の見立て/);
     assert.deepEqual(next.memory.naming.agreements, adopted.memory.naming.agreements);
-    const withdrawn = await h.send('山はやめよう。', '取り消そう。', { naming_0: 'retract_*' });
+    const withdrawal = '山はやめよう。';
+    const withdrawn = await h.send(withdrawal, `取り消そう。\n##撤回 q_10_0_${withdrawal.length} ${a} 山`, { naming_0: 'retract_*' });
     assert.deepEqual(withdrawn.statuses, ['resolved', 'open']);
     assert.equal(withdrawn.memory.naming.withdrawals.length, 1);
     assert.equal(withdrawn.ledger[a].status, 'unassigned');
     h.restore();
-    const again = await h.send('やっぱり山がいい。', '山にしよう。', { naming_0: 'agree_full_*' });
+    const acceptance = 'やっぱり山がいい。';
+    const again = await h.send(acceptance, `山にしよう。\n##合意 q_12_0_${acceptance.length} ${a} 山`, { naming_0: 'agree_full_*' });
     assert.equal(again.memory.naming.agreements.length, 2);
     assert.equal(again.memory.naming.agreements[1].proposal.quoteId, id);
     assert.deepEqual(again.statuses, ['resolved', 'open']);
@@ -128,7 +130,10 @@ for (const strategy of strategies) {
     const first = await h.send('何て呼ぼう？', '「丘」はどう？\n##提案 ' + a + ' 丘', { naming_0: 'may_propose' });
     assert.equal(first.memory.naming.agreements.length, 0);
     h.restore();
-    const agreed = await h.send('丘でいいよ。', '丘でいこう。', { naming_0: 'agree_full_*' });
+    const acceptance = '丘でいいよ。', speech = '次は、羽を広げた鳥みたいなのはある？';
+    const agreed = await h.send(acceptance, `${speech}\n##合意 q_4_0_${acceptance.length} ${a} 丘`, { naming_0: 'agree_full_*' });
+    assert.equal(agreed.speech, speech);
+    assert.doesNotMatch(agreed.speech, /丘|##|q_4/);
     assert.deepEqual(agreed.ledger[a], { status: 'agreed', name: '丘' });
     assert.equal(agreed.memory.naming.agreements[0].proposal.proposedBy, 'ai');
     h.restore();
@@ -137,6 +142,43 @@ for (const strategy of strategies) {
     assert.equal(next.row.priorAgreement, true);
   });
 }
+
+test('v39 commits only the naming operation reported with the matching public evidence and target', async () => {
+  for (const kind of ['missing', 'wrong_name', 'wrong_figure', 'wrong_quote', 'conflict', 'duplicate'] as const) {
+    const h = await session('bypass-enabled');
+    await h.send('耳の形が違うかな。', 'こっちでは先が尖って見える。', {
+      new_gap_local_1: 'explicit', new_target_local_1: 'figures_1',
+    });
+    await h.send('胴は同じだね。何て呼ぼう？', `「丘」はどう？\n##提案 ${a} 丘`, { naming_0: 'may_propose' });
+    const acceptance = '丘でいいよ。', quote = `q_6_0_${acceptance.length}`;
+    const valid = `##合意 ${quote} ${a} 丘`;
+    const report = kind === 'missing' ? '' : kind === 'wrong_name' ? `##合意 ${quote} ${a} 山`
+      : kind === 'wrong_figure' ? `##合意 ${quote} ${slots[1]} 丘`
+      : kind === 'wrong_quote' ? `##合意 q_2_0_1 ${a} 丘`
+      : kind === 'conflict' ? `${valid}\n##撤回 ${quote} ${a} 丘` : `${valid}\n${valid}`;
+    const next = await h.send(acceptance, `次は鳥みたいな図形はある？\n${report}`, {
+      naming_0: 'agree_full_*', parent_coverage_0: 'covered',
+    });
+    const committed = kind === 'duplicate';
+    assert.equal(next.memory.naming.agreements.length, Number(committed), kind);
+    assert.deepEqual(next.statuses, [committed ? 'covered' : 'open'], kind);
+    assert.equal(next.memory.issues[0].parentCoverage.length, Number(committed), kind);
+    assert.doesNotMatch(next.speech, /##|q_6|q_2|丘|山/);
+    h.restore();
+  }
+});
+
+test('v39 does not withdraw an established name when Terra did not report the withdrawal', async () => {
+  const h = await session('bypass-enabled');
+  const human = '山にしよう。', quote = `q_2_0_${human.length}`;
+  await h.send(human, `山でいいね。\n##採用 ${quote} ${a} 山`, {
+    partner_name_proposal: `adopt_full_${quote}`, partner_name_start: 'n_0', partner_name_end: 'n_1',
+    [`referent_m_2_0_${human.length}`]: 'figures_1',
+  });
+  const next = await h.send('山はやめよう。', 'どんな名前がいいかな。', { naming_0: 'retract_*' });
+  assert.equal(next.memory.naming.withdrawals.length, 0);
+  assert.deepEqual(next.ledger[a], { status: 'agreed', name: '山' });
+});
 
 test('carry substitution and lost arrival are separate from a second repair', async () => {
   let reference: string[] | undefined;

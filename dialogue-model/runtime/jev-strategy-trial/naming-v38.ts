@@ -216,16 +216,18 @@ export function settleNaming(generation: ReturnType<typeof readTrialGeneration>,
     } };
 }
 
-export function buildV38HumanProposalMenu(evidence: EvidenceTable, ledger: NamingLedger, figures: readonly FigureId[]) {
-  const menu = buildHumanProposalMenu(evidence, ledger);
+export function buildV38HumanProposalMenu(evidence: EvidenceTable, ledger: NamingLedger, figures: readonly FigureId[], participantV39 = false) {
+  const menu = buildHumanProposalMenu(evidence, ledger, participantV39);
   const current = evidence.currentHuman.flatMap(id => evidence.quotes[id] ?? []);
   const boundaries = current.length ? nameBoundaries(current) : null;
   const questions: Record<string, ChoiceQuestion> = { ...menu.questions, ...boundaries?.questions };
   const pending = (ledger.humanSources ?? []).filter(source => questions['partner_proposal_' + source.quoteId]);
   const offerCriteria = {
     keep: '対象や呼び名がまだ曖昧、同意できない、または今回は話題に出ていないので保留する。',
-    adopt_full: '同じ図形の名前として相手がこの案を決めようとしており、ここで賛成できる。今回の返答で合意する。',
-    adopt_practical: '同じ図形を指し、細部の違いを残して相手の呼び名で進められる。別名を提案せずこの案で折り合う。',
+    adopt_full: participantV39 ? '相手のこの案について対象と呼び名が共有され、採用できる基盤が成立している。採用するかと応答の仕方はTerraに委ねる。'
+      : '同じ図形の名前として相手がこの案を決めようとしており、ここで賛成できる。今回の返答で合意する。',
+    adopt_practical: participantV39 ? '同じ図形を指していることが共有され、細部の見え方の違いを残してこの呼び名を採れる基盤が成立している。採用するかと応答の仕方はTerraに委ねる。'
+      : '同じ図形を指し、細部の違いを残して相手の呼び名で進められる。別名を提案せずこの案で折り合う。',
   };
   if (questions.partner_name_proposal) {
     const row = questions.partner_name_proposal;

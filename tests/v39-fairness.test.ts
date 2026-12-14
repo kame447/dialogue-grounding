@@ -100,7 +100,11 @@ test('v39 revisits an unfinished figure at a next-topic request without adding a
   const quoteId = `q_1_0_${text.length}` as const;
   const scene: Scene = { history: [
     { turn: 1, speaker: 'human', text }, { turn: 2, speaker: 'ai', text: '二つの突起が見えるよ。' },
-    { turn: 3, speaker: 'human', text: '別の図形は船に見える。' }, { turn: 4, speaker: 'ai', text: '帆があるように見えるね。' },
+    { turn: 3, speaker: 'human', text: '胴体は大きな三角形になってる？' }, { turn: 4, speaker: 'ai', text: 'うん、大きな三角形だよ。' },
+    { turn: 5, speaker: 'human', text: '別の図形は船に見える。' }, { turn: 6, speaker: 'ai', text: '帆があるように見えるね。' },
+    ...Array.from({ length: 8 }, (_, i): PublicTurn => ({
+      turn: i + 7, speaker: i % 2 ? 'ai' : 'human', text: i % 2 ? '帆は三角形に見える。' : '帆が大きい形だね。',
+    })),
   ], memory: createTrialMemory({ newIssues: [{ id: 'cat_ears', figures: [anchors[0].id], point: text, evidence: [quoteId] }],
     attempts: [{ issueId: 'cat_ears', attempt: { id: 'repair_cat', kind: 'repair_now', turn: 2, evidence: [quoteId] } }] }) };
   const { enabled, repair } = await compare({ scene, parts: ['次は何にする？'], choices: {
@@ -112,6 +116,18 @@ test('v39 revisits an unfinished figure at a next-topic request without adding a
     const issue = run.next.memory.issues[0];
     assert.equal(issue.resolution, null);
     assert.deepEqual(issue.attempts.map(attempt => attempt.kind), ['repair_now', 'revisit']);
+    const planned = run.sent.map(sent => JSON.parse(sent)).find(row => row.request.questions.revisit_destination);
+    const state = JSON.parse(planned.request.state);
+    assert.ok(!state.revisitContext.turns.some((turn: PublicTurn) => turn.turn === 3));
+    for (const turn of scene.history.slice(1, 4)) {
+      const id = `q_${turn.turn}_0_${turn.text.length}`;
+      assert.equal(state.evidence.quotes[id].text, turn.text);
+      assert.ok(state.waitingEvidence.cat_ears.context.includes(id));
+    }
+    const movedQuote = `q_3_0_${scene.history[2].text.length}` as const;
+    assert.ok(!state.subjects.find((row: any) => row.id === 'cat_ears').evidence.includes(movedQuote));
+    assert.ok(!issue.evidence.includes(movedQuote));
+    assert.match(state.revisitContext.guide, /進行優先や保留の記録の有無では決めず/);
     for (const sent of run.sent) {
       const questions = JSON.parse(sent).request.questions;
       assert.ok(Object.keys(questions).every(field => !field.startsWith('at_revisit_')));
@@ -124,6 +140,35 @@ test('v39 revisits an unfinished figure at a next-topic request without adding a
   }
   const current = await compare({ scene, parts: ['船の胴は三角に見えない。'], choices: { new_gap_local_1: 'explicit' } });
   for (const sent of current.enabled.sent) assert.ok(!JSON.parse(sent).request.questions.revisit_destination);
+});
+
+test('v39 can revisit at a resolved issue boundary within the same figure', async () => {
+  const ear = '耳が二つあるように見える。';
+  const body = '胴体は大きな三角形になってる？';
+  const firstQuote = `q_1_0_${ear.length}` as const;
+  const bodyQuote = `q_3_0_${body.length}` as const;
+  const scene: Scene = { history: [
+    { turn: 1, speaker: 'human', text: ear }, { turn: 2, speaker: 'ai', text: 'こちらでは一つに見えるな。' },
+    { turn: 3, speaker: 'human', text: body }, { turn: 4, speaker: 'ai', text: 'うん、大きな三角形になってる。' },
+  ], memory: createTrialMemory({ newIssues: [
+    { id: 'ears', figures: [anchors[0].id], point: ear, evidence: [firstQuote] },
+    { id: 'body', figures: [anchors[0].id], point: body, evidence: [bodyQuote] },
+  ], attempts: [
+    { issueId: 'ears', attempt: { id: 'repair_ears', kind: 'repair_now', turn: 2, evidence: [firstQuote] } },
+    { issueId: 'body', attempt: { id: 'repair_body', kind: 'repair_now', turn: 4, evidence: [bodyQuote] } },
+  ] }) };
+  const { enabled, repair } = await compare({ scene, parts: ['胴体の形は同じだね。'], choices: {
+    resolve_1: 'basis_1', turn_plan: 'revisit', revisit_destination: 'revisit_3',
+  } });
+  for (const run of [enabled, repair]) {
+    assert.deepEqual(run.execution.root, { kind: 'revisit', destination: { kind: 'issue', issueId: 'ears' } });
+    assert.deepEqual(run.next.memory.issues[0].attempts.map(attempt => attempt.kind), ['repair_now', 'revisit']);
+    assert.ok(run.next.memory.issues[1].resolution);
+    const planned = run.sent.map(sent => JSON.parse(sent)).find(row => row.request.questions.revisit_destination);
+    const state = JSON.parse(planned.request.state);
+    const facts = state.progress.issueFacts.find((row: any) => row.issue.id === 'ears').trial;
+    assert.deepEqual(facts.otherWorkSinceLast, { count: 1, issueIds: ['body'], latestTurn: 4 });
+  }
 });
 
 test('v39 counts offered AI holds even if not selected, and preserves a human hold', async () => {
