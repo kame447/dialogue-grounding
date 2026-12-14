@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { COMBO_GENERATION_TEXT } from "../dialogue-model/runtime/diagnostics/v38-combo-generation-text.ts";
 import { buildEvidenceTable } from "../dialogue-model/runtime/jev-strategy-trial/evidence.ts";
@@ -92,27 +93,53 @@ const original = "初めて話す図形は全体の姿や見立てから自然�
 const measured = "図形を紹介するときは、まず全体の姿や見立てを伝えてください。伝わらないときや見立てにくいとき、細部を聞かれたときや取り違えそうなときは、必要な部分の形で説明してください。部分の形は数・つながり・相対的な長さ・角や形の種類を優先してください。";
 const repairText = "同じ点の修復には必要な回答・説明・訂正・確認を使い分けてください。伝わらなかった聞き方は変え、説明を終えるたびに確認を足さないでください。保留する点には新しい特徴や質問を足さないでください。";
 
-test("G is keyed by immutable versions and Q3 has no selectable text", () => {
+const versions = ["intro_532a5550", "intro_f71e611b", "intro_r1"] as const;
+type Version = typeof versions[number];
+const proposed = COMBO_GENERATION_TEXT.intro_r1;
+
+test("G versions are immutable and the proposed pair matches design §1.4", () => {
   assert.deepEqual(COMBO_GENERATION_TEXT, {
     intro_532a5550: { version: "intro_532a5550", intro: original, repair: repairText },
     intro_f71e611b: { version: "intro_f71e611b", intro: measured, repair: repairText },
-    intro_r1: null,
+    intro_r1: { version: "intro_r1", intro: proposed.intro, repair: proposed.repair },
   });
   assert.ok(Object.isFrozen(COMBO_GENERATION_TEXT));
-  assert.ok(Object.isFrozen(COMBO_GENERATION_TEXT.intro_532a5550));
-  assert.ok(Object.isFrozen(COMBO_GENERATION_TEXT.intro_f71e611b));
+  for (const version of versions) assert.ok(Object.isFrozen(COMBO_GENERATION_TEXT[version]));
+  const serialized = JSON.stringify(proposed);
+  assert.equal(serialized.length, 476);
+  assert.equal(Buffer.byteLength(serialized), 1338);
+  assert.equal(createHash("sha256").update(serialized).digest("hex"),
+    "fb0d231077da16641e0edb1506fbf147a1677a21b36232433dca5f0441fe7019");
 });
 
+function verifyGeneration(context: GenerationContext, version: Version, execution: ExecutionPlan, target: ExecutionPlan = execution) {
+  assert.ok(context.v38);
+  const combo = {
+    generation: COMBO_GENERATION_TEXT[version],
+    get next(): never { throw new Error("generation must not read the Jev text"); },
+  };
+  const actual = captureGeneration({ ...context, v38: { ...context.v38, combo } }, execution);
+  const legacy = captureGeneration(context, target);
+  const system = String(legacy.messages[0].content);
+  assert.equal(system.split(original).length, 2);
+  assert.equal(system.split(repairText).length, 2);
+  assert.equal(system.includes("図形ごとに相手との向きの違い"), context.v38.orientation === "differs");
+  const expectedSystem = version === "intro_532a5550" ? system : version === "intro_f71e611b"
+    ? system.replace(original, measured)
+    : system.replace(original, proposed.intro).replace(repairText, proposed.repair);
+  const messages = [{ ...legacy.messages[0], content: expectedSystem }, ...legacy.messages.slice(1)];
+  assert.deepEqual(wire(actual), wire({ ...legacy, messages }));
+  assert.deepEqual(actual.permittedNameFigures, legacy.permittedNameFigures);
+  assert.deepEqual(actual.requiredNameFigures, legacy.requiredNameFigures);
+  assert.deepEqual(actual.practicalNameFigures, legacy.practicalNameFigures);
+  return actual;
+}
+
 for (const id of ["P1", "P2", "P3", "P4"] as const) {
-  for (const version of ["intro_532a5550", "intro_f71e611b"] as const) {
+  for (const version of versions) {
     test(`${id} / ${version} projects only the planned strategy differences`, () => {
       const orientation = id === "P1" || id === "P3" ? "same" : "differs";
       const context = material(id, orientation);
-      const combo = {
-        generation: COMBO_GENERATION_TEXT[version],
-        get next(): never { throw new Error("generation must not read the Jev text"); },
-      };
-      const v38 = { orientation, variant: V38_DEFAULT_VARIANT, combo } as const;
       const plan = plans[id];
       const before = JSON.stringify(plan);
       function run(strategy: Strategy) {
@@ -120,15 +147,7 @@ for (const id of ["P1", "P2", "P3", "P4"] as const) {
         const projection = projectExecution(plan, strategy);
         assert.equal(JSON.stringify(plan), before);
         assert.deepEqual(projection, { strategy, ...target });
-        const actual = captureGeneration({ ...context, v38 }, projection.execution);
-        const legacy = captureGeneration(context, target.execution);
-        const system = String(legacy.messages[0].content);
-        assert.ok(system.includes(original));
-        assert.ok(system.includes(repairText));
-        assert.equal(system.includes("図形ごとに相手との向きの違い"), orientation === "differs");
-        const expectedSystem = version === "intro_532a5550" ? system : system.replace(original, measured);
-        const messages = [{ ...legacy.messages[0], content: expectedSystem }, ...legacy.messages.slice(1)];
-        assert.deepEqual(wire(actual), wire({ ...legacy, messages }));
+        const actual = verifyGeneration(context, version, projection.execution, target.execution);
         assert.deepEqual(actual.permittedNameFigures, id === "P2" ? [slots[0]] : []);
         assert.deepEqual(actual.requiredNameFigures, []);
         assert.deepEqual(actual.practicalNameFigures, []);
@@ -177,4 +196,39 @@ for (const id of ["P1", "P2", "P3", "P4"] as const) {
       assert.deepEqual(a, b);
     });
   }
+}
+
+// Jev has already chosen whether the human request has a destination.
+for (const scenario of [
+  { name: "delegated figure", text: "次の候補を一つ選んで。", kind: "delegate_to_ai", figure: slots[1],
+    instruction: "次の別図形を選ぶよう任されています。指定された図形の見立てをこちらから具体的に話し始めてください。" },
+  { name: "delegated without candidates", text: "次の候補を一つ選んで。", kind: "delegate_to_ai", figure: null,
+    instruction: "未着手の候補が残っていません。既に決めた名前を保ち、次に何を見直すか相談してください。" },
+  { name: "unidentified partner selection", text: "次は私が選んだこれ、どれか分かる？", kind: "unspecified", figure: null,
+    instruction: "移るという相手の求めを受け止め、行き先を決めつけずに確認してください。" },
+] as const) {
+  test(`G preserves the next task for ${scenario.name}`, () => {
+    const source = material("P2", "differs");
+    const publicTurns = [...source.publicTurns, { turn: 2, speaker: "human" as const, text: scenario.text }];
+    const evidence = buildEvidenceTable({ publicTurns, existingIssues: [x] });
+    const context = { ...source, publicTurns, recognition: { status: "unavailable" as const, evidence } };
+    const quoteId = `q_2_0_${scenario.text.length}` as const;
+    const plan: TrialPlan = {
+      ...plans.P2,
+      root: { kind: "human", destination: scenario.figure ? { kind: "figure", figureId: scenario.figure } : null,
+        origin: { kind: "human", requestId: `${quoteId}:advance`, evidence: [quoteId] } },
+      requests: { ...noRequests, direction: { kind: "advance", initiator: "human", quoteId, requestedWork: { kind: scenario.kind } } },
+      naming: [],
+    };
+    const { execution } = projectExecution(plan, "bypass-enabled");
+    for (const version of versions) {
+      const request = verifyGeneration(context, version, execution);
+      const data = JSON.parse(String(request.messages[2].content));
+      assert.deepEqual(data.次の作業, { 指示: scenario.instruction,
+        ...(scenario.figure && { 行き先: { kind: "figure", figure: scenario.figure } }) });
+      assert.equal(data.直接の返答[0].公開の問い.text, question);
+      assert.equal(data.論点への指示[0].要点, question);
+      assert.match(data.論点への指示[0].指示, /すでに分かっている違い/);
+    }
+  });
 }
