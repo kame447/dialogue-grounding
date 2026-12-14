@@ -68,8 +68,7 @@ export function evaluateCase(scene: ValidationScene, prepared: Prepared, result:
 }
 
 /** Each condition receives the same real visual decision; only the externally projected plan may differ. */
-export async function runCasePair(scene: ValidationScene, api: Api, model: string) {
-  const board = mechanismBoard();
+export async function runCasePair(scene: ValidationScene, api: Api, model: string, board = mechanismBoard()) {
   const pin = { schemaVersion: 'participant_model_pin_v3' as const, terraModelId: model, jevModelId: 'typesafe/jev-1.14-20261014' };
   const { binding } = resolveWorkerV39({ modelPin: pin, rotationMode: 'relative_90_180_270' });
   const trial = { ...board, comparisonIndex: buildRotationMemoryComparisonIndex(board.observationMemo),
@@ -91,7 +90,7 @@ export async function runCasePair(scene: ValidationScene, api: Api, model: strin
         const images = request.messages.flatMap(message => Array.isArray(message.content)
           ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []);
         requestChecks.push({ key: 'own_image_present', pass: images.length === 1 && images[0] === `data:image/png;base64,${board.own.ownImage.base64}` });
-        requestChecks.push({ key: 'condition_and_oracle_hidden', pass: !/bypass-enabled|repair-first|synthetic_mechanism|naturalness_review_required/u.test(wire) });
+        requestChecks.push({ key: 'condition_and_oracle_hidden', pass: !/bypass-enabled|repair-first|synthetic_mechanism|private_log_prefix|naturalness_review_required/u.test(wire) });
         const hash = sha(request.messages);
         if (strategy === 'repair-first') {
           const saved = captured[replayIndex++];

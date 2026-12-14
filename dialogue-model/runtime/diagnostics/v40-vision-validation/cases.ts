@@ -48,7 +48,7 @@ export type ValidationExpected = Readonly<{
 }>;
 export type ValidationScene = Readonly<{
   id: string;
-  provenance: 'synthetic_mechanism';
+  provenance: 'synthetic_mechanism' | 'private_log_prefix';
   publicTurns: readonly PublicTurn[];
   prior: TrialMemory;
   previousAttention: Attention;
