@@ -60,6 +60,7 @@ test("v39: every turn explicitly states naming permissions, without changing the
     const none = render(plain, strategy);
     assert.match(none.naming, /新規提案：不可.*相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
     assert.match(none.naming, /許可されていない操作は発話でも行わない/);
+    assert.match(none.system, /私用行は指示された既存の「##提案」「##採用」だけ.*合意・撤回は自然な発話だけ/);
     const proposal = render({ ...plain, naming: [{ kind: "may_propose", figureId: a }] }, strategy);
     assert.match(proposal.naming, /新規提案：可.*相手案の採用：不可.*新たな合意の確定：不可/);
     assert.match(proposal.naming, /見送って構いません/);
@@ -98,6 +99,7 @@ test("v39: information selection is context-sensitive, without replacing the sel
   const bypass = render(plan);
   const repair = render(plan,"repair-first");
   assert.match(bypass.system, /聞いたことを中心.*理解や進展に役立つとき/);
+  assert.match(bypass.system, /特定の部位を聞かれたら、その部位の説明を中心/);
   assert.match(bypass.system, /未解決というだけで過去の話を持ち出したり/);
   assert.doesNotMatch(bypass.system, /ほかの点にも指示に沿った短い反応|特徴一つ程度/);
   assert.equal(bypass.payload.直接の返答[0].公開の問い.text, turns[2].text);
