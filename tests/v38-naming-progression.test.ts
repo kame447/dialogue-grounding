@@ -9,7 +9,12 @@ import { prepareJevRecognition } from '../dialogue-model/runtime/jev-strategy-tr
 import { buildProgressFacts } from '../dialogue-model/runtime/jev-strategy-trial/progress.ts';
 import { V38_DEFAULT_VARIANT, v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { researchHash } from '../dialogue-model/runtime/v2/research-profile.ts';
-import type { Strategy } from '../dialogue-model/runtime/v26/contract.ts';
+import type { PublicTurn, Strategy } from '../dialogue-model/runtime/v26/contract.ts';
+import { COMBO_NEXT_TEXT } from '../dialogue-model/runtime/diagnostics/v38-combo-next-text.ts';
+import { COMBO_GENERATION_TEXT } from '../dialogue-model/runtime/diagnostics/v38-combo-generation-text.ts';
+import { EXTRACTION_CONTRACT_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/extraction-contract.ts';
+import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
+import { createTrialTurns, type TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import type { V26Event } from '../dialogue-model/runtime/v26/state.ts';
 import { anchors, observationMemo, ownImage, slots } from './support/v26-scenarios/fixtures.ts';
 
@@ -224,18 +229,64 @@ test('v38 ambiguous next request allows Jev to start a new figure or clarify, ke
   }
 });
 
-test('v38 after agreement: the same public cue permits a concrete question or necessary clarification in both strategies', async () => {
+// Exercise C's ordered single-unit input directly until the combined replay entry is available.
+async function nextSession(strategy: Strategy, next: typeof COMBO_NEXT_TEXT.next_6302ca9b) {
+  const requests: string[] = [];
+  const publicTurns: PublicTurn[] = [{ turn: 1, speaker: 'ai', text: '一緒に呼び方を決めよう。' }];
+  const v38 = { ...v38Context(V38_DEFAULT_VARIANT, 'relative_0'),
+    combo: { next, generation: COMBO_GENERATION_TEXT.intro_532a5550 } };
+  let priorState: TrialTurnState | undefined;
+  async function send(text: string, reply: string, choices: Record<string, string>) {
+    const turn = publicTurns.length + 1;
+    publicTurns.push({ turn, speaker: 'human', text });
+    const answers: Record<string, string> = { [`referent_m_${turn}_0_${text.length}`]: 'figures_1', attention: 'single_1', ...choices };
+    const menus: Record<string, Record<string, string>> = {};
+    const runtime = createTrialTurns({
+      approval: { sha256: 'synthetic', progressMode: 'facts_and_judgment', planStateMode: 'compact_with_evidence',
+        timeouts: { localMs: 1000, observationMs: 1000, decisionMs: 1000, generationMs: 1000 } },
+      own: { ownAnchors: anchors, ownImage }, observationMemo, comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo),
+    }, {
+      async jev(request) {
+        assertJevLimits(request);
+        requests.push(JSON.stringify(request));
+        return Object.fromEntries(Object.entries(request.questions).map(([field, { criteria }]) => {
+          menus[field] = criteria;
+          const labels = Object.keys(criteria), choice = answers[field] ?? labels[0];
+          assert.ok(labels.includes(choice), field + ' missing ' + choice);
+          return [field, { type: 'choice', choice, probabilities: Object.fromEntries(labels.map(k => [k, Number(k === choice)])) }];
+        }));
+      },
+      async generate() { return reply; },
+    }, { agreedFixes: true, strictPrestage: true, disableAutoMerge: true, v38 });
+    const result = await runtime.runTurn({
+      task: '呼び名を決めよう。', publicTurns, priorState, extractionVersion: EXTRACTION_CONTRACT_VERSION,
+      semanticUnits: [{ id: `q_${turn}_0_${text.length}`, turn, speaker: 'human', start: 0, end: text.length, text,
+        kind: 'whole_utterance_guard', source: 'terra' }],
+    }, strategy);
+    assert.equal(result.status, 'published');
+    for (const key of Object.keys(answers)) assert.ok(menus[key], key);
+    assert.equal(result.published.text, reply.split('\n')[0]);
+    publicTurns.push(result.published);
+    priorState = result.state;
+    const { root } = result.projection.execution;
+    return { memory: priorState.memory, menus, generation: JSON.stringify(result.generationRequest.messages),
+      trace: { intervention: result.projection.changes, destination: root.kind === 'stay' ? null : root.destination } };
+  }
+  return { send, requests };
+}
+
+test('v38 next_6302ca9b after agreement: the same public cue permits a concrete question or necessary clarification in both strategies', async () => {
   for (const pick of [true, false]) {
     let reference: string[] | undefined;
     for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
-      const h = await session(strategy);
+      const h = await nextSession(strategy, COMBO_NEXT_TEXT.next_6302ca9b);
       const prior = await h.send('丸にしよう。', '丸に決まり。どの形にしようか？\n##採用 q_2_0_6 ' + a + ' 丸', {
         partner_name_start: 'n_0', partner_name_end: 'n_1', partner_name_proposal: 'adopt_full_q_2_0_6',
       });
       assert.equal(prior.memory.naming.agreements.length, 1);
       const offset = h.requests.length;
       const next = await h.send('それで、続きは？', pick ? '鳥みたいな形はある？' : 'どの二つを比べたい？', {
-        request_direction: '@移行だけを求めた', human_destination: pick ? 'human_1' : 'human_0',
+        request_direction: 'advance_0_6', turn_plan: 'human', human_destination: pick ? 'human_1' : 'human_0',
       });
       const calls = h.requests.slice(offset);
       if (reference) assert.deepEqual(calls, reference);
@@ -243,6 +294,7 @@ test('v38 after agreement: the same public cue permits a concrete question or ne
       const questions = Object.assign({}, ...calls.map(call => JSON.parse(call).questions));
       assert.match(questions.request_direction.instructions, /相手が自分で選ぶ意思の根拠にはなりません/u);
       assert.match(questions.request_direction.instructions, /既に選んだもの.*選択の委任ではありません/u);
+      assert.match(next.menus.request_direction.advance_0_6, /移行だけを求めた/u);
       const unresolved = Object.values(next.menus.request_direction).find(label => label.includes('移行だけを求めた'));
       assert.match(unresolved ?? '', /本人に手がかり/u);
       const delegation = Object.values(next.menus.request_direction).find(label => label.includes('次の別図形をこちらに選んでほしい'));

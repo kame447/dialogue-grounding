@@ -4,6 +4,7 @@ import type { WorkTarget } from "./attention.ts";
 import type { EvidenceTable, IssueRef, QuoteId } from "./evidence.ts";
 import { choiceSet } from "./options.ts";
 import type { LocalIssueId } from "./evidence.ts";
+import type { ComboNextText } from "./v38-combo-contract.ts";
 import type { V38Context } from "./v38-variant.ts";
 
 export type RequestedWork =
@@ -47,6 +48,27 @@ export function targetLabel(target: TrialWorkTarget): string {
   return "次の作業を相手自身が選ぶ";
 }
 
+const originalRequest = Object.freeze({
+  delegate: "次の別図形をこちらに選んでほしい。人が「そっち」「あなた」に選択を頼む場合、直前の委任の継続、次の候補をこちらに尋ねた場合を含む",
+  humanSelects: "次へ移るよう求め、行き先は相手が自分で選ぶと明言した。人が自分から話す場合だけ。AIに選んでと頼む場合は除く",
+  unspecified: "移行だけを求めた。直近のやり取りを含めても、次の候補をこちらに尋ねたのか自分で選ぶのか本当に不明",
+  criteria: "求めの分かる部分の引用を選び、部分だけでは表せないときに発話全体を使います。移る先と未決で置く点は区別してください。" +
+    "一つの呼び名を決めたいだけなら none として命名欄で採否を判断します。短い問いは直近の対話から誰に次を選んでほしいかを読み、直前の委任が続けばAIへの委任を選びます。",
+});
+const originalGuidance = "直近のやり取りから次の候補を求められているなら別の図形を一つ選ぶ。進め方自体が曖昧なら確認を選ぶ。";
+
+// The ordinary runtime has no diagnostics dependency. The comparison table reuses these exact strings.
+export const ORIGINAL_NEXT_TEXT = Object.freeze({
+  version: "next_532a5550",
+  before: originalRequest,
+  after: originalRequest,
+  plan: Object.freeze({
+    noDestination: "選択を任されたか確認しないと進められない理由がある。候補を尋ねられただけなら図形を選ぶ。",
+    withCandidates: originalGuidance,
+    withoutCandidates: originalGuidance,
+  }),
+} satisfies ComboNextText);
+
 export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: readonly FigureId[], v38?: V38Context, hasAgreement = false) {
   const subjects: IssueRef[] = [
     ...evidence.existingIssues.map(({ id }) => ({ kind: "existing", id } as const)),
@@ -59,12 +81,8 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       kind: "public_topic", topicId: issuePlanId({ kind: "local", id }, evidence.throughTurn), quoteId,
     } as const)),
   ];
-  const delegate = hasAgreement
-    ? "次の別図形をこちらに選んでほしい。どの形を選ぶかをこちらに任せている。既に相手が決めた対象をこちらに当ててほしい場合は除く"
-    : "次の別図形をこちらに選んでほしい。人が「そっち」「あなた」に選択を頼む場合、直前の委任の継続、次の候補をこちらに尋ねた場合を含む";
-  const unspecified = hasAgreement
-    ? "移行だけを求めた。相手が既に選んだ図形がどれか分からず、本人に手がかりを聞く必要がある場合はここ。移行は明確で選び手だけが不明な場合もここ"
-    : "移行だけを求めた。直近のやり取りを含めても、次の候補をこちらに尋ねたのか自分で選ぶのか本当に不明";
+  const next = v38?.combo?.next ?? ORIGINAL_NEXT_TEXT;
+  const request = hasAgreement ? next.after : next.before;
   const workChoices: readonly Readonly<{ work: RequestedWork; description: string }>[] = [
     ...destinations.map(destination => ({
       work: { kind: "specified", destination } as const,
@@ -72,12 +90,9 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
         ? `${targetLabel(destination)}へ移るか、以前のその論点へ戻るよう求めた`
         : `${targetLabel(destination)}へ移るよう求めた`,
     })),
-    { work: { kind: "delegate_to_ai" }, description: v38 ? delegate : "次へ移るよう求め、行き先をAIに明示的に委任した" },
-    { work: { kind: "human_selects_next" }, description: v38
-      ? "次へ移るよう求め、行き先は相手が自分で選ぶと明言した。人が自分から話す場合だけ。AIに選んでと頼む場合は除く" +
-        (hasAgreement ? "。これから本人が選ぶ場合に限る" : "")
-      : "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
-    { work: { kind: "unspecified" }, description: v38 ? unspecified : "次へ移るよう求め、行き先やその選択者は指定しなかった" },
+    { work: { kind: "delegate_to_ai" }, description: v38 ? request.delegate : "次へ移るよう求め、行き先をAIに明示的に委任した" },
+    { work: { kind: "human_selects_next" }, description: v38 ? request.humanSelects : "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
+    { work: { kind: "unspecified" }, description: v38 ? request.unspecified : "次へ移るよう求め、行き先やその選択者は指定しなかった" },
   ];
   const directionHelp = "相手自身が明示的に求めた今の進行（以前の論点へ戻る求めを含む）を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。同じ図形にとどまったまま、細部の違いを許容して実用上の合意や呼び名で折り合いたい求めは、進行の移行（advance）ではなく none とし、practical_binding 欄で扱います。";
   const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
@@ -98,13 +113,8 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     ),
   }));
   const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
-  const afterAgreement = v38 && hasAgreement
-    ? "まず相手が既に対象を決めているか、今回の発話全体で判断します。名前の合意後、相手が次の候補をこちらに問いかけたら、選び手を名指ししなくてもこちらへの委任です。こちらが先に選択を尋ねたことは、相手が自分で選ぶ意思の根拠にはなりません。相手自身の指定・再訪や、まだ答えていない本題への問いと区別してください。" +
-      "相手が既に選んだものがこちらに分かるか尋ねるのは、選択の委任ではありません。移行先が不明なら『移行だけ』を選び、対象の手がかりを確認します。"
-    : "";
   const directions = choiceSet<DirectionChoice>(
-    directionHelp + (v38 ? "求めの分かる部分の引用を選び、部分だけでは表せないときに発話全体を使います。移る先と未決で置く点は区別してください。" +
-      "一つの呼び名を決めたいだけなら none として命名欄で採否を判断します。短い問いは直近の対話から誰に次を選んでほしいかを読み、直前の委任が続けばAIへの委任を選びます。" + afterAgreement : ""),
+    directionHelp + (v38 ? request.criteria : ""),
     [
       ["none", "新しい移行・終了の求めはない。", { kind: "none" }],
       ...evidence.currentHuman.flatMap((quoteId, index): [string, string, DirectionChoice][] => [
