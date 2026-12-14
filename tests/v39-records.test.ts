@@ -102,8 +102,15 @@ for (const strategy of strategies) {
     assert.equal(next.row.priorAgreement, true);
     assert.equal(next.row.recognized?.requestedWork, 'delegate_to_ai');
     assert.deepEqual(next.row.planned, next.row.recognized);
-    assert.equal(next.row.after?.destination?.kind, 'figure');
-    assert.notDeepEqual(next.row.after?.destination, { kind: 'figure', figureId: a });
+    assert.deepEqual(next.row.after?.destination, { kind: 'ai_choice', figures: slots.slice(1) });
+    const menu = h.requests.map(value => JSON.parse(value)).filter(request => request.questions.human_destination).at(-1);
+    assert.ok(menu);
+    assert.deepEqual(Object.keys(menu.questions.human_destination.criteria), ['human_0']);
+    const messages = JSON.parse(h.generations.at(-1)!);
+    const payload = JSON.parse(messages.findLast((message: { role: string; content: unknown }) =>
+      message.role === 'user' && typeof message.content === 'string').content);
+    assert.deepEqual(payload.次の作業.行き先, { kind: 'ai_choice', 候補: slots.slice(1) });
+    assert.match(payload.次の作業.指示, /自分で一つ選び、全体の見立て/);
     assert.deepEqual(next.memory.naming.agreements, adopted.memory.naming.agreements);
     const withdrawn = await h.send('山はやめよう。', '取り消そう。', { naming_0: 'retract_*' });
     assert.deepEqual(withdrawn.statuses, ['resolved', 'open']);
@@ -193,9 +200,9 @@ test('delegation, unspecified selection, confirmation and waiting for the partne
       assert.equal(row.recognized?.requestedWork, work);
       assert.equal(row.planned?.requestedWork, work);
       const moves = instructions.length < 2;
-      assert.deepEqual(row.after?.destination, moves ? { kind: 'figure', figureId: slots[1] } : null);
+      assert.deepEqual(row.after?.destination, moves ? { kind: 'ai_choice', figures: slots.slice(1) } : null);
       if (work === 'unspecified') {
-        assert.equal(row.opportunities?.destinationCount, 2);
+        assert.equal(row.opportunities?.destinationCount, 1);
         assert.equal(row.opportunities?.noDestinationOffered, true);
       }
       const messages = JSON.parse(h.generations.at(-1)!);
@@ -208,6 +215,26 @@ test('delegation, unspecified selection, confirmation and waiting for the partne
     assert.equal(instructions[0], instructions[1]);
     assert.match(instructions[2], /行き先を決めつけずに確認/);
     assert.match(instructions[3], /相手が自分で選ぶ/);
+  }
+});
+
+test('an explicitly requested figure remains specified, even when already named', async () => {
+  for (const strategy of strategies) {
+    const h = await session(strategy);
+    await h.send('丸にしよう。', '丸で決まり。\n##採用 q_2_0_6 ' + a + ' 丸', {
+      partner_name_start: 'n_0', partner_name_end: 'n_1', partner_name_proposal: 'adopt_full_q_2_0_6',
+      referent_m_2_0_6: 'figures_1',
+    });
+    const { row } = await h.send('丸の図形に戻ろう。', '丸の図形だね。', {
+      request_direction: 'advance_0_0', turn_plan: 'human', human_destination: 'human_0',
+    });
+    assert.equal(row.recognized?.requestedWork, 'specified');
+    assert.deepEqual(row.after?.destination, { kind: 'figure', figureId: a });
+    const messages = JSON.parse(h.generations.at(-1)!);
+    const payload = JSON.parse(messages.findLast((message: { role: string; content: unknown }) =>
+      message.role === 'user' && typeof message.content === 'string').content);
+    assert.deepEqual(payload.次の作業.行き先, { kind: 'figure', figure: a });
+    assert.match(payload.次の作業.指示, /相手の求めた範囲で、指定された次の作業/);
   }
 });
 

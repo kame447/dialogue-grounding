@@ -6,6 +6,7 @@ import { noRequests } from "../dialogue-model/runtime/jev-strategy-trial/human-r
 import { projectExecution } from "../dialogue-model/runtime/jev-strategy-trial/intervention.ts";
 import { applyNamingChoices, emptyNamingLedger, currentNamingAgreement, type NamingChoice, type NamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
 import { buildRotationMemoryComparisonIndex } from "../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts";
+import { projectComparisonForGeneration } from "../dialogue-model/runtime/jev-strategy-trial/comparison.ts";
 import { V38_DEFAULT_VARIANT } from "../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts";
 import type { PlanSubject, TrialPlan } from "../dialogue-model/runtime/jev-strategy-trial/plan.ts";
 import type { Strategy } from "../dialogue-model/runtime/v26/contract.ts";
@@ -60,18 +61,27 @@ test("v39: a joint task participant understands shared figures and perceptual pa
     const current = render(plain, strategy);
     const legacy = render(plain, strategy, context.naming, true);
     assert.match(current.system, /共同命名課題に取り組む対等な参加者/);
-    assert.match(current.system, /同じ図形の集合.*相手の画面や図形の対応関係は見えません/);
-    assert.match(current.system, /すべての図形に共通の呼び名.*二人の目標.*仲介役ではなく.*当事者/);
-    assert.match(current.system, /明確な境界線がなくても一部を切り取ったり.*複数の部分を一つのまとまり/);
-    assert.match(current.system, /境界線の有無はそれが話題でない限り説明する必要はありません/);
-    assert.match(current.system, /資料にないことを不在と決めつけず/);
-    assert.doesNotMatch(legacy.system, /共同命名課題|境界線の有無はそれが話題でない限り/);
-    assert.deepEqual(current.payload, legacy.payload);
+    assert.match(current.system, /同じ図形の集合.*相手の画面や図形の対応関係は分かりません/);
+    assert.match(current.system, /個々の図形が回転している可能性/);
+    assert.match(current.system, /二人の目標は、すべての図形に共通の呼び名/);
+    assert.match(current.system, /仲介役ではなく.*当事者.*今までの会話/);
+    assert.match(current.system, /説明する側と理解する側の双方の負担/);
+    assert.match(current.system, /明確な境界線がなくても図形の一部を切り取ったり.*複数の部分を一つのまとまり/);
+    assert.match(current.system, /境界線の有無は、それ自体が話題でない限り説明する必要はありません/);
+    assert.match(current.system, /観察資料に記載されていない特徴が存在しないとは限りません/);
+    assert.doesNotMatch(legacy.system, /共同命名課題|境界線の有無は、それ自体が話題でない限り/);
+    assert.equal(current.payload.課題, undefined);
+    assert.equal(legacy.payload.課題, context.task);
+    assert.deepEqual(current.payload.自側の比較, projectComparisonForGeneration(context.comparisonIndex, { comparisonFigures: slots }));
+    for (const key of ["公開履歴", "自側の観察", "合意済みの名前", "直接の返答", "論点への指示"]) {
+      assert.deepEqual(current.payload[key], legacy.payload[key]);
+    }
   }
   const request = captureGeneration({
     ...context, v38: { ...context.v38!, orientation: "differs" },
   }, projectExecution(plain, "bypass-enabled").execution);
-  assert.match(String(request.messages[0].content), /図形ごとに相手との向きの違いがあります/);
+  assert.equal(String(request.messages[0].content), render().system);
+  assert.doesNotMatch(render().system, /回転で変わらない特徴を優先|向きに依存する説明|指定された図形の全体/);
 });
 
 test("v39: every turn explicitly states naming permissions, without changing the authorized figures", () => {
@@ -79,7 +89,8 @@ test("v39: every turn explicitly states naming permissions, without changing the
     const none = render(plain, strategy);
     assert.match(none.naming, /新規提案：不可.*相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
     assert.match(none.naming, /許可されていない操作は発話でも行わない/);
-    assert.match(none.system, /私用行は指示された既存の「##提案」「##採用」だけ.*合意・撤回は自然な発話だけ/);
+    assert.doesNotMatch(none.system, /##提案|##採用|私用行/);
+    assert.match(none.naming, /合意・撤回は自然な発話.*私用行は不要/);
     const proposal = render({ ...plain, naming: [{ kind: "may_propose", figureId: a }] }, strategy);
     assert.match(proposal.naming, /新規提案：可.*相手案の採用：不可.*新たな合意の確定：不可/);
     assert.match(proposal.naming, /見送って構いません/);
@@ -117,12 +128,17 @@ test("v39: information selection is context-sensitive, without replacing the sel
   ] } as const;
   const bypass = render(plan);
   const repair = render(plan,"repair-first");
-  assert.match(bypass.system, /聞いたことを中心.*理解や進展に役立つとき/);
-  assert.match(bypass.system, /特定の部位を聞かれたら、その部位の説明を中心/);
-  assert.match(bypass.system, /未解決というだけで過去の話を持ち出したり/);
+  assert.match(bypass.system, /聞いたことを中心/);
+  assert.match(bypass.system, /理解や進展に役立つ場合には補足/);
+  assert.match(bypass.system, /詳しく説明すれば伝わりやすくなるとは限りません/);
+  assert.match(bypass.system, /特定の部分について聞かれた場合は、その部分を中心/);
+  assert.doesNotMatch(bypass.system, /未解決というだけで過去の話を持ち出したり|修復する点では|保留する点には/);
+  assert.match(bypass.system, /指示のない保留や持ち越しは行わない/);
   assert.doesNotMatch(bypass.system, /ほかの点にも指示に沿った短い反応|特徴一つ程度/);
   assert.equal(bypass.payload.直接の返答[0].公開の問い.text, turns[2].text);
   assert.match(bypass.payload.論点への指示[0].指示, /判断|まだ定まっていない/);
+  assert.match(bypass.payload.論点への指示[0].指示, /保留する点には追加の特徴や質問を足さない/);
+  assert.doesNotMatch(repair.payload.論点への指示[0].指示, /保留する点には追加の特徴/);
   assert.match(repair.payload.論点への指示[0].指示, /この点の修復に必要な回答/);
   assert.deepEqual(bypass.request.permittedNameFigures,repair.request.permittedNameFigures);
   assert.doesNotMatch(JSON.stringify(bypass.request), /participantV39|bypass-enabled|repair-first/);

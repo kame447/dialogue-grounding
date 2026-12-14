@@ -45,7 +45,7 @@ async function execute(strategy: Strategy, { parts, choices, scene, unavailable 
     },
     async generate() { return '先端は丸く見えるね。'; },
   }, { agreedFixes: true, disableAutoMerge: true, strictPrestage: !unavailable,
-    v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text } });
+    v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
   let end = 0;
   const spans = [...(parts.length > 1 ? parts.map(text => {
     const start = end;
@@ -96,7 +96,7 @@ test('v39 counts offered AI holds even if not selected, and preserves a human ho
     const human = choice === 'human';
     const { enabled, repair, offered } = await compare({ parts: ['翼のようだね。'],
       choices: { ...gap, turn_plan: 'stay', ...(human ? { hold_binding_0: 'hold_0' } : { row_stay_0: choice }) } });
-    assert.deepEqual(offered, { routeCarryOffered: true, destinationCount: 4, noDestinationOffered: false, rows: [
+    assert.deepEqual(offered, { routeCarryOffered: true, destinationCount: 2, noDestinationOffered: false, rows: [
       { issueId: first, dependency: 'issue', row: 'ordinary', origin: human ? 'human' : 'ai',
         aiHoldUsed: false, holdOffered: true, carryOffered: false },
     ] });
@@ -105,6 +105,24 @@ test('v39 counts offered AI holds even if not selected, and preserves a human ho
     assert.deepEqual(repair.changes, choice === 'hold' ?
       [{ issueId: first, dependency: 'issue', from: 'hold', to: 'repair_now' }] : []);
   }
+});
+
+test('v39 carry offers one independent new-figure route without deciding the figure', async () => {
+  const { enabled, repair, offered } = await compare({ parts: ['翼のようだね。'], choices: {
+    ...gap, turn_plan: 'advance', advance_destination: 'advance_0',
+  } });
+  assert.equal(offered.destinationCount, 2);
+  assert.deepEqual(enabled.execution.root, { kind: 'advance', destination: { kind: 'ai_choice', figures: anchors.map(({ id }) => id) } });
+  assert.equal(enabled.execution.arrival, null);
+  assert.deepEqual(repair.execution.root, { kind: 'stay' });
+  assert.equal(repair.execution.arrival, null);
+  assert.ok(repair.changes.some(change => change.from === 'carry' && change.to === 'repair_now'));
+  const menu = enabled.sent.map(value => JSON.parse(value)).find(row => row.request.questions.advance_destination);
+  assert.ok(menu);
+  assert.equal(Object.values(menu.request.questions.advance_destination.criteria).filter((criterion) =>
+    String(criterion).includes('どの図形にするかはTerraが選ぶ')).length, 1);
+  assert.ok(Object.values(menu.request.questions.advance_destination.criteria).every((criterion) =>
+    !anchors.some(({ id }) => String(criterion).includes(id))));
 });
 
 test('v39 records a prior AI hold separately from the hold still offered', async () => {
@@ -130,7 +148,7 @@ test('v39 distinguishes choosing no destination from having none left', async ()
   for (const scene of [undefined, { memory, history }]) {
     const { enabled, offered } = await compare({ scene, parts: ['続きは？'],
       choices: { request_direction: 'advance_0_6', turn_plan: 'human', human_destination: 'human_0' } });
-    assert.deepEqual(offered, { routeCarryOffered: false, destinationCount: scene ? 0 : 3, noDestinationOffered: true, rows: [] });
+    assert.deepEqual(offered, { routeCarryOffered: false, destinationCount: scene ? 0 : 1, noDestinationOffered: true, rows: [] });
     assert.equal(enabled.execution.root.kind, 'human');
     assert.equal(enabled.execution.root.destination, null);
   }

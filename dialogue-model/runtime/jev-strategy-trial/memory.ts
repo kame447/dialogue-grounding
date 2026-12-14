@@ -83,7 +83,7 @@ function copyAttempt(attempt: TrialAttempt): TrialAttempt {
   const base = { id: attempt.id, turn: attempt.turn, evidence: Object.freeze([...attempt.evidence]),
     ...(attempt.executedAs && { executedAs: attempt.executedAs }) };
   if (attempt.kind === 'carry') {
-    return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin), destination: Object.freeze({ ...attempt.destination }) });
+    return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin), destination: Object.freeze({ ...attempt.destination, ...(attempt.destination.kind === 'ai_choice' && { figures: Object.freeze([...attempt.destination.figures]) }) }) });
   }
   if (attempt.kind === 'hold') return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
   if ((attempt.kind === 'practical' || attempt.kind === 'in_progress') && attempt.origin) {
