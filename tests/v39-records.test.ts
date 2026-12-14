@@ -199,7 +199,11 @@ test('delegation, unspecified selection, confirmation and waiting for the partne
         assert.equal(row.opportunities?.noDestinationOffered, true);
       }
       const messages = JSON.parse(h.generations.at(-1)!);
-      instructions.push(JSON.parse(messages.at(-1).content).次の作業.指示);
+      // The per-turn naming permission is a trailing system message; read the existing user payload.
+      const payload = messages.findLast((message: { role: string; content: unknown }) =>
+        message.role === 'user' && typeof message.content === 'string');
+      assert.ok(payload);
+      instructions.push(JSON.parse(payload.content).次の作業.指示);
     }
     assert.equal(instructions[0], instructions[1]);
     assert.match(instructions[2], /行き先を決めつけずに確認/);

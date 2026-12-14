@@ -55,6 +55,25 @@ const otherAgreements = applyNamingChoices(emptyNamingLedger(), [b,c].map((figur
   ...agree, figureId, proposal: { ...agree.proposal, figureId, name: "既決" + i },
 })), 2);
 
+test("v39: a joint task participant understands shared figures and perceptual parts", () => {
+  for (const strategy of strategies) {
+    const current = render(plain, strategy);
+    const legacy = render(plain, strategy, context.naming, true);
+    assert.match(current.system, /共同命名課題に取り組む対等な参加者/);
+    assert.match(current.system, /同じ図形の集合.*相手の画面や図形の対応関係は見えません/);
+    assert.match(current.system, /すべての図形に共通の呼び名.*二人の目標.*仲介役ではなく.*当事者/);
+    assert.match(current.system, /明確な境界線がなくても一部を切り取ったり.*複数の部分を一つのまとまり/);
+    assert.match(current.system, /境界線の有無はそれが話題でない限り説明する必要はありません/);
+    assert.match(current.system, /資料にないことを不在と決めつけず/);
+    assert.doesNotMatch(legacy.system, /共同命名課題|境界線の有無はそれが話題でない限り/);
+    assert.deepEqual(current.payload, legacy.payload);
+  }
+  const request = captureGeneration({
+    ...context, v38: { ...context.v38!, orientation: "differs" },
+  }, projectExecution(plain, "bypass-enabled").execution);
+  assert.match(String(request.messages[0].content), /図形ごとに相手との向きの違いがあります/);
+});
+
 test("v39: every turn explicitly states naming permissions, without changing the authorized figures", () => {
   for (const strategy of strategies) {
     const none = render(plain, strategy);
