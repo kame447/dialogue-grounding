@@ -59,6 +59,37 @@ export function jevInputDegradation(request: JevChoiceInput): JevInputDegradatio
   } catch { return null; }
 }
 
+export type JevInputBudgetTrace = Readonly<{
+  stage: 'prestage' | 'triage' | 'plan' | 'plan_details';
+  requestHash: string;
+  version: InputBudgetReport['version'];
+  mode: InputBudgetReport['mode'];
+  originalChars: number;
+  sentChars: number;
+  omittedEntries: number;
+  excerptedValues: number;
+  changedPathCount: number;
+  questionFieldCount: number;
+  judgmentIncomplete: true;
+}>;
+
+/** Closed, content-free telemetry for the actual bounded request, including replayed cached calls. */
+export function jevInputBudgetTrace(request: JevChoiceInput,
+  stage: 'prestage' | 'plan' | 'plan_details'): JevInputBudgetTrace | null {
+  const report = jevInputDegradation(request);
+  if (!report || !['related', 'excerpts', 'minimal'].includes(report.mode) ||
+      ![report.originalChars, report.sentChars, report.omittedEntries, report.excerptedValues, report.changedPathCount]
+        .every(value => Number.isSafeInteger(value) && value >= 0)) return null;
+  return {
+    stage: stage === 'prestage' && Object.keys(request.questions).every(key => key.startsWith('triage_')) ? 'triage' : stage,
+    requestHash: jevRequestHash(request), version: report.version, mode: report.mode,
+    originalChars: report.originalChars, sentChars: request.state.length,
+    omittedEntries: report.omittedEntries, excerptedValues: report.excerptedValues, changedPathCount: report.changedPathCount,
+    questionFieldCount: Array.isArray(report.questionFields) ? report.questionFields.length : 0,
+    judgmentIncomplete: true,
+  };
+}
+
 /** Final send fallback. Called after scope selection and pagination, never to mutate stored memory. */
 export function fitJevRequest(request: JevChoiceInput, allowQuestionExcerpts = true): {
   request: JevChoiceInput; degradation: JevInputDegradation | null;

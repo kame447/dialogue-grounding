@@ -43,6 +43,7 @@ import { resolvePublicQuote } from './evidence.ts';
 import type { QuoteId } from './evidence.ts';
 import { readTrialGeneration } from './generation.ts';
 import { checkedJevAnswers, classifyTurnError, JevLimitError, jevRequestHash } from './jev-limit-guard.ts';
+import type { JevInputBudgetTrace } from './jev-limit-guard.ts';
 import type { JevLimitEvent } from './jev-limit-guard.ts';
 import { currentNamingAgreement, namingSourceIds } from './naming.ts';
 import { validHumanSources } from './naming-v38.ts';
@@ -380,7 +381,7 @@ export function createV36TurnRuntime(options: Options) {
   let baseline: ObservationMemo | undefined;
   let runtime: ReturnType<typeof createTrialTurns> | undefined;
   type Stages = ReturnType<typeof createTrialTurns>['stages'];
-  type Cache = { eventId: string; answers: Map<string, unknown>; journal: InFlightTurn;
+  type Cache = { eventId: string; answers: Map<string, unknown>; inputBudgets: Map<string, JevInputBudgetTrace>; journal: InFlightTurn;
     reobservation?: SavedReobservation;
     prepared?: Awaited<ReturnType<ReturnType<typeof createTrialTurns>['prepareTurn']>>;
     route?: Awaited<ReturnType<Stages['planRoute']>>; details?: Awaited<ReturnType<Stages['planDetails']>> };
@@ -446,6 +447,9 @@ export function createV36TurnRuntime(options: Options) {
     const comparisonIndex = buildRotationMemoryComparisonIndex(memo);
     return createTrialTurns({ own, observationMemo: memo, approval, comparisonIndex }, {
       jev: sendJev,
+      onJevInputBudget(entry) {
+        active?.cache.inputBudgets.set(`${entry.stage}/${entry.requestHash}`, entry);
+      },
       extractSemanticUnits: async (messages, signal) => (await client.complete(messages, { phase: 'local_extraction', timeoutMs: 3000, signal })).text,
       async reobserve(input, call) {
         const turn = active;
@@ -589,13 +593,16 @@ export function createV36TurnRuntime(options: Options) {
     let trace: object = {};
     // Kept only in jevTraces. The retry journal and the next turn never consume these fields.
     const research: Record<string, unknown> = {};
+    let inputBudgets = new Map<string, JevInputBudgetTrace>();
     let traceRecorded = false;
     function recordTrace() {
       traceRecorded = true;
+      if (inputBudgets.size) research.inputDegradations = structuredClone([...inputBudgets.values()]);
       const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started } };
       attempts.push(saved);
-      options.onJevTurnTrace?.(v38 ? { ...saved, variant: v38.variant, orientation: v38.orientation, research } : saved);
+      options.onJevTurnTrace?.(v38 ? { ...saved, variant: v38.variant, orientation: v38.orientation, research }
+        : inputBudgets.size ? { ...saved, research } : saved);
     }
     try {
       const state = validate(input.privateState, input.events);
@@ -604,9 +611,10 @@ export function createV36TurnRuntime(options: Options) {
       const turns = v26PublicTurns(v26Events(input.events), last.seq);
       if (cache?.eventId !== last.id) {
         const journal = state.inFlightTurn ?? { humanEventId: last.id, calls: {}, fault: null, transientRetries: 0 };
-        cache = { eventId: last.id, journal, answers: new Map(Object.entries(journal.calls)), reobservation: journal.reobservation };
+        cache = { eventId: last.id, journal, answers: new Map(Object.entries(journal.calls)), inputBudgets: new Map(), reobservation: journal.reobservation };
       }
       cache.journal = { ...cache.journal, fault: null, transientRetries: state.inFlightTurn?.transientRetries ?? 0 };
+      inputBudgets = cache.inputBudgets;
       active = { state, cache, signal: input.signal, sendTail: Promise.resolve() };
       await saveFlight(active);
       const { stages } = runtime;
@@ -946,7 +954,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
   let baseline: ObservationMemo | undefined;
   let runtime: ReturnType<typeof createTrialTurns> | undefined;
   type Stages = ReturnType<typeof createTrialTurns>['stages'];
-  type Cache = { eventId: string; answers: Map<string, unknown>; journal: CandidateFlight;
+  type Cache = { eventId: string; answers: Map<string, unknown>; inputBudgets: Map<string, JevInputBudgetTrace>; journal: CandidateFlight;
     publicHistorySha256?: string;
     targetText: string; extractPending: boolean; unitsPersisted: boolean; humanDiagEmitted: boolean;
     reobservation?: SavedReobservation;
@@ -1033,6 +1041,9 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     const comparisonIndex = buildRotationMemoryComparisonIndex(memo);
     return createTrialTurns({ own, observationMemo: memo, approval, comparisonIndex }, {
       jev: sendJev,
+      onJevInputBudget(entry) {
+        active?.cache.inputBudgets.set(`${entry.stage}/${entry.requestHash}`, entry);
+      },
       ...(visual && { async decideVisual(request, call) {
         const turn = active;
         if (!turn || !turn.cache.unitsPersisted) return invalid();
@@ -1199,9 +1210,11 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     let trace: object = {};
     // Kept only in jevTraces. The retry journal and the next turn never consume these fields.
     const research: Record<string, unknown> = {};
+    let inputBudgets = new Map<string, JevInputBudgetTrace>();
     let traceRecorded = false;
     function recordTrace() {
       traceRecorded = true;
+      if (inputBudgets.size) research.inputDegradations = structuredClone([...inputBudgets.values()]);
       const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: now() - started } };
       attempts.push(saved);
@@ -1222,7 +1235,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           start: 0, end: last.text.length, text: last.text, kind: 'whole_utterance_guard', source: 'fallback_whole' };
         const journal: CandidateFlight = restored ? structuredClone(restored) :
           { humanEventId: last.id, calls: {}, fault: null, transientRetries: 0, semanticUnits: [guard] };
-        cache = { eventId: last.id, targetText: last.text, publicHistorySha256, journal, answers: new Map(Object.entries(journal.calls)),
+        cache = { eventId: last.id, targetText: last.text, publicHistorySha256, journal, answers: new Map(Object.entries(journal.calls)), inputBudgets: new Map(),
           reobservation: journal.reobservation, extractPending: !restored && !visual, unitsPersisted: !!restored || !!visual, humanDiagEmitted: !!restored };
       }
       // The persistence port can echo a provisional guard even after a rejected write.
@@ -1238,6 +1251,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           journal.semanticUnits.length !== 1 || journal.semanticUnits[0].source !== 'fallback_whole' ||
           !verifyCandidateHumanUnits(target, journal.semanticUnits).ok)) return invalid();
       current.journal = { ...journal, fault: null, transientRetries: state.inFlightTurn?.transientRetries ?? 0 };
+      inputBudgets = current.inputBudgets;
       active = { state, cache: current, generation: generationId, signal: input.signal, sendTail: Promise.resolve() };
       const turn = active;
       // Also retries a failed result write. No Jev request may precede this save.

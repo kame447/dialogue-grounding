@@ -32,8 +32,9 @@ import { preparePlan } from "./plan.ts";
 import type { ObserveV39Opportunities } from "./v39-contract.ts";
 import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
 import { pagePlanDetails, pagePlanRoute } from "./plan-paged.ts";
-import { assertJevLimits, boundedJevAnswers, checkedJevAnswers, jevLimitEvent, jevRequestHash } from "./jev-limit-guard.ts";
+import { assertJevLimits, boundedJevAnswers, checkedJevAnswers, jevInputBudgetTrace, jevLimitEvent, jevRequestHash } from "./jev-limit-guard.ts";
 import type { JevCallCache } from "./jev-limit-guard.ts";
+import type { JevInputBudgetTrace } from "./jev-limit-guard.ts";
 import { callAll, mergeAnswers, sendJev } from "./jev-batch.ts";
 import { buildTriage, prepareJevRecognition } from "./prestage.ts";
 import type { PrestageResult } from "./prestage.ts";
@@ -83,6 +84,8 @@ type CallOptions = Readonly<{ timeoutMs: number; signal?: AbortSignal }>;
 export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   decideVisual?: VisualDecisionPort;
+  /** Optional research telemetry; it never supplies evidence or changes the selected answer. */
+  onJevInputBudget?: (entry: JevInputBudgetTrace) => void;
   extractSemanticUnits?: SemanticExtractionPort;
   generate?(request: TerraGenerationRequest, options: CallOptions): Promise<string>;
   extractHuman?(material: TrialRecognitionMaterial, options: CallOptions): Promise<TrialPublicEvidence>;
@@ -434,6 +437,10 @@ export function createTrialTurns(
   const figures = own.ownAnchors.map(({ id }) => id);
 
   const callJev = (stage: "prestage" | "plan" | "plan_details", options: CallOptions) => async (request: JevChoiceInput) => {
+    const budget = jevInputBudgetTrace(request, stage);
+    if (budget) {
+      try { ports.onJevInputBudget?.(budget); } catch { /* Research logging cannot stop the turn. */ }
+    }
     if (!jevCallCache) return ports.jev(request, stage, options);
     options.signal?.throwIfAborted();
     assertJevLimits(request);
