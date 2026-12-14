@@ -1,10 +1,11 @@
-// A real edge → participant DO → AdminIndex for the researcher-settings tests. Only the trial factory is replaced and no model is
+// A real edge → participant DO → AdminIndex for the researcher-settings tests. The real trial factory reads the frozen rotation memo. No model is
 // ever called. Synthetic values only; none of them is a research choice.
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { clone, config, raw } from './s5-base/support.ts';
+import { clone, config } from './s5-base/support.ts';
+import { FakeDocument } from './i159-fake-dom.ts';
 import { createTrialV2, trialStimulusV2 } from '../../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 
 registerHooks({ resolve(s, c, next) {
@@ -59,29 +60,28 @@ export function harness() {
   const indexStorage = memory();
   // The release before the startup switch has no startup step; restartAsCurrent() starts the current release on the same storage.
   let index: any = new AdminIndex({ storage: indexStorage }, {});
+  let modelCalls = 0;
+  const rejectModel = async () => { modelCalls++; throw Error('no synthetic test may call a model'); };
   const objectEnv: any = { BASE_ASSIGNMENT_JSON: JSON.stringify(config()), RECEPTION_REQUIRED: 'on',
     ADMIN_INDEX: { idFromName: (id: string) => id, get: () => rpc(index) },
-    AI_PROXY: { async chat() { throw Error('no synthetic test may call a model'); } } };
+    PARTICIPANT_DIALOGUE_PROFILE: 'participant_dialogue_v36_jev_strategy',
+    PARTICIPANT_TERRA_PROFILE: 'participant_production_usage_v1', PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
+    PARTICIPANT_AI_PROXY: {
+      participantUsagePolicyV3: async () => ({ schemaVersion: 'participant_model_pin_v3',
+        terraModelId: 'gpt-6.1-terra', jevModelId: 'typesafe/jev-1.14-20261014' }),
+      participantInitialObservationPolicy: async () => 'structured_outputs_v2',
+      participantPolicy: rejectModel, participantUsagePolicy: rejectModel, participantChat: rejectModel,
+      participantChoices: rejectModel, participantUsageChat: rejectModel, participantUsageGeneration: rejectModel, participantUsageChoices: rejectModel,
+    },
+    AI_PROXY: { chat: rejectModel } };
   function get(id: string) {
     if (!stores.has(id)) stores.set(id, memory());
     if (!objects.has(id)) {
       const o = new TangramSession({ storage: stores.get(id), id: { toString: () => id }, waitUntil(p: Promise<unknown>) { pending.push(p); } }, objectEnv);
+      const createTrial = o.createTrial.bind(o);
       o.createTrial = async (input: any) => {
         inputs.push({ ...input, restore: input.restore ? clone(input.restore) : null });
-        const record = clone(input.restore ?? raw());
-        if (!input.restore) {
-          record.recordId = crypto.randomUUID(); record.seed = input.seed; record.strategy = input.strategy; record.options.referenceMemory = input.referenceMemory;
-          record.options.rotationMode = input.rotationMode;
-          if (input.openingMode) record.options.openingMode = input.openingMode;
-          if (input.figureSelection) record.options.figureSelection = input.figureSelection;
-          // The real generator's record, since a non-legacy figure selection must be carried by the stimulus.
-          record.stimulus = trialStimulusV2(createTrialV2({ seed: input.seed, rotationMode: input.rotationMode,
-            ...(input.figureSelection ? { figureSelection: input.figureSelection } : {}) }));
-        }
-        const task = { getState: () => ({ version: 2, sessionId: record.recordId, status: record.status, events: [], submitted: false, aiSubmitted: false }),
-          persistNow: async () => input.onPersist(clone(record)), whenIdle: async () => {}, message: () => ({ eventId: 'synthetic', duplicate: false }),
-          retry: async () => {}, submitHuman: async () => ({}), submitAI: async () => ({}) };
-        await input.onPersist(clone(record)); return task;
+        return createTrial(input);
       };
       objects.set(id, o);
     }
@@ -103,7 +103,7 @@ export function harness() {
         waitUntil() {} }, {});
       await Promise.all(startups);
     },
-    async done() { await Promise.all(pending); },
+    async done() { await Promise.all(pending); assert.equal(modelCalls, 0); },
     async browser() { const r = await call('/'); assert.equal(r.status, 200); return r.headers.get('set-cookie')!.split(';')[0]; },
     post: (path: string, cookie: string, body?: unknown) => call(path, { method: 'POST', headers: { Cookie: cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }),
@@ -122,10 +122,16 @@ export const start = (h: H, cookie: string) => h.post('/api/start', cookie, { ve
 /** The approval form for this reception exactly as the reception list shows it: the displayed protocol version rides in hidden fields. */
 export async function approvalFormOf(h: H, cookie: string, order = 0) {
   const { receptionId, number } = reception(h, cookie), page = await (await h.admin('/admin/receptions')).text();
-  const body = page.match(new RegExp(`<form method="post" action="/admin/reception/${receptionId}/approve">([\\s\\S]*?)</form>`, 'u'))?.[1];
+  const body = new FakeDocument(page).root.querySelector(`form[action="/admin/reception/${receptionId}/approve"]`);
   assert.ok(body, 'the list offers approval for this reception');
+  assert.equal(body.getAttribute('method'), 'post');
   const form = new URLSearchParams();
-  for (const [, name, value] of body.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/gu)) form.set(name, value);
+  for (const input of body.querySelectorAll('input[type="hidden"]')) {
+    const name = input.getAttribute('name'), value = input.getAttribute('value');
+    assert.ok(name && value !== null);
+    form.append(name, value);
+  }
+  assert.equal(form.get('dialogueProfileRevision'), '0');
   form.set('order', String(order)); form.set('confirm', number);
   return form;
 }
@@ -143,13 +149,13 @@ export function relativeTurns(input: { seed: number; rotationMode: string; figur
   return Object.keys(human).map(figure => (ai[figure] - human[figure] + 360) % 360);
 }
 /**
- * A protocol saved straight into the settings store, as an earlier release saved it (no reference memory, so neither a model nor an
- * observation stock is involved). The default is ±90° on three figures; a patch makes any other saved shape.
+ * A protocol saved straight into the settings store, as an earlier release saved it with reference memory enabled.
+ * The static rotation memo needs no observation stock. The default is ±90° on three figures; a patch makes any other saved shape.
  */
 export async function savePreviousProtocol(h: H, patch: Record<string, unknown> = {}) {
   const current = (await h.index.readReceptionSettings()).protocol;
   const result = await h.index.saveReceptionProtocol({ expectedRevision: current?.revision ?? 0, fields: { allowedOrders: [[BE, RF], [RF]], seedPolicy: 'per_trial',
-    referenceMemory: false, betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode: 'relative_pm90',
+    referenceMemory: true, betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode: 'relative_pm90',
     figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] }, figureSetPolicy: 'shared', ...patch } });
   assert.equal(result.ok, true);
 }
