@@ -4,10 +4,10 @@ import {
   EXTRACTION_FORMAT_SUFFIX, EXTRACTION_REPAIR_SENTENCES, buildExtractionMessages, buildExtractionSystemPrompt,
 } from "../jev-strategy-trial/extraction-prompt.ts";
 
-// 29812452. Only this slot is open for Q1.
+// Only the split criterion varies between C3 and split_r1.
 const criteria = {
   c3_29812452: "発話者の内面を断定せず、次の意味単位で分けてください。意味単位は、発話者がその場で一つのことを伝え、尋ね、または働きかけていると、対象発話と先行する公開対話から読める連続した原文範囲とする。一つの説明を支える特徴、理由、言い換えは続く限りまとめる。別の問題を取り上げたり、先の主張を撤回・訂正したり、新たに返答や合意を求めたりするところに境界を置く。",
-  split_r1: null,
+  split_r1: "発話者の内面を断定せず、対象発話と先行する公開対話から、その場で一つのことを伝え、尋ね、または働きかけていると読める連続した原文範囲を一つにします。全体の様子を聞かれたときなど、一つの説明を支える特徴・理由・言い換えは続く限りまとめます。別々に尋ねられた点への答えは、同じ図形について両方とも肯定する場合や両方とも否定する場合も、答えごとに分けます。ある点への肯定と別の点への否定も分けます。特徴の対比だけで肯定と否定に分けません。別の問題に移るところ、撤回・訂正、新たな問い・呼び名の提案・依頼の始まりにも境を置きます。",
 } as const;
 
 export function comboSystem(version: ComboE, repair?: Parameters<ComboBuild>[2]): string {

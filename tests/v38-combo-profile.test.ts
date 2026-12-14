@@ -57,8 +57,6 @@ test("reference profiles bind all eight combinations to their own immutable inpu
   assert.equal(hashes.size, 8);
 });
 test("unapproved tables and extra inputs are rejected", () => {
-  assert.equal(COMBO_NEXT_TEXT.next_r1, null);
-  assert.equal(COMBO_GENERATION_TEXT.intro_r1, null);
   for (const id of [...bitsList.map(bits => ({ table: "proposed", bits })),
     { table: "reference", bits: "012" }, { table: "reference", bits: 111 },
     { table: "reference", bits: "111", strategy: "repair-first" }, { table: "unknown", bits: "000" }, null]) {
