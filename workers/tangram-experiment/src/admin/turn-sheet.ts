@@ -1,4 +1,5 @@
 import { V39_PARTICIPANT_PROFILE } from "../../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts";
+import { V40_PARTICIPANT_PROFILE, V40_RUNTIME_VERSION } from "../../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts";
 import type { LatencySummary } from "./latency.ts";
 import { isV36FamilyRuntimeVersion, V36_RUNTIME_VERSION, V36_STATE_VERSION } from "../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION,
@@ -13,7 +14,7 @@ const number = (value: unknown): value is number => Number.isSafeInteger(value) 
 const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION ||
   value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || value?.version === V27_RUNTIME_VERSION ||
   value?.version === V28_RUNTIME_VERSION || value?.version === V29_RUNTIME_VERSION || value?.version === V30_RUNTIME_VERSION;
-const isV36Trace = (value: Data): boolean => isV36FamilyRuntimeVersion(value.version);
+const isV36Trace = (value: Data): boolean => isV36FamilyRuntimeVersion(value.version) || value.version === V40_RUNTIME_VERSION;
 function v26PrivateState(record: Data): Data | undefined {
   const state = record.queueState?.privateState;
   return obj(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V27_STATE_VERSION ||
@@ -55,7 +56,8 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
     (row?.entries ?? unmatched).push({ label, value });
   };
   const timings = records(r.turnTimings);
-  const sourceEntries = [["judgments", "確定判断"], ["attempts", "実行試行"], ["jevTraces", "Jev処理"], ["groundingShadow", "影判定"]] as const;
+  const traceLabel = r.options?.participantDialogueProfile === V40_PARTICIPANT_PROFILE ? "画像を使う判断" : "Jev処理";
+  const sourceEntries = [["judgments", "確定判断"], ["attempts", "実行試行"], ["jevTraces", traceLabel], ["groundingShadow", "影判定"]] as const;
   const privateState = r.queueState?.privateState;
   const inFlight = privateState?.schemaVersion === V36_STATE_VERSION ? privateState.inFlightTurn : null;
   const judgmentSource = r.judgments ?? (privateState?.schemaVersion === V36_STATE_VERSION ? privateState.judgments : v26PrivateState(r)?.judgments);
@@ -106,7 +108,7 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
       const human = humanFor(value), reply = replyFor(attemptId(value));
       if (key === "jevTraces") {
         if (isV36Trace(value)) {
-          add(reply ?? human, reply ? "Jev処理" : "AI応答試行（未公開・対応未確定）", value);
+          add(reply ?? human, reply ? traceLabel : "AI応答試行（未公開・対応未確定）", value);
           continue;
         }
         const { local, humanReferent, aiPublic, ...action } = value;
@@ -125,7 +127,7 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
             "AI発話のメモリ反映", { ...application, appliedAtTurn: human?.event.seq });
         }
         const { application: _previousApplication, ...aiAnalysis } = obj(aiPublic) ? aiPublic : {};
-        add(reply ?? human, reply ? "Jev処理" : "AI応答試行（未公開・対応未確定）", { ...action, ...(aiPublic ? { aiPublic: aiAnalysis } : {}) });
+        add(reply ?? human, reply ? traceLabel : "AI応答試行（未公開・対応未確定）", { ...action, ...(aiPublic ? { aiPublic: aiAnalysis } : {}) });
       } else if (key === "judgments" || key === "attempts") {
         add(reply ?? human, label, value);
       } else add(human, label, value);
@@ -243,6 +245,7 @@ const V36_STAGE_LABELS: Readonly<Record<string, string>> = {
 
 function renderV36Decision(trace: Data, line: Line) {
   const destination = trace.destination;
+  const visual = trace.research?.visualDecision;
   const recovery = trace.recoveryKind === "transient_fault" ? "一過性障害" : trace.recoveryKind === "limit_paused" ? "上限待機" :
     trace.recoveryKind === "deterministic_fault" ? "決定的失敗" :
       trace.recoveryKind === "transient_exhausted" ? "一過性障害・自動再試行上限到達" : "";
@@ -263,7 +266,10 @@ function renderV36Decision(trace: Data, line: Line) {
     line("計画入力方式", trace.planInputMode) + line("計画ページ数", trace.planPageCount) +
     line("待機論点数", trace.waitingIssueCount) +
     line("再訪機会", typeof trace.revisitOpportunity === "boolean" ? trace.revisitOpportunity ? "あり" : "なし" : "") +
-    line("公開後の抽出", trace.extractionStatus) + '</div>';
+    (visual ? line("画像を使う判断", visual.status) + line("入力削減", visual.inputBudget?.mode) +
+      line("入力文字数", typeof visual.inputBudget?.sentChars === "number" ? `${visual.inputBudget.sentChars} / ${visual.inputBudget.originalChars}` : "") +
+      line("判断の不足", visual.fallbackReason) + records(visual.gaps).map(gap => line("認識のずれ", values([gap.kind, gap.point]))).join("") :
+      line("公開後の抽出", trace.extractionStatus)) + '</div>';
 }
 
 export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, time}: Format): string {
@@ -276,7 +282,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
     '</summary><pre>' + escape(JSON.stringify(value, null, 2)) + '</pre></details>').join("");
   const render = (row: EventRow, index: number) => {
     const e = row.event;
-    const traces = row.entries.filter(x => x.label === "Jev処理" || x.label === "AI応答試行（未公開・対応未確定）").map(x => x.value);
+    const traces = row.entries.filter(x => x.label === "Jev処理" || x.label === "画像を使う判断" || x.label === "AI応答試行（未公開・対応未確定）").map(x => x.value);
     const interpretations = row.entries.filter(x => x.label === "人間発話の解釈").map(x => x.value);
     const aiAnalysis = traces.flatMap(t => obj(t.aiPublic) ? [t.aiPublic] : []);
     const applications = row.entries.filter(x => x.label === "AI発話のメモリ反映" || x.label === "AI発話の検証").map(x => x.value);
@@ -396,7 +402,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       '<p class="utterance">' + escape(e.text) + '</p>' + details(row.entries) + '</div>' : empty;
     return '<tr' + id + '><td class="seq">' + escape(e.seq) + '</td><td class="speaker">' +
       escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) +
-      (record.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ? line("版", "v39") : "") + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
+      (record.options?.participantDialogueProfile === V40_PARTICIPANT_PROFILE ? line("版", "v40") : record.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ? line("版", "v39") : "") + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
       escape(e.text) + (e.origin ? line("由来", e.origin) : "") + '</td><td>' + (candidate || empty) + '</td><td>' + (humanClassification + decision || empty) +
       '</td><td>' + (humanExecution + execution + postStatus + applicationStatus + link || empty) + (row.responseMs === null ? "" : line("応答", Math.round(row.responseMs) + " ms")) +
       '</td><td>' + (timing + decisionTiming + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';

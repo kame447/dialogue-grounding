@@ -16,6 +16,7 @@ import { ReceptionError, validateReceptionProtocolV2, validateReceptionProtocolV
 import type { ReceptionProtocolV2, ReceptionProtocolV3 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import { isPostGenerationCheck, type PostGenerationCheck } from '../../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
 import { V39_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
+import { V40_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { readFigurePreset } from './figure-presets.ts';
@@ -33,17 +34,17 @@ export type ProtocolEntry = { revision: number; savedAt: string; sha256: string;
 export type ModeEntry = { revision: number; value: 'on' | 'off'; savedAt: string; protocolRevision: number | null };
 export type ModeState = { value: 'unset'; revision: 0 } | { value: 'on' | 'off'; revision: number; savedAt: string };
 type PostGenerationCheckEntry = { revision: number; value: PostGenerationCheck; savedAt: string };
-export const SELECTABLE_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V39_PARTICIPANT_PROFILE] as const;
+export const SELECTABLE_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V39_PARTICIPANT_PROFILE, V40_PARTICIPANT_PROFILE] as const;
 export type DialogueProfileChoice = typeof SELECTABLE_DIALOGUE_PROFILES[number];
-const STORED_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default', V39_PARTICIPANT_PROFILE] as const;
+const STORED_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default', V39_PARTICIPANT_PROFILE, V40_PARTICIPANT_PROFILE] as const;
 export type DialogueProfileEntry = { revision: number; value: typeof STORED_DIALOGUE_PROFILES[number]; savedAt: string };
 export function isStoredDialogueProfileChoice(value: unknown): value is DialogueProfileEntry['value'] {
   return STORED_DIALOGUE_PROFILES.some(choice => choice === value);
 }
 export function selectableSetting(entry: DialogueProfileEntry | undefined, envProfile: string | undefined):
-  { value: typeof V36_PARTICIPANT_PROFILE | typeof V39_PARTICIPANT_PROFILE; revision: number } | null {
+  { value: DialogueProfileChoice; revision: number } | null {
   if (!entry) return envProfile === V36_PARTICIPANT_PROFILE ? { value: envProfile, revision: 0 } : null;
-  return entry.value === V36_PARTICIPANT_PROFILE || entry.value === V39_PARTICIPANT_PROFILE
+  return isDialogueProfileChoice(entry.value)
     ? { value: entry.value, revision: entry.revision } : null;
 }
 export type ReceptionSettings = { protocol: ProtocolEntry | null; mode: ModeState; postGenerationCheck?: PostGenerationCheckEntry;

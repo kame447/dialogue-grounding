@@ -4,7 +4,7 @@ import { CLAIM_PRUNE_V2 } from '../memory/reference-graph.mjs';
 import { isP5ParticipantDialogueProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion } from './reception.ts';
 import { validateBaseStart, validateBaseAssignmentConfig, canonicalBaseAssignmentConfig, validateBoundBaseRecord } from './base-assignment.ts';
 import { BaseAssignmentError, data, readAssignment, readOwner, UUID, OWNER, safeInt,
-  assignmentPartObservationVersion, assignmentRotationMemory, assignmentOpeningMode, assignmentPreparedObservation, assignmentRotationMode, assignmentMemoryPruneVersion, assignmentParticipantModelPin, assignmentParticipantDialogueProfile, assignmentV39Pin, assignmentTerraServiceTierPolicy, assignmentFigureSelection } from './base-assignment-data.ts';
+  assignmentPartObservationVersion, assignmentRotationMemory, assignmentOpeningMode, assignmentPreparedObservation, assignmentRotationMode, assignmentMemoryPruneVersion, assignmentParticipantModelPin, assignmentParticipantDialogueProfile, assignmentV39Pin, assignmentV40Pin, assignmentTerraServiceTierPolicy, assignmentFigureSelection } from './base-assignment-data.ts';
 import type { BaseSessionOptions, BaseSession, BaseSessionErrorCode, BaseOwnerState, BaseAssignment,
   AdmissionKey, BaseAssignedEnvelope, BaseRecord, RawBaseRecord, BaseTask, BaseArchiveWrite, FailureCode, FailureCause, RestoreResult, StartIntent } from './base-assignment.ts';
 /** Closed sub-reasons of a store/session rejection (code trial_unavailable). Diagnostics only: the HTTP mapping uses `code`, and the reason never carries text. */
@@ -138,6 +138,8 @@ export function createBaseAssignmentSession(options: BaseSessionOptions): BaseSe
   }
   async function construct(key: AdmissionKey, a: BaseAssignment, restore: BaseRecord | null, admitting = !restore, recoveringAdmission = false): Promise<BaseTask> {
     const v39Pin = assignmentV39Pin(a);
+    const v40Pin = assignmentV40Pin(a);
+    const pinnedCandidate = Boolean(v39Pin || v40Pin);
     let previousQueue = restore?.queueState;
     let unconfirmedQueue: BaseRecord['queueState'] | undefined;
     const token: { failed: boolean; internal: unknown; failureCode: FailureCode; cause: FailureCause } = { failed: false, internal: null, failureCode: 'initialization_failed', cause: 'unknown' };
@@ -156,7 +158,7 @@ export function createBaseAssignmentSession(options: BaseSessionOptions): BaseSe
           if (record.status === 'interrupted') return fail('trial_unavailable', 'owner_state_invalid');
           if (e.record && e.record.recordId !== record.recordId) return fail('trial_unavailable', 'owner_state_invalid');
           // A second construction can have advanced this same assignment since the turn began.
-          if (v39Pin) {
+          if (pinnedCandidate) {
             // A write can commit before its acknowledgement is lost. Recognize only our own pending state.
             if (unconfirmedQueue && isDeepStrictEqual(e.record?.queueState, unconfirmedQueue)) previousQueue = unconfirmedQueue;
             if (old.activeKey !== key || !isDeepStrictEqual(e.record?.queueState, previousQueue) ||
@@ -168,9 +170,9 @@ export function createBaseAssignmentSession(options: BaseSessionOptions): BaseSe
           if (e.status === 'active' && e.record && !await archived(e.record.recordId)) return fail('trial_unavailable', 'record_deleted');
           const next = copy(old); next.admissions[key]!.record = record;
           // activeKey stays exactly as read: retired writes never move it.
-          if (v39Pin) unconfirmedQueue = record.queueState;
+          if (pinnedCandidate) unconfirmedQueue = record.queueState;
           await commit(old, next, [{ assignmentId: a.assignmentId, record }]);
-          if (v39Pin) { previousQueue = record.queueState; unconfirmedQueue = undefined; }
+          if (pinnedCandidate) { previousQueue = record.queueState; unconfirmedQueue = undefined; }
         });
       } catch (error) {
         token.failureCode = error instanceof BaseAssignmentError ? 'assignment_record_invalid' : 'record_write_failed';
@@ -206,6 +208,7 @@ export function createBaseAssignmentSession(options: BaseSessionOptions): BaseSe
         ...(recoveringAdmission ? { recoveringAdmission: true } : {}),
         ...(participantDialogueProfile ? { participantDialogueProfile } : {}),
         ...(v39Pin && { v39Pin }),
+        ...(v40Pin && { v40Pin }),
         ...(plan?.postGenerationCheck ? { postGenerationCheck: plan.postGenerationCheck } : {}),
         ...(terraServiceTierPolicy ? { terraServiceTierPolicy } : {}),
         ...(restore ? {} : { rotationMode: assignmentRotationMode(a),
