@@ -43,7 +43,8 @@ export const V40_VISUAL_INSTRUCTIONS = [
   V40_PARTICIPANT_INSTRUCTIONS, V40_GAP_INSTRUCTIONS, V40_NAMING_INSTRUCTIONS,
   'あなたは同じ参加者の判断段階です。自分側の画像と公開対話から、今回必要な意味解釈・参照対象・命名・ずれ・対応方略を一度に選びます。発話は別段階で生成します。実験条件はまだ渡されず、後でプログラムが方略の採否だけを操作します。',
   '画像の各図形は ownFigures の自側座標と内部IDで照合する。相手側の配置・向き・対象を知っていると仮定しない。自側の画像で観察できた形と、相手の発話から推測した見立てを分ける。形の不確かさを隠さない。事前メモの仮説は正解ではなく、今の画像で確かめられる。',
-  'target.figures は移行前に現在話し合っている候補、center は主対象。これから移る先は movement に置き、現在の対象と入れ替えない。単に似た大きさ等の比較に使われた既命名図形は comparisonFigures に置く。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
+  'target.figures は今回の相手発話を読んで参照先を理解した時点の対象、center はその主対象。previousAttention をそのままコピーしない。相手が今回新しい図形を選んだなら、その新しい対象へ target を更新する。人が選んだ対象を movement.kind=human の移動先にも指定してよい。',
+  'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。単に大きさ等の比較に使った図形は comparisonFigures に置く。例：相手が「船と同じ大きさの別の図形を見よう」と言えば、別の図形が target、船が比較用であり、以前の全図形の注意範囲を target に残さない。ただし複数図形を実際に比較している発話なら target は複数でよく、比較用の図形と一部重なってもよい。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
   'references は今回必要な言及だけ。全図形・全保留問題を毎回採点しない。関係のない以前の問題は配列に含めず保存したままとする。未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
   'naming は見立ての説明と名前の提案・採否を区別する。name は原文の名前全体をそのままコピーし、形容部分を切らない。例えば「横を向いたふくろう」を「ふくろう」だけにしない。字の開始・終了位置は計算しない。quoteId は根拠の引用、priorQuoteId は既存提案の識別子。短い再確認では name=null と priorQuoteId を用い、前の案を再利用する。',
   'references で未採用の旧提案の引用を今回の対象に結び付け、その原文に今回と同じ名前全体があるなら、同じ案の継続・訂正として元の priorQuoteId を使う。旧記録の名前が短すぎたり対象が誤っていたりしても、新しい propose で重複登録して済ませない。別図形への意図的な同名提案なら、旧提案の引用はその旧対象に結び付け、新しい提案とは区別する。',
@@ -64,10 +65,12 @@ function fail(): never { throw new TypeError('invalid_v40_visual_decision'); }
 const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_human';
 const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
 const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
+const conflictingHumanTarget = 'invalid_v40_visual_decision:human_destination_target_conflict';
 const repairHints = new Map([
   [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
   [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
-  [conflictingMovementDestination, 'movement の移動先指定が重複しています。具体的な図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、移行前の現在対象はtarget、次の作業はmovementに分けてください。'],
+  [conflictingMovementDestination, 'movement の移動先指定が重複しています。具体的な図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
+  [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
 ]);
 /** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
 export function visualDecisionRepairHint(error: unknown): string | null {
@@ -236,6 +239,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       : choose === 'human' ? { kind: 'partner_choice' as const } : null;
     if (destination?.kind === 'issue' && !prior.issues.some(i => i.id === destination.issueId)) fail();
     if (movementKind === 'human' && !mQuote || movementKind !== 'stay' && movementKind !== 'human' && !destination) fail();
+    if (movementKind === 'human' && destination?.kind === 'figure') {
+      const currentTurns = new Set(evidence.currentHuman.map(id => evidence.quotes[id]!.turn));
+      const currentTargets = unique(references.filter(ref => ref.role === 'target' &&
+        currentTurns.has(evidence.quotes[ref.quoteId]!.turn)).flatMap(ref => ref.figures));
+      // Three model declarations must agree; keep true multi-target comparisons and never rewrite the focus here.
+      if (currentTargets.length === 1 && currentTargets[0] === destination.figureId && center !== destination.figureId)
+        throw new TypeError(conflictingHumanTarget);
+    }
     let root: PlanRoot = movementKind === 'stay' ? { kind: 'stay' }
       : movementKind === 'human' ? { kind: 'human', destination,
         origin: { kind: 'human', requestId: `${mQuote}:move`, evidence: [mQuote!] } }

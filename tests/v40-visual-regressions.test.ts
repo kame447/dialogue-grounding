@@ -92,6 +92,42 @@ test('repeated target references to one public quote are unioned while compariso
   assert.deepEqual(selected.recognition.naming, []);
 });
 
+test('a human-selected target replaces previous global attention while a real comparison may retain multiple targets', () => {
+  const current = human(1, '船と同じくらいの大きさの、別の図形を見よう。');
+  const previousAttention = { mode: 'global' as const, figures: [a, b, c], center: null };
+  const prepared = prepare([current], { previousAttention });
+  const instructions = String(prepared.request.messages[0].content);
+  assert.match(instructions, /今回の相手発話を読んで参照先を理解した時点/);
+  assert.match(instructions, /previousAttention をそのままコピーしない/);
+  assert.match(instructions, /相手が今回新しい図形を選んだなら、その新しい対象へ target を更新/);
+  const selected = decode(prepared, base({ target: { figures: [b], center: b, comparisonFigures: [a] },
+    references: [{ quoteId: quoteId(current), role: 'target', figures: [b] },
+      { quoteId: quoteId(current), role: 'comparison', figures: [a] }],
+    movement: { kind: 'human', figureId: b, issueId: null, aspect: null, choose: 'none', quoteId: quoteId(current) },
+  }));
+  assert.deepEqual(selected.summary.target, { figures: [b], center: b, comparisonFigures: [a] });
+  assert.equal(selected.selected.plan.root.kind, 'human');
+  assert.deepEqual(selected.selected.plan.root.destination, { kind: 'figure', figureId: b });
+  assert.equal(selected.recognition.status, 'ok');
+  if (selected.recognition.status !== 'ok') return;
+  assert.deepEqual(selected.recognition.referents.values[`m_${quoteId(current).slice(2)}`], [b]);
+  assert.deepEqual(previousAttention.figures, [a, b, c]);
+
+  const comparison = human(1, '船と隣の図形を比べてから、隣の図形へ進もう。');
+  const compared = decode(prepare([comparison], { previousAttention }), base({
+    target: { figures: [a, b], center: null, comparisonFigures: [a] },
+    references: [{ quoteId: quoteId(comparison), role: 'target', figures: [a, b] },
+      { quoteId: quoteId(comparison), role: 'comparison', figures: [a] }],
+    replies: [{ quoteId: quoteId(comparison), kind: 'answer' }],
+    movement: { kind: 'human', figureId: b, issueId: null, aspect: null, choose: 'none', quoteId: quoteId(comparison) },
+  }));
+  assert.deepEqual(compared.summary.target, { figures: [a, b], center: null, comparisonFigures: [a] });
+  assert.equal(compared.recognition.status, 'ok');
+  if (compared.recognition.status === 'ok') {
+    assert.deepEqual(compared.recognition.referents.values[`m_${quoteId(comparison).slice(2)}`], [a, b]);
+  }
+});
+
 test('carrying a gap requires genuinely different work and delegated selection excludes every carried figure', () => {
   const current = human(1, 'まだこちらには一本だけに見える。');
   const prepared = prepare([current]);
@@ -410,4 +446,37 @@ test('valid stay, unspecified human movement and each exclusive destination form
   for (const invalid of [{ figureId: b, choose: 'ai' }, { issueId: 'old', choose: 'human' }, { aspect: 'whole' }]) {
     assert.throws(() => decode(prepared, base({ movement: { ...none, ...invalid } })), /movement_destination_not_exclusive/);
   }
+});
+
+test('a human destination and unique current referent cannot silently keep the previous global center', async () => {
+  const current = human(1, '船と同じくらい大きい別の図形を見よう。');
+  const previousAttention = { mode: 'global' as const, figures: [a, b, c], center: null };
+  const input = { task: '共通の呼び名を決めよう。', publicTurns: [current], previousAttention };
+  const prepared = prepare([current], { previousAttention });
+  const output = base({ target: { figures: [a, b, c], center: null, comparisonFigures: [a] },
+    references: [{ quoteId: quoteId(current), role: 'target', figures: [b] },
+      { quoteId: quoteId(current), role: 'comparison', figures: [a] }],
+    movement: { kind: 'human', figureId: b, issueId: null, aspect: null, choose: 'none', quoteId: quoteId(current) },
+  });
+  let hint: string | null = null;
+  assert.throws(() => decode(prepared, output), (error: unknown) => {
+    hint = visualDecisionRepairHint(error);
+    return error instanceof TypeError && error.message === 'invalid_v40_visual_decision:human_destination_target_conflict';
+  });
+  assert.ok(hint);
+  assert.throws(() => decode(prepared, { ...output, target: { figures: [a, b], center: a, comparisonFigures: [a] } }), /human_destination_target_conflict/);
+  const corrected = { ...output, target: { figures: [b], center: b, comparisonFigures: [a] } };
+  const sent: VisualDecisionRequest[] = [];
+  const result = await runtime(request => {
+    sent.push(request);
+    return sent.length === 1 ? output : corrected;
+  }, 'その船くらい大きい方だね。こちらにも見えているよ。').runTurn(input, 'bypass-enabled');
+  assert.equal(result.status, 'published');
+  assert.equal(sent.length, 2, 'a conflicting center must be repaired by the model, not silently rewritten');
+  assert.ok(String(sent[1].messages.at(-1)!.content).includes(hint!));
+  if (result.status !== 'published') return;
+  assert.deepEqual(result.prepared.visualDecision?.summary.target, { figures: [b], center: b, comparisonFigures: [a] });
+  assert.equal(result.selected.plan.root.kind, 'human');
+  assert.deepEqual(result.selected.plan.root.destination, { kind: 'figure', figureId: b });
+  assert.deepEqual(previousAttention, { mode: 'global', figures: [a, b, c], center: null });
 });
