@@ -15,6 +15,7 @@ import { V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFI
 import { ACTIVE_KEY, archiveKey, archiveSnapshot, backfillActive, deleteArchived, expireRecords, expiredIds, nextExpiry, readArchived,
   retentionDays } from "../workers/tangram-experiment/src/admin/archive.ts";
 import { getSummary, listAudit, listPage, recordHash, recordRoles, removeSummaries, upsertSummary } from "../workers/tangram-experiment/src/admin/index-store.ts";
+import { readLogListOwners, readLogListInterruptions, LOG_LIST_OWNER_CONCURRENCY } from "../workers/tangram-experiment/src/admin/log-list-read.ts";
 
 const TOKEN = "t".repeat(20) + "-synthetic-test-token-0123456789";
 const OBJECT = "a".repeat(64);
@@ -430,6 +431,48 @@ test("index pages and role lookups use bounded native batch reads, preserving st
   assert.equal(batches.length, 2);
   assert.equal(batches[0].length, 2);
   assert.deepEqual(batches[1], ["participant-role:" + SECOND]);
+});
+
+test("admin log owner reads group records, bound concurrent RPCs and release every result", async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({
+    ...summaryOf(), objectId: Math.floor(i / 2).toString(16).padStart(64, "0"),
+    recordId: "11111111-1111-4111-8111-" + i.toString(16).padStart(12, "0"),
+  }));
+  let active = 0, peak = 0, reads = 0, disposed = 0;
+  const states = await readLogListOwners(rows, async (objectId, records) => {
+    reads++;
+    assert.deepEqual(records.map(r => r.recordId), rows.filter(r => r.objectId === objectId).map(r => r.recordId));
+    peak = Math.max(peak, ++active);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const value = { deleted: [records[0].recordId], interrupted: [], receptionLinks: [] };
+    return Object.defineProperty(value, Symbol.dispose, { value() { active--; disposed++; }, enumerable: false });
+  });
+  assert.equal(reads, 50);
+  assert.equal(disposed, 50);
+  assert.equal(active, 0);
+  assert.equal(peak, LOG_LIST_OWNER_CONCURRENCY);
+  assert.deepEqual(states.map(state => state?.deleted[0]), rows.filter((_, i) => i % 2 === 0).map(row => row.recordId));
+});
+
+test("admin log archive reads use bounded native batches and retain only interruption metadata", async () => {
+  const ids = Array.from({ length: 100 }, (_, i) => "11111111-1111-4111-8111-" + i.toString(16).padStart(12, "0"));
+  const at = "2026-12-13T00:00:00.000Z";
+  const fixtures = new Map(ids.map((id, i) => ["record:" + id,
+    { recordId: id, status: i % 7 === 0 ? "interrupted" : "dialogue",
+      termination: { at, by: "admin" }, diagnostic: "not part of the projection" }]));
+  const calls: string[][] = [];
+  const values = await readLogListInterruptions({ async get(keys: string[]) {
+    calls.push(keys); return new Map(keys.map(key => [key, fixtures.get(key)]));
+  } } as never, ids);
+  assert.deepEqual(values, ids.filter((_, i) => i % 7 === 0).map(recordId => ({ recordId, at })));
+  assert.equal(calls.length, 9);
+  assert.ok(calls.every(batch => batch.length <= 12));
+  assert.deepEqual(calls.flat(), ids.map(id => "record:" + id));
+  const fallback = await readLogListInterruptions({ async get(key: string) {
+    return typeof key === "string" ? fixtures.get(key) : undefined;
+  } } as never, ids);
+  assert.deepEqual(fallback, values);
+  await assert.rejects(readLogListInterruptions({ async get() { throw new Error("read unavailable"); } } as never, ids), /read unavailable/);
 });
 
 // --- Summary, rendering, latency ------------------------------------------

@@ -550,6 +550,28 @@ test('WS4 2c: stale summary after owner-first delete cannot take an individual o
   assert.equal((await browser.participant('/api/records/' + first + '/review')).status, 404);
 });
 
+test('admin log hides deleted records after total index write outage, including after restart', async () => {
+  const h = await fixture();
+  const { browser, ids: [first, second] } = await receptionFixture(h, 2);
+  const page = async () => recordRows(await (await ok(await h.admin('/admin'))).text());
+  assert.deepEqual(new Set(await page()), new Set([first, second]));
+  const before = h.indexStorage.snapshot();
+  h.indexStorage.failWrites(true);
+  try {
+    await assert.rejects(h.post(deletePath(first), new URLSearchParams({ confirm: first }), { Accept: 'text/html' }),
+      error => error === INDEX_WRITE_FAILURE);
+    assert.ok((await browser.store.get<string[]>('tombstones'))?.includes(first));
+    assert.deepEqual(h.indexStorage.snapshot(), before, 'index unavailable, owner deletion is already durable');
+    assert.deepEqual(await page(), [second]);
+    h.restart();
+    assert.deepEqual(await page(), [second], 'no stale positive cache survives index restart');
+  } finally { h.indexStorage.failWrites(false); }
+  assert.deepEqual(await page(), [second]);
+  assert.equal(await h.index.get(first), null);
+  assert.equal((await h.admin(exportPath(first))).status, 404);
+  await h.drain();
+});
+
 test('WS4 list pagination: a role filter reaches an older record and survives following the next link', async () => {
   const h = await fixture();
   const target = await h.legacyArchive();

@@ -605,10 +605,35 @@ function setBatchRole(h: H, receptionId: string, role: string, shownIds: readonl
   return admin(h, `/admin/reception/${receptionId}/participant-role`, form, { Accept: 'application/json' });
 }
 
+test('admin log reads each owner once per page and skips large archives for non-interrupted receptions', async t => {
+  const { h, cookie, first, second } = await deletionFixture(false);
+  const owner = h.object(cookie);
+  const read = t.mock.method(owner, 'adminRecordListStates', owner.adminRecordListStates.bind(owner));
+  const store = h.stores.get(cookie.split('=')[1])!;
+  const keys: unknown[] = [];
+  const get = store.get.bind(store);
+  t.mock.method(store, 'get', async (key: string) => { keys.push(key); return get(key); });
+  const firstPage = await (await admin(h, '/admin')).text();
+  assert.ok(firstPage.includes(adminRecordPath(first)) && firstPage.includes(adminRecordPath(second)));
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(await (await admin(h, '/admin')).text(), firstPage);
+  assert.equal(read.mock.callCount(), 2, 'every page reconciles against the owner');
+  assert.deepEqual(keys.filter(key => typeof key === 'string' && key.startsWith('record:')), [],
+    'a validated active reception needs no full archived trial reads');
+  h.evict(); h.evictIndex();
+  const newOwner = h.object(cookie);
+  const afterEviction = t.mock.method(newOwner, 'adminRecordListStates', newOwner.adminRecordListStates.bind(newOwner));
+  assert.equal(await (await admin(h, '/admin')).text(), firstPage);
+  assert.equal(afterEviction.mock.callCount(), 1, 'even after eviction, authoritative checks remain');
+  await h.done();
+});
+
 test('#209 deletion: ordinary admin list reads hide a tombstoned trial and finish index cleanup after restart', async () => {
   const { h, cookie, first, second } = await deletionFixture(true);
   const receptionId = reception(h, cookie).receptionId;
   assert.equal((await setBatchRole(h, receptionId, 'ai', [first, second])).status, 200);
+  const warm = await (await admin(h, '/admin?role=ai')).text();
+  assert.ok(warm.includes(adminRecordPath(first)) && warm.includes(adminRecordPath(second)));
   const summary = await h.index.get(second);
   h.control.indexRemovalUnavailable = true;
   const attempt = await removeTrial(h, second).catch(() => null);
