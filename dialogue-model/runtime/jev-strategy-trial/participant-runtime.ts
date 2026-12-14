@@ -53,9 +53,9 @@ import { textBoundary } from './terra-history-window.ts';
 import { createTrialTurns } from './turn.ts';
 import { v38ChoiceLabels, v38DecisionTrace, v38PrestageTrace } from './turn.ts';
 import type { TrialTurnPorts, TrialTurnState } from './turn.ts';
-import { V40_DECISION_VERSION, V40_PARTICIPANT_PROFILE, V40_PIN_VERSION, V40_RUNTIME_VERSION } from './visual-contract.ts';
+import { V40_DECISION_VERSION, V40_GENERATION_VERSION, V40_PARTICIPANT_PROFILE, V40_PIN_VERSION, V40_RUNTIME_VERSION } from './visual-contract.ts';
 import type { VisualDecisionPort } from './visual-contract.ts';
-import type { V40TurnRuntimeOptions } from './v40-profile.ts';
+import type { V40Pin, V40TurnRuntimeOptions } from './v40-profile.ts';
 
 const TASK = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
 // v38 states the orientation premise only as far as the participants were told it (the reception's rotation mode).
@@ -142,16 +142,28 @@ export function validateV36Record(record: RecordData, strategy: unknown, profile
 export const v39RecordOptions = {
   runtimeVersion: V39_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V39_GENERATION_VERSION,
 } as const;
+export const v40RecordOptions = {
+  runtimeVersion: V40_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V40_GENERATION_VERSION,
+} as const;
 
 export function validateV39Record(value: unknown, strategy: unknown, pin: V39Pin): void {
+  return validateCandidateRecord(value, strategy, pin, false);
+}
+
+export function validateV40Record(value: unknown, strategy: unknown, pin: V40Pin): void {
+  return validateCandidateRecord(value, strategy, pin, true);
+}
+
+function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin | V40Pin, visual: boolean): void {
   if (!value || typeof value !== 'object' || !exact(pin, ['version', 'profileSha256']) ||
-      pin.version !== V39_PIN_VERSION || !hash(pin.profileSha256) ||
+      pin.version !== (visual ? V40_PIN_VERSION : V39_PIN_VERSION) || !hash(pin.profileSha256) ||
       strategy !== 'bypass-enabled' && strategy !== 'repair-first') return invalid();
   const record = value as RecordData;
   const queue = record.queueState;
   if (!queue || record.options?.openingMode !== SCRIPTED_OPENING_MODE || !Array.isArray(queue.events) ||
       !Array.isArray(queue.pendingHumanEventIds) || !Array.isArray(record.events)) return invalid();
-  const snapshot = savedV39Snapshot(record.v39Snapshot, queue.privateState as CandidateState, pin);
+  const snapshot = savedV39Snapshot(visual ? record.v40Snapshot : record.v39Snapshot, queue.privateState as CandidateState,
+    { version: V39_PIN_VERSION, profileSha256: pin.profileSha256 });
   const events = v26Events(queue.events);
   const visible = v26Events(record.events);
   const last = events.at(-1);
@@ -166,15 +178,17 @@ export function validateV39Record(value: unknown, strategy: unknown, pin: V39Pin
       !isDeepStrictEqual(ledgerPin, record.options.participantModelPin) ||
       !initial || researchHash(initial) !== (record.initialObservation as { memoSha256?: unknown })?.memoSha256 ||
       state.trialState && state.trialState.approvalSha256 !== researchHash({ profileSha256: pin.profileSha256, memo: initial })) return invalid();
-  validateTurnRecord(record, strategy, pin.profileSha256, V39_PARTICIPANT_PROFILE, v39RecordOptions);
+  validateTurnRecord(record, strategy, pin.profileSha256,
+    visual ? V40_PARTICIPANT_PROFILE : V39_PARTICIPANT_PROFILE, visual ? v40RecordOptions : v39RecordOptions);
 }
 
 // The v39 envelope is independent. Its engine still writes the v38 judgments and traces.
 function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256: string,
-  participantDialogueProfile: V36FamilyParticipantProfile | typeof V39_PARTICIPANT_PROFILE,
-  recordOptions: ReturnType<typeof v36RecordOptions> | typeof v39RecordOptions) {
+  participantDialogueProfile: V36FamilyParticipantProfile | typeof V39_PARTICIPANT_PROFILE | typeof V40_PARTICIPANT_PROFILE,
+  recordOptions: ReturnType<typeof v36RecordOptions> | typeof v39RecordOptions | typeof v40RecordOptions) {
   const options = record.options;
-  const engine = recordOptions.runtimeVersion === V39_RUNTIME_VERSION ? V38_RUNTIME_VERSION : recordOptions.runtimeVersion;
+  const engine = recordOptions.runtimeVersion === V39_RUNTIME_VERSION || recordOptions.runtimeVersion === V40_RUNTIME_VERSION
+    ? V38_RUNTIME_VERSION : recordOptions.runtimeVersion;
   if (options?.jevResearch !== true || options.participantDialogueProfile !== participantDialogueProfile ||
       options.profileSha256 !== profileSha256 || !Object.entries(recordOptions).every(([key, value]) => options[key] === value) ||
       options.referenceMemory !== true || options.memoryPruneVersion !== CLAIM_PRUNE_V3 || record.strategy !== strategy ||
@@ -196,8 +210,8 @@ function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256
   const pending = record.queueState!.pendingHumanEventIds;
   const events = v26Events(record.queueState!.events as readonly unknown[]);
   validateHumanProposals(state.trialState, engine, events, Object.keys(state.ledger));
-  const flight = participantDialogueProfile === V39_PARTICIPANT_PROFILE
-    ? checkedCandidateInFlight(state as CandidateState, events) : checkedInFlight(state, events);
+  const flight = participantDialogueProfile === V39_PARTICIPANT_PROFILE || participantDialogueProfile === V40_PARTICIPANT_PROFILE
+    ? checkedCandidateInFlight(state as CandidateState, events, participantDialogueProfile === V40_PARTICIPANT_PROFILE) : checkedInFlight(state, events);
   if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
       record.queueState!.closed === true && !flight.fault || flight.fault && record.queueState!.errorCode !== 'ai_unavailable')) return invalid();
   const turns = new Map(state.judgments.map(turn => [turn.jevTurn.attemptNumber, turn]));

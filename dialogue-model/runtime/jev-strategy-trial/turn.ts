@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { captureGeneration, readTrialGeneration, validateV40NamingPublication } from "./generation.ts";
+import { acceptedV40NamingChoices, captureGeneration, readTrialGeneration, validateV40NamingPublication } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -359,8 +359,9 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   }
   if (execution.arrival?.kind === "issue") record(execution.arrival.issue);
 
+  const chosenNaming = generationContext.participantV40 ? acceptedV40NamingChoices(execution.naming, generated) : execution.naming;
   const effectiveNaming = generationContext.v38?.participantV39
-    ? publishedNamingChoices(execution.naming, generated.recordedNaming) : execution.naming;
+    ? publishedNamingChoices(chosenNaming, generated.recordedNaming) : chosenNaming;
   let naming = recordNamingGrounds(prior.naming, evidence, evidence.namingGrounds);
   naming = applyNamingChoices(naming, effectiveNaming, turn);
   const { agreedFixes } = generationContext;
@@ -403,6 +404,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
       attempts, resolutions, parentCoverage,
+      ...(prepared.visualDecision && { targetCorrections: prepared.visualDecision.targetCorrections.map(c => ({ ...c, turn })) }),
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
       ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
     }),
@@ -730,13 +732,24 @@ export function createTrialTurns(
     return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38, !!v38?.participantV39, !!ports.decideVisual);
   }
 
+  async function generateForPlan(request: TerraGenerationRequest, execution: ExecutionPlan, signal?: AbortSignal) {
+    let generation = await generateForRequest(request, signal);
+    if (ports.decideVisual && validateV40NamingPublication(execution.naming, generation).length) {
+      generation = await generateForRequest({ ...request, messages: [...request.messages, { role: "system",
+        content: "命名の公開と記録を一致させてください。採用すると決めた名前には公開の返答と指定の私用申告が必要です。採用・合意・撤回を見送るなら指定の見送り申告を付けます。修正して応答全体を返してください。" }] }, signal);
+      if (validateV40NamingPublication(execution.naming, generation).length) throw new TypeError("v40_naming_publication_mismatch");
+    }
+    return generation;
+  }
+
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
     const published = { turn: prepared.recognition.evidence.throughTurn + 1, speaker: "ai", text: generation.text } as const;
     const state = recordedState(prepared, execution, published, generation);
     const report = generation.recordedProposal;
     const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
       proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
-    const effectiveNaming = v38?.participantV39 ? publishedNamingChoices(execution.naming, generation.recordedNaming) : execution.naming;
+    const chosenNaming = prepared.visualDecision ? acceptedV40NamingChoices(execution.naming, generation) : execution.naming;
+    const effectiveNaming = v38?.participantV39 ? publishedNamingChoices(chosenNaming, generation.recordedNaming) : chosenNaming;
     const result = { ...generation, ...(!recorded && { recordedProposal: null }),
       ...(v38?.participantV39 && { recordedNaming: effectiveNaming.flatMap(choice =>
         choice.kind === "agree" || choice.kind === "retract" ? [{ kind: choice.kind, figure: choice.figureId,
@@ -750,14 +763,7 @@ export function createTrialTurns(
     const projection = projectExecution(selected.plan, strategy);
     if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
-    let generation = await generateForRequest(request, signal);
-    if (prepared.visualDecision) {
-      const errors = validateV40NamingPublication(projection.execution.naming, generation);
-      if (errors.length) {
-        generation = await generateForRequest({ ...request, messages: [...request.messages, { role: "system",
-          content: "命名の公開と記録を一致させてください。採用すると決めた名前には公開の返答と指定の私用申告が必要です。採用・合意・撤回を見送るなら指定の見送り申告を付けます。修正して応答全体を返してください。" }] }, signal);
-      }
-    }
+    const generation = await generateForPlan(request, projection.execution, signal);
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
     const { permittedNameFigures, requiredNameFigures, practicalNameFigures } = request;
     const publication = recordPublication(prepared, projection.execution, generation);
@@ -819,7 +825,7 @@ export function createTrialTurns(
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };
     let generation: TrialGenerationOutput;
     try {
-      generation = await generateForRequest(generationRequest, signal);
+      generation = await generateForPlan(generationRequest, projection.execution, signal);
     } catch {
       return { status: "failed", stage: "generation", kind: "request_failed", ...trialPlan };
     }

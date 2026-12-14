@@ -40,6 +40,7 @@ export type VisualSummary = Readonly<{
   omittedEvidence: boolean;
 }>;
 export type VisualDecision = Readonly<{
+  targetCorrections: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   recognition: PrestageResult;
   selected: DecodedPlan;
   summary: VisualSummary;
