@@ -162,26 +162,32 @@ for (const timeout of [false, true]) {
   });
 }
 
-test("a real Jev wire limit pauses without a send and its record survives end()", async () => {
-  let attemptedCalls = 0;
-  const fixture = harness({ jev: async request => { attemptedCalls++; return choiceAnswers(request); } }, {
-    prior: createTrialMemory({ newIssues: [{ id: "oversized", point: "側".repeat(41_000), figures: [], evidence: [] }] }),
-  });
+for (const condition of ["repair-first", "bypass-enabled"] as const) test(`an oversized Jev state continues and preserves durable evidence (${condition})`, async () => {
+  const sent: JevChoiceInput[] = [];
+  const prior = createTrialMemory({ newIssues: [{ id: "oversized", point: "側".repeat(41_000), figures: [], evidence: [] }] });
+  const original = structuredClone(prior);
+  const fixture = harness({ jev: async request => {
+    assertJevLimits(request);
+    sent.push(request);
+    return choiceAnswers(request);
+  } }, { prior }, condition);
   fixture.runtime.submit("one", 1, "端が違います。");
   await fixture.runtime.resume();
   const reached = fixture.store.read();
-  assert.equal(reached.status, "awaiting_recovery");
-  assert.equal(reached.recoveryKind, "limit_paused");
-  assert.equal(reached.turns[0].stage, "prestage");
+  assert.equal(reached.status, "idle_human_turn");
+  assert.equal(reached.recoveryKind, undefined);
+  assert.equal(reached.publications.length, 1);
   assert.equal(reached.turns[0].attempts.prestage, 1);
-  assert.deepEqual(reached.turns[0].limit?.exceeded, ["stateChars"]);
-  assert.equal(attemptedCalls, 0);
+  assert.ok(sent.length > 0);
+  assert.ok(sent.some(request => JSON.parse(request.state).inputBudget?.judgmentIncomplete === true));
+  assert.deepEqual(prior, original);
+  const saved = reached.turns[0].results.prestage as unknown as { prior: typeof prior };
+  assert.equal(saved.prior.issues.find(issue => issue.id === "oversized")?.point, original.issues[0].point);
   assert.equal(fixture.clock.active(), false);
   fixture.runtime.end();
   const ended = fixture.store.read();
   assert.equal(ended.status, "ended_by_human");
-  assert.equal(ended.summary?.endedDuringRecovery, true);
-  assert.deepEqual(ended.turns[0].limit, reached.turns[0].limit);
+  assert.equal(ended.summary?.endedDuringRecovery, false);
 });
 
 test("a transient and an invalid prestage response retry in place before ordinary Jev planning", async () => {
