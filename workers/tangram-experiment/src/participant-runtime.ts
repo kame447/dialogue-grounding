@@ -29,7 +29,7 @@ import { hasV26RecordOptions, isV26ParticipantProfile, v26ParticipantProfile, v2
 import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
 import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
 import { isV36FamilyParticipantProfile, V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
-import * as trialRuntime from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record, validateV39Record } from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { V39_PARTICIPANT_PROFILE, type ResolveWorkerV39, type V39Jev, type V39Pin, type V39Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
 import { resolveV39 } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import { createExtractionClient } from '../../../dialogue-model/runtime/jev-strategy-trial/extraction-client.ts';
@@ -174,18 +174,18 @@ export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | u
   if (key === V39_PARTICIPANT_PROFILE) {
     if (!v39Pin) return false;
     try {
-      trialRuntime.validateV39Record(record, record.strategy, v39Pin);
+      validateV39Record(record, record.strategy, v39Pin);
       return true;
     } catch { return false; }
   }
   if (v39Pin !== undefined || options.participantDialogueProfile === V39_PARTICIPANT_PROFILE) return false;
   if (isV36FamilyParticipantProfile(key)) {
     try {
-      trialRuntime.validateV36Record(record, record.strategy, trialRuntime.v36ParticipantProfileHash(workerDialogue[key].profile, key), key);
+      validateV36Record(record, record.strategy, v36ParticipantProfileHash(workerDialogue[key].profile, key), key);
       return true;
     } catch { return false; }
   }
-  if (trialRuntime.hasV36RecordMarker(record)) return false;
+  if (hasV36RecordMarker(record)) return false;
   if (isV26ParticipantProfile(key)) {
     const state = queueState.privateState as { schemaVersion?: unknown; strategyPolicy?: unknown; graph?: { memoryPruneVersion?: unknown } } | undefined;
     const memoryPruneVersion = participantMemoryPruneVersion(key);
