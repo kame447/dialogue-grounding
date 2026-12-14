@@ -4,6 +4,11 @@ import type { Step } from './scenarios.ts';
 import type { Strategy } from '../../../dialogue-model/runtime/v26/contract.ts';
 import type { V26Event } from '../../../dialogue-model/runtime/v26/state.ts';
 import { buildReobservationMessages, parseReobservation } from '../../../dialogue-model/runtime/observation/observe.ts';
+import { expected as reference } from './pins.ts';
+import { profileFor } from '../../../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
+import { V38_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { v36ParticipantProfileHash } from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { candidateExtractionProfileHash } from '../../../dialogue-model/runtime/jev-strategy-trial/extraction-contract.ts';
 import { researchHash } from '../../../dialogue-model/runtime/v2/research-profile.ts';
 import type { CandidateSnapshot, CandidateState, CandidateTurnRuntime, ExtractionSendResult } from '../../../dialogue-model/runtime/jev-strategy-trial/extraction-contract.ts';
 import type { ComboBits, ComboCell, ComboManifest, ComboQuote, ComboTurn } from '../../../dialogue-model/runtime/jev-strategy-trial/v38-combo-contract.ts';
@@ -37,8 +42,12 @@ export function neutral(key: string) {
   assert.ok(pair, 'unscripted field ' + key);
   return pair[1];
 }
+export type Table = ComboManifest['table'];
+export const tables = ['reference', 'proposed'] as const;
 export type Factory = (ports: ComboReplayOptions) => CandidateTurnRuntime;
-export function session(bits: ComboBits, strategy: Strategy, legacy?: Factory, rotationMode = 'relative_90_180_270') {
+export function session(bits: ComboBits, strategy: Strategy, table: Table = 'reference', legacy?: Factory,
+  rotationMode = 'relative_90_180_270') {
+  const comboId = { table, bits };
   const events: V26Event[] = [{ id: 'event-1', seq: 1, speaker: 'ai', nonReferential: true, text: '一緒に呼び方を決めよう。' }];
   let runtime: CandidateTurnRuntime, manifest: ComboManifest | undefined;
   let state: CandidateState, initialStrategy: Strategy;
@@ -98,7 +107,7 @@ export function session(bits: ComboBits, strategy: Strategy, legacy?: Factory, r
     } },
   };
   if (legacy) runtime = legacy(ports);
-  else ({ runtime, manifest } = createComboReplayRuntime({ table: 'reference', bits }, ports, value => exchange.observe(value)));
+  else ({ runtime, manifest } = createComboReplayRuntime(comboId, ports, value => exchange.observe(value)));
 
   function restore(saved: CandidateSnapshot, history: V26Event[]) {
     state = runtime.restorePrivateState(saved, history, memoSha);
@@ -133,7 +142,9 @@ export function session(bits: ComboBits, strategy: Strategy, legacy?: Factory, r
       state = await exchange.settle(() => runtime.completeDeferredAiExtraction(result.privateState, events, null));
     } catch (error) {
       if (fault !== 'F8' || !(error instanceof Error) || error.message !== 'mock_restart') throw error;
-      const restarted = createComboReplayRuntime({ table: 'reference', bits }, ports, value => exchange.observe(value));
+      const restarted = createComboReplayRuntime(comboId, ports, value => exchange.observe(value));
+      assert.deepEqual(restarted.manifest, manifest);
+      assert.equal(restarted.runtime.profileSha256, runtime.profileSha256);
       runtime = restarted.runtime;
       const resumed = runtime.restorePrivateState(saves.at(-1)!, events, memoSha);
       assert.equal(resumed.deferredAiExtraction?.error, 'delivery_unknown');
@@ -149,8 +160,37 @@ export function session(bits: ComboBits, strategy: Strategy, legacy?: Factory, r
 export type Session = ReturnType<typeof session>;
 export type Played = Awaited<ReturnType<Session['play']>>;
 
-export function cell(h: Session, caseId: string, plannedCell: string, strategy: Strategy): ComboCell {
+// Anchor the unchanged settings to the frozen synthetic reference/000 hash.
+// Only the table, versions and the independent design §1.4 digests may vary.
+const baseline = session('000', 'repair-first', 'reference').manifest!;
+const base = v36ParticipantProfileHash(profileFor(own), V38_PARTICIPANT_PROFILE);
+function profile(manifest: ComboManifest) {
+  return candidateExtractionProfileHash(researchHash({ base, manifest }), manifest.extraction.spec);
+}
+assert.equal(profile(baseline), reference[0].profileSha256);
+export const proposed = reference.map(({ bits, strategy }) => {
+  const manifest: ComboManifest = {
+    ...baseline, table: 'proposed', bits,
+    e: bits[0] === '1' ? 'split_r1' : 'c_v1',
+    n: bits[1] === '1' ? 'next_r1' : 'next_532a5550',
+    g: bits[2] === '1' ? 'intro_r1' : 'intro_532a5550',
+    extraction: bits[0] === '0' ? baseline.extraction : { ...baseline.extraction, systems: {
+      initial: '3550511ea74cab952cc984c06b763c9951805550f3a5853f0bcb4bd47beb8a0c',
+      json: 'e9e255d790b7995d194cd961ab10e5bb5b31bb4201ef2d92941fb0b8f989384c',
+      shape: '849337064ade259915851fc65e1e8336e25d203d13de6efd7cce98bcea92841c',
+      copy_mismatch: '692b1c46c77eb0b013962f7173a80e391ca0d73b4f21401180401a437c549d68',
+      tail_missing: '628640710f08554e0a66302fe86714062e8d0763877a39af686a65b9339c90b7',
+      boundary: 'b6a115992e10db44e23d3281d1447cb9f8eb7e063a2b32a784e41950cef04a9d',
+    } },
+    nextSha256: bits[1] === '0' ? baseline.nextSha256 : 'e7919150355cacbb2ac92fb2b98e37efc525afaae499d868d4aff51740703cb8',
+    generationSha256: bits[2] === '0' ? baseline.generationSha256 : 'fb0d231077da16641e0edb1506fbf147a1677a21b36232433dca5f0441fe7019',
+  };
+  return { bits, strategy, manifest, e: manifest.e, n: manifest.n, g: manifest.g, profileSha256: profile(manifest) };
+});
+
+export function cell(h: Session, caseId: string, plannedCell: string): ComboCell {
   const { table, e, n, g } = h.manifest!;
+  const { strategy } = h.saves.at(-1)?.state ?? h.runtime.initialPrivateState() as CandidateState;
   return { runId: 'synthetic', table, caseId, repetition: 1, plannedCell, e, n, g,
     profileSha256: h.runtime.profileSha256, strategy, boardId: researchHash({ own, memoSha }), inputId: caseId };
 }
