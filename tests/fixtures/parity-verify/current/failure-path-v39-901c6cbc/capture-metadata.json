@@ -1,8 +1,8 @@
 {
   "schemaVersion": "parity_live_failure_capture_v1",
-  "baseCommit": "c369eb8190d5ca06828e8710ad3ba8f835689ffd",
+  "baseCommit": "901c6cbcdaa3b8fb95e18e8328620fa44111df8e",
   "execution": "mock",
-  "fixtureSha256": "f43b2060208b5599f9d08b43e5b12b18bdf287ccd937dda4016cacc7b6838bbd",
+  "fixtureSha256": "5bbc1739d83e8fe08231dc216c1a6d9ad75b76868519fbac5dc802d243c7f886",
   "sourceFiles": {
     "dialogue-model/runtime/client.mjs": "5a45abbdf6f2b9978185075df7f11c3d2d898b2b0b2ecf70962fccb21136e0b7",
     "dialogue-model/runtime/config.mjs": "2b6a4ea7a18c088e6ca6bf519537ef51039d71e81872ef26b93eba3739aa98ca",
@@ -48,7 +48,7 @@
     "dialogue-model/runtime/jev-strategy-trial/extraction-partition.ts": "875741db1af0ffa4f6e89cc0400c5d872a21fe47e2670ca401232d88a71e787c",
     "dialogue-model/runtime/jev-strategy-trial/extraction-prompt.ts": "2f93f932cb7194759e6c3d6e0599e16a4eb859dc75b7143e15ee01d6b5cf46ff",
     "dialogue-model/runtime/jev-strategy-trial/extraction-runner.ts": "849c3e13a84f0dd1f252bb6dffef7dbbae6275109016dc5a8904a42f22de330b",
-    "dialogue-model/runtime/jev-strategy-trial/generation.ts": "f87fc7bd50415ce91efe19196ddb425802d6410925e00a78e03f12edaa5f77db",
+    "dialogue-model/runtime/jev-strategy-trial/generation.ts": "ee6d15d9ce29193d2a142a0ce2ad6ac9620562d9f15018829c429c3b68a9a3a3",
     "dialogue-model/runtime/jev-strategy-trial/human-requests.ts": "e31048682dd44b6baf5c709568d3d3dcbee93685e216cd0bfbb8259f46fc3a02",
     "dialogue-model/runtime/jev-strategy-trial/intervention.ts": "f7d80e6809cf96b75471a9b0e16a34fc1479da9715c7f7f7c851c3356540567f",
     "dialogue-model/runtime/jev-strategy-trial/jev-batch.ts": "93fd908d19deb7c4d662d95228794b1cd55d94845e790ec9fd4e721e0fe429e3",
