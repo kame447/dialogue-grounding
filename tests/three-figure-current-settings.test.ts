@@ -89,15 +89,16 @@ const status = (extra: Partial<Extract<ReceptionProtocolStatus, { configured: tr
   revision: 2, sha256: SHA, allowedOrders: [['repair-first']], rotationMode: 'relative_pm90', betweenTrials: 'none', ...extra });
 
 test('the reception list offers approval only for an explicit supported setting and tells the researcher where to migrate otherwise', () => {
-  const approvable = renderReceptions([row], null, status());
+  const envProfile = 'participant_dialogue_v36_jev_strategy';
+  const approvable = renderReceptions([row], null, status(), null, false, 0, envProfile);
   assert.match(approvable, /action="\/admin\/reception\/[^"]+\/approve"/u); assert.doesNotMatch(approvable, /旧方式/u);
-  const legacy = renderReceptions([row], null, status({ legacyFigures: true }));
+  const legacy = renderReceptions([row], null, status({ legacyFigures: true }), null, false, 0, envProfile);
   assert.doesNotMatch(legacy, /\/approve"/u, 'no approval form');
   assert.match(legacy, /<p class="bad">現在の設定は旧方式のため、許可できません（<a href="\/admin\/reception-settings">受付の設定<\/a>）<\/p>/u);
   assert.match(legacy, /プロトコル設定済み: /u);
   // Receptions that are already approved keep their rows and their actions.
   const approved: ReceptionAdminRow = { ...row, status: 'approved', revision: 1, plan: { order: ['repair-first'], rotationMode: 'relative_pm90', betweenTrials: 'none', figureSets: ['seeded-1'] }, trials: [{ index: 0, recordId: null }] };
-  const kept = renderReceptions([approved], null, status({ legacyFigures: true }));
+  const kept = renderReceptions([approved], null, status({ legacyFigures: true }), null, false, 0, envProfile);
   assert.match(kept, /seeded-1/u); assert.match(kept, /action="\/admin\/reception\/[^"]+\/cancel"/u);
 });
 

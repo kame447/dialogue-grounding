@@ -1,5 +1,6 @@
+import { V39_PARTICIPANT_PROFILE } from "../../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts";
 import type { LatencySummary } from "./latency.ts";
-import { V36_RUNTIME_VERSION, V36_STATE_VERSION } from "../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts";
+import { isV36FamilyRuntimeVersion, V36_RUNTIME_VERSION, V36_STATE_VERSION } from "../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts";
 import { V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION, V27_RUNTIME_VERSION, V27_STATE_VERSION, V26_RUNTIME_VERSION,
   V26_STATE_VERSION, V28_RUNTIME_VERSION, V28_STATE_VERSION, V29_RUNTIME_VERSION, V30_RUNTIME_VERSION } from "../../../../dialogue-model/runtime/v26/contract.ts";
 
@@ -12,7 +13,7 @@ const number = (value: unknown): value is number => Number.isSafeInteger(value) 
 const isV26Trace = (value: Data | undefined): boolean => value?.version === V26_RUNTIME_VERSION ||
   value?.version === V26_ISSUE_INDEPENDENCE_RUNTIME_VERSION || value?.version === V27_RUNTIME_VERSION ||
   value?.version === V28_RUNTIME_VERSION || value?.version === V29_RUNTIME_VERSION || value?.version === V30_RUNTIME_VERSION;
-const isV36Trace = (value: Data): boolean => value.version === V36_RUNTIME_VERSION;
+const isV36Trace = (value: Data): boolean => isV36FamilyRuntimeVersion(value.version);
 function v26PrivateState(record: Data): Data | undefined {
   const state = record.queueState?.privateState;
   return obj(state) && (state.schemaVersion === V26_STATE_VERSION || state.schemaVersion === V27_STATE_VERSION ||
@@ -133,7 +134,8 @@ export function buildTurnSheet(r: Data, latency: LatencySummary) {
   if (inFlight?.fault && !records(r.jevTraces).some(trace => isV36Trace(trace) &&
       trace.lastEventId === inFlight.humanEventId && trace.attemptNumber === r.queueState?.requestSeq && trace.recoveryKind === inFlight.fault.kind)) {
     const fault = inFlight.fault;
-    add(byId(inFlight.humanEventId), "AI応答試行（未公開・対応未確定）", { version: V36_RUNTIME_VERSION,
+    const version = r.options?.runtimeVersion;
+    add(byId(inFlight.humanEventId), "AI応答試行（未公開・対応未確定）", { version: isV36FamilyRuntimeVersion(version) ? version : V36_RUNTIME_VERSION,
       attemptNumber: r.queueState?.requestSeq, status: "error", recoveryKind: fault.kind, recoveryStage: fault.stage,
       errorCode: fault.code, requestHash: fault.requestHash, limitEvent: { exceeded: fault.exceeded, choiceFields: fault.choiceFields },
       recoveryAttempts: fault.attempts });
@@ -393,7 +395,8 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       ' の処理記録</h3><button type="button" popovertarget="' + detailId + '" popovertargetaction="hide">閉じる</button></div>' +
       '<p class="utterance">' + escape(e.text) + '</p>' + details(row.entries) + '</div>' : empty;
     return '<tr' + id + '><td class="seq">' + escape(e.seq) + '</td><td class="speaker">' +
-      escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
+      escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) +
+      (record.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ? line("版", "v39") : "") + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
       escape(e.text) + (e.origin ? line("由来", e.origin) : "") + '</td><td>' + (candidate || empty) + '</td><td>' + (humanClassification + decision || empty) +
       '</td><td>' + (humanExecution + execution + postStatus + applicationStatus + link || empty) + (row.responseMs === null ? "" : line("応答", Math.round(row.responseMs) + " ms")) +
       '</td><td>' + (timing + decisionTiming + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';

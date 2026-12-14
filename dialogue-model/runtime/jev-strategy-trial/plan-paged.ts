@@ -66,6 +66,7 @@ export function anchorIssueProgress(rows: FullProgress["issueFacts"]) {
     const { attempts, lastDepartureId, attemptCounts, parentCoverage, otherWorkSinceLast, issueId } = trial;
     const latest = attempts.at(-1);
     return { ...row, quoteIds: row.quoteIds.slice(0, 1), trial: { issueId, attemptCounts, parentCoverage, otherWorkSinceLast, lastDepartureId,
+      ...(trial.gap && { gap: trial.gap }), ...(trial.adjustments && { adjustments: trial.adjustments }),
       attempts: attempts.filter(item => item === latest || item.attempt.id === lastDepartureId).map(item => ({ ...item,
         attempt: { ...item.attempt, evidence: item.attempt.evidence.slice(-1) },
       })),
@@ -73,14 +74,24 @@ export function anchorIssueProgress(rows: FullProgress["issueFacts"]) {
   });
 }
 
-/** Keep complete source quotes on assessment pages. A finalist comparison may use anchored excerpts from earlier rounds. */
+/** Keep source quotes on assessment pages. Archived adjustments and finalist comparisons may use marked excerpts. */
 export function quoteTableForScope(quotes: EvidenceTable["quotes"], projected: object, questions: Questions,
   summary = false, current = new Set<string>(), compact = false,
 ) {
-  const cited = planQuoteReferences(projected, questionQuoteReferences(questions));
+  const required = questionQuoteReferences(questions);
+  const cited = planQuoteReferences(projected, new Set(required));
+  // Two archived AI publications can add 24k characters to a single field, which cannot be paged any further.
+  // On an oversized v38 page retain their IDs and mark excerpts. Keep direct evidence and the current exchange verbatim.
+  const archived = new Set<string>();
+  if (compact && "progress" in projected) {
+    const progress = projected.progress as Pick<FullProgress, "issueFacts">;
+    for (const row of progress.issueFacts) for (const pair of row.trial?.adjustments ?? []) {
+      if (pair.attempt && !required.has(pair.attempt.aiQuoteId)) archived.add(pair.attempt.aiQuoteId);
+    }
+  }
   return Object.fromEntries(Object.entries(quotes).filter(([id]) => cited.has(id)).map(([id, quote]) => {
     if (!quote) return [id, quote];
-    if (!summary || current.has(id) || quote.text.length <= 1024) {
+    if ((!summary && !archived.has(id)) || current.has(id) || quote.text.length <= 1024) {
       return [id, compact ? { speaker: quote.speaker, text: quote.text } : quote];
     }
     const characters = Array.from(quote.text);
@@ -140,6 +151,8 @@ export function compactPlanWithEvidence(request: JevChoiceInput, retained: Waiti
       issue: row.issue, quoteIds: saved.anchor ? [saved.anchor.id] : [],
       trial: {
         attemptCounts: row.trial.attemptCounts,
+        ...(row.trial.gap && { gap: row.trial.gap }),
+        ...(row.trial.adjustments && { adjustments: row.trial.adjustments }),
         ...(departure && { lastDeparture: {
           id: departure.id, action: departure.kind, turn: departure.turn, source: row.issue.id,
           ...(departure.kind === "carry" && { destination: departure.destination }),

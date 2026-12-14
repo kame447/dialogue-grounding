@@ -21,7 +21,7 @@ globalThis.Request = class extends NativeRequest {
 const token = 'synthetic-adapter-admin-01234567890123456789';
 const origin = 'https://i139-adapter.invalid';
 // Saved through the researcher settings store; env values are no longer read.
-const protocol = { allowedOrders:[['bypass-enabled','repair-first'],['repair-first']], seedPolicy:'shared', referenceMemory:false,
+const protocol = { allowedOrders:[['bypass-enabled','repair-first'],['repair-first']], seedPolicy:'shared', referenceMemory:true,
   betweenTrials:'none', receptionNumberFormat:'daily_seq3', rotationMode:'relative_pm90',
   figureSelection:{ mode:'custom', figureIds:['F1','F2','F3'] }, figureSetPolicy:'shared' };
 // The protocol version displayed in the management list; approval forms echo it.
@@ -53,7 +53,17 @@ function harness(patch: Record<string, unknown> = {}, settings: 'on' | 'unset' |
     const p = (await index.readReceptionSettings()).protocol;
     shown = { protocolId:p.protocol.protocolId, protocolRevision:String(p.revision), protocolSha256:p.sha256 };
   })();
+  const rejectModel = async () => { modelCalls++; throw Error('unexpected model request'); };
   const env: any = { ADMIN_TOKEN:token,
+    PARTICIPANT_DIALOGUE_PROFILE:'participant_dialogue_v36_jev_strategy',
+    PARTICIPANT_TERRA_PROFILE:'participant_production_usage_v1', PARTICIPANT_TERRA_ENABLED:'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED:'on',
+    PARTICIPANT_AI_PROXY:{
+      participantUsagePolicyV3: async () => ({ schemaVersion:'participant_model_pin_v3',
+        terraModelId:'gpt-6.1-terra', jevModelId:'typesafe/jev-1.14-20261014' }),
+      participantInitialObservationPolicy: async () => 'structured_outputs_v2',
+      participantPolicy:rejectModel, participantUsagePolicy:rejectModel, participantChat:rejectModel,
+      participantChoices:rejectModel, participantUsageChat:rejectModel, participantUsageGeneration:rejectModel, participantUsageChoices:rejectModel,
+    },
     ADMIN_INDEX:{ idFromName:(id:string) => id, get:() => index },
     ADMIN_RATE_LIMIT:{ async limit() { return { success:true }; } }, START_RATE_LIMIT:{ async limit() { return { success:true }; } },
     AI_PROXY:{ async chat() { modelCalls++; throw Error('synthetic test must not call a model'); } },
@@ -101,6 +111,9 @@ test('edge adapter lists real pending revision zero and approves it through auth
   const approved = await h.fetch(adminPost(r.receptionId,'approve',0,confirm(r)));
   assert.equal(approved.status,200); assert.deepEqual(await approved.json(),{ok:true});
   const saved = rec(h,cookie); assert.equal(saved.status,'approved'); assert.deepEqual(saved.plan.order,protocol.allowedOrders[0]);
+  assert.equal(saved.plan.participantDialogueProfile, 'participant_dialogue_v36_jev_strategy');
+  const approvedPage = await (await h.fetch(adminGet())).text();
+  assert.ok(approvedPage.includes('bypass-enabled → repair-first<br>v36_jev_strategy'));
   assert.equal(h.snapshot(cookie)['base:owner:v1'].activeKey,null,'approval never starts a trial');
   const state = await (await h.fetch(new Request(origin+'/api/state',{headers:{Cookie:cookie}}))).json();
   assert.equal(state.reception.status,'ready');

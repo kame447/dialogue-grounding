@@ -10,6 +10,8 @@ import { approveReception, canonicalReceptionProtocolV2, createReception, recept
 import type { ProtocolFigureSelection, ReceptionProtocolV2, ReceptionProtocolV3 } from '../dialogue-model/runtime/v2/reception.ts';
 import { MEMO_LOCAL_EXTRACTION_INSTRUCTIONS } from '../dialogue-model/runtime/local-grounding/extract.ts';
 import { MEMO_AI_PUBLIC_EXTRACTION_INSTRUCTIONS } from '../dialogue-model/runtime/local-grounding/extract-ai.ts';
+import { V36_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { resolveParticipantConfiguration } from '../workers/tangram-experiment/src/participant-configuration.ts';
 
 registerHooks({ resolve(name, context, next) {
   if (name === 'cloudflare:workers') {
@@ -193,7 +195,7 @@ function memory() {
 
 type ChoiceRequest = { criteria: Record<string, string> };
 type Call = { role: 'terra' | 'luna' | 'jev' | 'legacy'; expectedId: string | null; body: any };
-function workerHarness(initialProtocol: ReceptionProtocolV2 | ReceptionProtocolV3, terra = false) {
+function workerHarness(initialProtocol: ReceptionProtocolV2 | ReceptionProtocolV3, profile: 'legacy' | 'legacy-terra' | 'v36' = 'legacy') {
   const storage = memory();
   const calls: Call[] = [];
   let protocol = initialProtocol;
@@ -215,8 +217,13 @@ function workerHarness(initialProtocol: ReceptionProtocolV2 | ReceptionProtocolV
     return String(body.messages.at(-1)?.content).includes('JSON')
       ? JSON.stringify(Object.fromEntries(ownSlots.map(slot => [slot, '合成の名前']))) : generated;
   }
+  const rejectModel = async () => assert.fail('unexpected model call during v36 figure assignment');
   const env = {
-    PARTICIPANT_TERRA_ENABLED: terra ? 'on' : 'off',
+    PARTICIPANT_TERRA_ENABLED: profile === 'legacy' ? 'off' : 'on',
+    ...(profile === 'v36' && {
+      PARTICIPANT_DIALOGUE_PROFILE: V36_PARTICIPANT_PROFILE,
+      PARTICIPANT_TERRA_PROFILE: 'participant_production_usage_v1', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
+    }),
     PARTICIPANT_TERRA_LIMITS_JSON: JSON.stringify(oldLimits),
     V2_UTTERANCE_STYLE: 'concise',
     ADMIN_TOKEN: adminToken, ADMIN_RATE_LIMIT: rate,
@@ -230,6 +237,19 @@ function workerHarness(initialProtocol: ReceptionProtocolV2 | ReceptionProtocolV
     } },
     PARTICIPANT_AI_PROXY: {
       async participantPolicy() { return { ...pin }; },
+      ...(profile === 'v36' && {
+        participantUsagePolicyV3: async () => ({ schemaVersion: 'participant_model_pin_v3',
+          terraModelId: pin.terraModelId, jevModelId: pin.jevModelId }),
+        participantInitialObservationPolicy: async () => 'structured_outputs_v2',
+        participantUsagePolicy: rejectModel, participantUsageChat: rejectModel,
+        participantUsageChoices: rejectModel,
+        async participantUsageGeneration(body: any, expectedId: string) {
+          calls.push({ role: 'terra', expectedId, body });
+          // The trials go straight to final submission, with no agreed names.
+          const { ownLedger } = JSON.parse(body.messages[1].content);
+          return chat(pin.terraModelId, JSON.stringify(Object.fromEntries(ownSlots.map(slot => [slot, ownLedger[slot].name]))));
+        },
+      }),
       async participantChat(body: any, expectedId: string) {
         const visual = body.purpose === 'visual_observation';
         calls.push({ role: visual ? 'terra' : 'luna', expectedId, body });
@@ -246,7 +266,8 @@ function workerHarness(initialProtocol: ReceptionProtocolV2 | ReceptionProtocolV
           analytic: { shapes: ['細長い輪郭'], composition: '辺がつながる', relations: [] }, unknowns: [],
         })) }));
       },
-      async participantChoices(body: { questions: Record<string, ChoiceRequest> }, expectedId: string) {
+      async participantChoices(payload: unknown, expectedId: string) {
+        const body = payload as { questions: Record<string, ChoiceRequest> };
         calls.push({ role: 'jev', expectedId, body });
         const reobserve = targeted && Object.hasOwn(body.questions.action?.criteria ?? {}, 'request_observation');
         if (reobserve) targeted = false;
@@ -288,6 +309,20 @@ function workerHarness(initialProtocol: ReceptionProtocolV2 | ReceptionProtocolV
       return json(await request('/api/reception', undefined, { method: 'POST' }));
     },
     approve(shown = approval(protocol)) { return session.adminApproveReception(shown); },
+    async saveLegacyApproval() {
+      // Recreate the plan stored before new approvals required a selectable dialogue profile.
+      assert.notEqual(profile, 'v36');
+      const { participant } = await resolveParticipantConfiguration(env, protocol);
+      const shown = approval(protocol);
+      await storage.transaction(async tx => {
+        const approved = await approveReception(await tx.get('reception:v1'), {
+          ...shown, protocol, expected: shown.protocol, ...participant,
+          approvedAt: new Date().toISOString(), randomSeed: () => crypto.getRandomValues(new Uint32Array(1))[0],
+        });
+        await tx.put({ 'reception:v1': approved });
+      });
+      return reception();
+    },
     async start(previous?: string) {
       return request('/api/start', { version: 2, expectedReceptionRevision: (await reception()).revision,
         ...(previous ? { expectedRecordId: previous } : {}) });
@@ -324,13 +359,15 @@ for (const [policy, selection, assigned] of [
 ] as const) {
   test('approval freezes ' + policy + ' figure selection, placement and rotation in both public Worker trials', async () => {
     const initial = v3(selection, policy, { rotationMode: 'relative_0' });
-    const h = workerHarness(initial);
+    const h = workerHarness(initial, 'v36');
     participantOnly(await h.receive());
     const stale = approval(initial);
     h.setProtocol(v3(selection, policy, { revision: 2, rotationMode: 'relative_0' }));
     await assert.rejects(h.approve(stale), { code: 'protocol_changed' });
     const approved = await h.approve();
     const locked = approved.plan;
+    assert.equal(locked.participantDialogueProfile, V36_PARTICIPANT_PROFILE);
+    assert.equal(h.calls.length, 0);
     assert.deepEqual(locked.trials.map((trial: any) => trial.figureSelection.figureIds), assigned);
     h.setProtocol(v3({ mode: 'preset', setId: 'bank-set-d' }, 'shared', { revision: 3, rotationMode: 'relative_pm90' }));
     let previous: string | undefined;
@@ -372,7 +409,7 @@ for (const [policy, selection, assigned] of [
 test('a saved pre-bank Worker trial still restores the same scene and keeps the legacy record shape', async () => {
   const h = workerHarness(v2);
   await h.receive();
-  const admitted = await h.approve();
+  const admitted = await h.saveLegacyApproval();
   assert.equal(admitted.plan.schemaVersion, 'reception_plan_v2');
   const before = await json(await h.start());
   const id = before.trial.sessionId;
@@ -432,9 +469,9 @@ test('the figure catalogue is researcher-only and renders the 30 figures, the ne
 });
 
 test('Terra observes the approved custom AI board, reuses only its memo and preserves both pinned condition limits', async () => {
-  const h = workerHarness(v3(custom), true);
+  const h = workerHarness(v3(custom), 'legacy-terra');
   await h.receive();
-  const approved = await h.approve();
+  const approved = await h.saveLegacyApproval();
   assert.deepEqual(approved.plan.participantModelPin, pin);
   assert.deepEqual(approved.plan.participantLimits, oldLimits);
   assert.deepEqual(h.calls.slice(), [], 'the old capped plan does not preobserve');
@@ -498,9 +535,9 @@ test('Terra observes the approved custom AI board, reuses only its memo and pres
 });
 
 test('a mismatched Terra return cannot open a bank trial', async () => {
-  const h = workerHarness(v3(custom), true);
+  const h = workerHarness(v3(custom), 'legacy-terra');
   await h.receive();
-  await h.approve();
+  await h.saveLegacyApproval();
   h.mismatchTerra();
   const denied = await h.start();
   assert.equal(denied.status, 409);
@@ -510,9 +547,9 @@ test('a mismatched Terra return cannot open a bank trial', async () => {
 
 
 test('a different random set at the same placement seed gets a fresh private Terra observation', async () => {
-  const h = workerHarness(v3({ mode: 'seeded_random', selectionSeed: 41 }, 'per_trial'), true);
+  const h = workerHarness(v3({ mode: 'seeded_random', selectionSeed: 41 }, 'per_trial'), 'legacy-terra');
   await h.receive();
-  const approved = await h.approve();
+  const approved = await h.saveLegacyApproval();
   const [first, next] = approved.plan.trials;
   assert.equal(first.seed, next.seed);
   const started = await json(await h.start());

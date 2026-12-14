@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { createHash } from 'node:crypto';
+import { createReceptionAdminPort, createReceptionSettingsPort } from '../workers/tangram-experiment/src/admin/reception-adapter.ts';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -48,6 +49,64 @@ test('unsaved settings are a normal state: no protocol, mode unset', async () =>
   const s = settings.validateReceptionSettings(clone(await index.readReceptionSettings()));
   assert.deepEqual(s, { protocol: null, mode: { value: 'unset', revision: 0 } });
   assert.deepEqual(await index.receptionProtocolHistory(), []);
+});
+
+test('dialogue profile CAS is independent, preserves history, and changes the reception list version', async () => {
+  const { index, storage } = fresh();
+  const port = createReceptionSettingsPort(index);
+  const list = createReceptionAdminPort({ index, owner: () => null, readSettings: () => index.readReceptionSettings() });
+  const env = { PARTICIPANT_DIALOGUE_PROFILE: 'participant_dialogue_v36_jev_strategy' };
+  assert.equal(settings.withDialogueProfileOverride(env), env);
+  assert.equal((await index.saveReceptionProtocol({ expectedRevision: 0, fields: fields() })).ok, true);
+  assert.equal((await index.saveReceptionPostGenerationCheck({ expectedRevision: 0, value: 'on' })).ok, true);
+  const before = await port.read();
+  assert.equal(Object.hasOwn(before, 'dialogueProfile'), false);
+  assert.equal(Object.hasOwn(await list.protocol(), 'dialogueProfile'), false);
+  const version = await list.version!(null);
+  const value = 'participant_dialogue_v39_jev_strategy';
+  const first = await Promise.all([0, 1].map(() => port.saveDialogueProfile!({ expectedRevision: 0, value })));
+  assert.deepEqual(first, [{ ok: true }, { ok: false, error: 'conflict' }]);
+  const saved = await port.read();
+  assert.deepEqual(saved, { ...before, dialogueProfile: saved.dialogueProfile });
+  const entry = saved.dialogueProfile!;
+  assert.equal(entry.revision, 1);
+  assert.equal(entry.value, value);
+  assert.deepEqual(storage.raw.get('reception-dialogue-profile:current'), entry);
+  assert.deepEqual(storage.raw.get('reception-dialogue-profile:rev:0000000001'), entry);
+  const status = await list.protocol();
+  assert.ok(status.configured);
+  assert.deepEqual(status.dialogueProfile, entry);
+  assert.notDeepEqual(await list.version!(null), version);
+  assert.equal(settings.withDialogueProfileOverride(env, entry).PARTICIPANT_DIALOGUE_PROFILE, value);
+  const snapshot = storage.snapshot();
+  for (const bad of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy', 'v38', 'participant_dialogue_v35_jev_strategy', 'default ', null, true, undefined]) {
+    assert.deepEqual(await index.saveReceptionDialogueProfile({ expectedRevision: 1, value: bad }), { ok: false, error: 'invalid' });
+  }
+  for (const bad of [undefined, null, { ...entry, extra: true }, { ...entry, value: 'invalid' }, { ...entry, revision: 0 }]) {
+    assert.throws(() => settings.validateReceptionSettings({ protocol: null, mode: before.mode, dialogueProfile: bad }), broken);
+  }
+  assert.deepEqual(storage.snapshot(), snapshot);
+  assert.deepEqual(await port.saveDialogueProfile!({ expectedRevision: 1, value: 'participant_dialogue_v36_jev_strategy' }), { ok: true });
+  assert.deepEqual(settings.withDialogueProfileOverride(env, (await port.read()).dialogueProfile), env);
+  assert.equal(settings.withDialogueProfileOverride(env, { ...entry, value: 'default' }), env);
+  assert.deepEqual(storage.raw.get('reception-dialogue-profile:rev:0000000001'), entry);
+  assert.equal(storage.raw.get('reception-dialogue-profile:rev:0000000002').value, 'participant_dialogue_v36_jev_strategy');
+});
+
+test('missing or inconsistent dialogue profile records never fall back to the environment', async () => {
+  const current = 'reception-dialogue-profile:current', history = 'reception-dialogue-profile:rev:0000000001';
+  for (const damage of [current, history, 'mismatch', 'invalid']) {
+    const { index, storage } = fresh();
+    const value = 'participant_dialogue_v36_jev_strategy';
+    const legacy = { revision: 1, value: 'participant_dialogue_v37_jev_strategy', savedAt: new Date(0).toISOString() };
+    storage.set(current, legacy);
+    storage.set(history, legacy);
+    assert.deepEqual((await index.readReceptionSettings()).dialogueProfile, legacy);
+    if (damage === current || damage === history) storage.remove(damage);
+    else storage.set(current, { ...storage.raw.get(current), value: damage === 'invalid' ? 'unknown' : 'default' });
+    await assert.rejects(index.readReceptionSettings(), broken);
+    assert.deepEqual(await index.saveReceptionDialogueProfile({ expectedRevision: 1, value }), { ok: false, error: 'unavailable' });
+  }
 });
 
 test('post-generation checking is revisioned separately from protocol and reception availability', async () => {

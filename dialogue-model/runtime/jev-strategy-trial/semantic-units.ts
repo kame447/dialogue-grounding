@@ -2,6 +2,7 @@ import type { PublicTurn } from "../v26/contract.ts";
 import type { QuoteRef } from "./evidence.ts";
 import { textBoundary, windowTerraHistory } from "./terra-history-window.ts";
 import type { HistoryMessage } from "./terra-history-window.ts";
+import type { V38Context } from "./v38-variant.ts";
 
 type SemanticSource = "terra" | "fallback_sentence_split";
 export type SemanticUnit = QuoteRef & Readonly<{
@@ -24,11 +25,13 @@ function unit(turn: HumanTurn, start: number, end: number, source: SemanticSourc
   return { id: `q_${turn.turn}_${start}_${end}`, turn: turn.turn, speaker: turn.speaker, start, end, text: turn.text.slice(start, end), kind, source };
 }
 
-export function buildSemanticPrompt(turn: HumanTurn, history: readonly PublicTurn[], options: SemanticUnitOptions = {}) {
+export function buildSemanticPrompt(turn: HumanTurn, history: readonly PublicTurn[], options: SemanticUnitOptions = {}, v38?: V38Context) {
   const limit = boundedInteger(options.maxPromptChars ?? 20_000, 1, 20_000);
   const maxUnits = boundedInteger(options.maxUnits ?? 5, 1, 1000);
   const instructions = [
-    "最新の相手の発話を、独立した意味のまとまりに分けます。異議・直接の依頼・質問・説明は区別してください。",
+    v38
+      ? "最新の相手の発話を、別々に判断したり返答したりできる論点ごとに分けます。同じ図形でも独立した点や別の点への依頼は分け、同じ点の説明・理由・言い換え・質問は続いていれば一つにまとめてください。別の点を挟む箇所は離れたまま引用し、応答だけの発話もそのまま残してください。"
+      : "最新の相手の発話を、独立した意味のまとまりに分けます。異議・直接の依頼・質問・説明は区別してください。",
     "過去の公開対話は文脈です。引用は最新の発話だけから取り、原文どおりにコピーしてください。",
     `最大 ${maxUnits} 件。重複しない範囲を JSON {"units":[{"start":0,"end":1,"text":"…"}]} だけで返してください。start と end は UTF-16 の位置で、end は範囲外側です。`,
   ].join("\n");
@@ -81,10 +84,11 @@ export function fallbackSemanticUnits(turn: HumanTurn, options: SemanticUnitOpti
     .map(([start, end]) => unit(turn, start, end, "fallback_sentence_split"));
 }
 
-export async function extractSemanticUnits(turn: HumanTurn, history: readonly PublicTurn[], port: SemanticExtractionPort, options: SemanticUnitOptions = {}) {
+export async function extractSemanticUnits(turn: HumanTurn, history: readonly PublicTurn[], port: SemanticExtractionPort,
+  options: SemanticUnitOptions = {}, v38?: V38Context) {
   const retries = boundedInteger(options.retries ?? 1, 0, 10);
   const timeoutMs = boundedInteger(options.timeoutMs ?? 3_000, 1, 60_000);
-  const prompt = turn.text.trim() ? buildSemanticPrompt(turn, history, options) : null;
+  const prompt = turn.text.trim() ? buildSemanticPrompt(turn, history, options, v38) : null;
   function result(units: SemanticUnit[], source: SemanticSource, attempts: number) {
     return { units, source, attempts, guard: turn.text.trim() ? unit(turn, 0, turn.text.length, source, "whole_utterance_guard") : null };
   }

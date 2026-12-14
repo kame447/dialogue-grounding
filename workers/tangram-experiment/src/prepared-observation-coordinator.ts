@@ -4,7 +4,8 @@ import { ParticipantUsageLedger } from '../../../dialogue-model/runtime/web/part
 import { resolveParticipantConfiguration } from './participant-configuration.ts';
 import type { ParticipantConfigurationEnv } from './participant-configuration.ts';
 import { preparedObservationPoolKey, prepareObservationBundle, validatePreparedObservationBundle } from './prepared-observation-recipe.ts';
-import { usesSupportedFigures } from './admin/reception-settings.ts';
+import { selectableSetting, usesSupportedFigures } from './admin/reception-settings.ts';
+import { V39_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
 import { rotationMemoryFor } from './rotation-memory-source.ts';
 import type { ReceptionSettings } from './admin/reception-settings.ts';
 import type { PreparedObservationPoolStatus } from './admin/prepared-observation-port.ts';
@@ -36,11 +37,13 @@ export class PreparedObservationCoordinator {
   private async context() {
     const settings = await this.options.readSettings(), protocol = settings.protocol?.protocol;
     // Observation stock is prepared only for supported new reception allocations.
-    if (!protocol || !protocol.referenceMemory || !usesSupportedFigures(protocol) || this.options.env.PARTICIPANT_TERRA_ENABLED !== 'on' ||
+    const selected = selectableSetting(settings.dialogueProfile, this.options.env.PARTICIPANT_DIALOGUE_PROFILE);
+    if (!selected || selected.value === V39_PARTICIPANT_PROFILE ||
+        !protocol || !protocol.referenceMemory || !usesSupportedFigures(protocol) || this.options.env.PARTICIPANT_TERRA_ENABLED !== 'on' ||
         this.options.env.PARTICIPANT_TERRA_PROFILE !== PARTICIPANT_PRODUCTION_PROFILE) {
       return { settings, supported: false as const, specs: [] as PreparedPoolSpec[], proxy: undefined };
     }
-    const { participant, proxy } = await resolveParticipantConfiguration(this.options.env, protocol);
+    const { participant, proxy } = await resolveParticipantConfiguration(this.options.env, protocol, selected.value);
     // A new reception reads the rotation-memory bundle at its start and claims no stock, so nothing is prepared for it. Approval reads the same rule.
     if (rotationMemoryFor(participant, protocol.referenceMemory)) {
       return { settings, supported: false as const, specs: [] as PreparedPoolSpec[], proxy: undefined };
@@ -56,7 +59,8 @@ export class PreparedObservationCoordinator {
   private async isCurrent(context: Awaited<ReturnType<PreparedObservationCoordinator['context']>>, tx: PreparedPoolTransaction) {
     const current = await this.options.readSettings(tx);
     return !!current.protocol && current.protocol.sha256 === context.settings.protocol?.sha256 &&
-      current.protocol.revision === context.settings.protocol?.revision;
+      current.protocol.revision === context.settings.protocol?.revision &&
+      current.dialogueProfile?.revision === context.settings.dialogueProfile?.revision;
   }
 
   private async enqueue(context: Awaited<ReturnType<PreparedObservationCoordinator['context']>>) {

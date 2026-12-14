@@ -10,9 +10,13 @@ import { projectComparisonForPlan, projectComparisonForRecognition } from "./com
 import type { ComparisonRecognition } from "./comparison.ts";
 import { V34_MEMORY_VERSION, V34_RUNTIME_VERSION, V34_STATE_VERSION } from "./contract.ts";
 import { buildEvidenceTable } from "./evidence.ts";
+import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
+import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
 import { captureGeneration, readTrialGeneration } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
+import type { V38Context } from "./v38-variant.ts";
+import type { V38Judgment } from "./transition-v38.ts";
 import { issuePlanId } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import { projectExecution } from "./intervention.ts";
@@ -20,9 +24,12 @@ import type { ExecutedIssue, ExecutionPlan, ProjectedExecution } from "./interve
 import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { applyTrialUpdates, createTrialMemory } from "./memory.ts";
 import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } from "./memory.ts";
-import { applyNamingChoices, namingSourceIds, recordNamingGrounds } from "./naming.ts";
+import { applyNamingChoices, currentNamingAgreement, namingSourceIds, recordHumanProposalChoices, recordNamingGrounds,
+  repeatsHumanProposal } from "./naming.ts";
 import type { NamingAuthority } from "./naming.ts";
+import { applyRelatedNaming, settleNaming } from "./naming-v38.ts";
 import { preparePlan } from "./plan.ts";
+import type { ObserveV39Opportunities } from "./v39-contract.ts";
 import type { DecodedPlan, PlanStateMode, PreparedPlan } from "./plan.ts";
 import { pagePlanDetails, pagePlanRoute } from "./plan-paged.ts";
 import { assertJevLimits, boundedJevAnswers, checkedJevAnswers, jevLimitEvent, jevRequestHash } from "./jev-limit-guard.ts";
@@ -43,11 +50,13 @@ export type TrialTurnState = Readonly<{
   turn: number;
   memory: TrialMemory;
   attention: Attention | null;
+  /** A figure selected by the plan can differ from the focus before the reply. */
+  destinationFigure?: FigureId;
   referents: ReferentSnapshot;
   observationMemo: ObservationMemo;
   publicTopics: readonly PublicTopic[];
 }>;
-export type TrialTurnInput = Readonly<{
+type TrialTurnBaseInput = Readonly<{
   task: string;
   publicTurns: readonly PublicTurn[];
   prior?: TrialMemory;
@@ -55,9 +64,12 @@ export type TrialTurnInput = Readonly<{
   previousReferents?: ReferentSnapshot;
   priorState?: TrialTurnState;
   publicEvidence?: TrialPublicEvidence;
-  semanticUnits?: readonly SemanticUnit[];
   signal?: AbortSignal;
 }>;
+export type TrialTurnInput = TrialTurnBaseInput & (
+  | Readonly<{ extractionVersion?: never; semanticUnits?: readonly SemanticUnit[] }>
+  | Readonly<{ extractionVersion: typeof EXTRACTION_CONTRACT_VERSION; semanticUnits: readonly CandidateHumanUnit[] }>
+);
 export type TrialRecognitionMaterial = Readonly<{
   task: string;
   publicTurns: readonly PublicTurn[];
@@ -79,6 +91,7 @@ export type TrialTurnPorts = Readonly<{
 export type PreparedTurn = Readonly<{
   prestageRequest: JevChoiceInput;
   prestageAnswers: unknown;
+  prestagePaging?: Omit<Awaited<ReturnType<typeof boundedJevAnswers>>, "answers">;
   /** Present only when open issues exceeded the question limit and were sorted by a separate call first. */
   triage?: Readonly<{ requests: readonly JevChoiceInput[]; answers: unknown }>;
   recognition: PrestageResult;
@@ -88,16 +101,17 @@ export type PreparedTurn = Readonly<{
   namingAuthority: NamingAuthority;
   progress: ProgressFacts;
   progressSha256: string;
-  generationContext: GenerationContext;
+  generationContext: GenerationContext & Readonly<{ agreedFixes?: boolean }>;
   observation: OwnObservationFact;
   attentionChange: ReturnType<typeof describeAttentionChange>;
   prior: TrialMemory;
   previousAttention: Attention | null;
+  previousDestination?: FigureId;
   previousReferents: ReferentSnapshot;
   approvalSha256: string;
   priorPublicTopics: readonly PublicTopic[];
 }>;
-type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "previousAttention" |
+type StageMemory = Pick<PreparedTurn, "recognition" | "progress" | "prior" | "previousAttention" | "previousDestination" |
   "previousReferents" | "priorPublicTopics" | "approvalSha256">;
 export type PreparedTrialCheckpoint = StageMemory & Readonly<{ observationMemo: ObservationMemo }>;
 type StagedTurn = StageMemory & Pick<PreparedTurn, "plan" | "generationContext">;
@@ -153,6 +167,103 @@ function ownFact(figureId: FigureId, issue: string, turn: number, fits: readonly
   };
 }
 
+// Research-only projections. Keep selected labels and references, never the prompt, reasoning or a second transcript.
+export function v38ChoiceLabels(answers: unknown) {
+  return Object.fromEntries(Object.entries(answers ?? {}).flatMap(([field, value]) =>
+    value && typeof value === "object" && "choice" in value && typeof value.choice === "string" ? [[field, value.choice]] : []));
+}
+
+export function v38PrestageTrace(prepared: PreparedTurn) {
+  const { recognition, triage, observation, prestageAnswers, planStateMode } = prepared;
+  const { evidence } = recognition;
+  return {
+    status: recognition.status, planStateMode,
+    ...(prepared.prestagePaging && { paging: prepared.prestagePaging }),
+    ...(triage && { triage: v38ChoiceLabels(triage.answers), triagePages: triage.requests.length }),
+    choices: v38ChoiceLabels(prestageAnswers),
+    candidates: evidence.localIssues.map(({ id, quoteId }) => ({ id, quoteId })),
+    existing: evidence.existingIssues.map(({ id, figures, evidence }) => ({ id, figures, evidence })),
+    links: evidence.links,
+    ...(recognition.status === "ok" && {
+      newIssues: recognition.newIssues.map(issue => ({ ...issue,
+        issueId: issuePlanId({ kind: "local", id: issue.id }, evidence.throughTurn) })),
+      attention: recognition.attention, referents: recognition.referents, judgments: recognition.judgments,
+      requests: recognition.requests, replies: recognition.replies, resolutions: recognition.resolutions,
+      parentCoverage: recognition.parentCoverage, reobserve: recognition.reobserve,
+    }),
+    observation: observation.status === "updated" ? {
+      status: observation.status, updates: observation.updates.map(({ id, triggerQuoteIds }) => ({ id, triggerQuoteIds,
+        // Reference the append-only entry instead of copying its question and observation.
+        index: (prepared.generationContext.observationMemo.figures.find(row => row.id === id)?.reobservations.length ?? 0) - 1 })),
+    } : observation,
+  };
+}
+
+export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution) {
+  const { plan, frame, branch, inactive } = selected;
+  const { execution } = projection;
+  const issue = ({ subject, action }: DecodedPlan["plan"]["issues"][number] | ExecutedIssue) => ({
+    id: subject.id, figures: subject.figures, evidence: subject.evidence,
+    ...(subject.gap !== undefined && { gap: subject.gap }),
+    ...(subject.targetUncertain !== undefined && { targetUncertain: subject.targetUncertain }), action,
+  });
+  const movement = (root: ExecutionPlan["root"]) => root.kind === "advance"
+    ? root.destination.kind === "partner_choice" ? "prompt_partner_choice" : "start_independent_work"
+    : root.kind;
+  const { arrival } = plan;
+  const after = execution.arrival;
+  return {
+    plan: {
+      frame, branch, inactive, root: plan.root, movement: movement(plan.root),
+      ...(plan.destinationSubject && { destinationIssueId: plan.destinationSubject.id }),
+      issues: plan.issues.map(issue), ...(plan.severity && { severity: plan.severity }), close: plan.close, confirmDirection: plan.confirmDirection,
+      arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
+    },
+    execution: {
+      root: execution.root, movement: movement(execution.root),
+      ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
+      issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
+      arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
+    },
+  };
+}
+
+type SettlementState = {
+  judgments: readonly { turnIndex: number; lastEventId: string; status: string;
+    jevTurn: { attemptNumber: number }; aiPublic: { aiSeq: number }; extractionFailure?: string }[];
+  trialState: TrialTurnState | null;
+};
+
+/** Join only queue commits to the public event. Prompting, starting work and free boundaries are rated offline. */
+export function settleV38Publications<T extends { status: string; turnIndex: number | null; lastEventId: string | null;
+  attemptNumber: number; publication?: unknown }>(traces: readonly T[], state: SettlementState) {
+  const commits = new Map(state.judgments.filter(row => row.status === "committed").map(row => [row.jevTurn.attemptNumber, row]));
+  const memory = state.trialState?.memory;
+  const attempts = new Map<number, { issueId: string; attemptId: string }[]>();
+  for (const issue of memory?.issues ?? []) for (const attempt of issue.attempts) {
+    const rows = attempts.get(attempt.turn) ?? [];
+    rows.push({ issueId: issue.id, attemptId: attempt.id });
+    attempts.set(attempt.turn, rows);
+  }
+  function publicReference(commit: SettlementState["judgments"][number]) {
+    const turn = commit.aiPublic.aiSeq;
+    return {
+      eventId: `event-${turn}`, attemptNumber: commit.jevTurn.attemptNumber, attempts: attempts.get(turn) ?? [],
+      agreements: memory?.naming.agreements.filter(row => row.turn === turn).map(({ proposal, mode, evidenceQuoteId }) =>
+        ({ figureId: proposal.figureId, name: proposal.name, proposedBy: proposal.proposedBy,
+          proposalQuoteId: proposal.quoteId, mode, evidenceQuoteId })) ?? [],
+      ...(commit.extractionFailure && { extractionFailure: commit.extractionFailure }),
+    };
+  }
+  type Settled = Omit<T, "publication"> & { publication?: ReturnType<typeof publicReference> };
+  return traces.map<Settled>(({ publication: _previous, ...trace }) => {
+    const commit = commits.get(trace.attemptNumber);
+    if (trace.status !== "committed" || !commit || trace.turnIndex !== commit.turnIndex || trace.lastEventId !== commit.lastEventId) return trace;
+    commits.delete(trace.attemptNumber);
+    return { ...trace, publication: publicReference(commit) };
+  });
+}
+
 function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published: PublicTurn, generated: TrialGenerationOutput): TrialTurnState {
   const { prior, recognition, generationContext } = prepared;
   const { evidence } = recognition;
@@ -179,7 +290,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   function addAttempt(issueId: string, action: Omit<Extract<TrialAttempt, { kind: "hold" }>, "id" | "turn" | "evidence"> |
     Omit<Extract<TrialAttempt, { kind: "carry" }>, "id" | "turn" | "evidence"> |
     Readonly<{ kind: "practical"; origin: TrialOrigin }> |
-    Readonly<{ kind: "in_progress" | "repair_now" | "consult" | "revisit" | "observation" }>,
+    Readonly<{ kind: "in_progress"; origin?: TrialOrigin }> |
+    Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation"; executedAs?: TrialAttempt["executedAs"] }>,
   quoteIds: readonly QuoteId[]): void {
     attempts.push({ issueId, attempt: { id: `attempt_${turn}_${attempts.length + 1}`, turn, evidence: quoteIds, ...action } });
   }
@@ -192,7 +304,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   function record({ subject, action }: ExecutedIssue): void {
     if (action.kind === "no_issue" || action.kind === "unrelated_this_turn") return;
     const { id, figures, point, evidence: sources } = subject;
-    if (subject.ref.kind === "local") newIssues.set(id, { id, figures, point, evidence: sources, ...(subject.gap && { gap: subject.gap }) });
+    if (subject.ref.kind === "local") newIssues.set(id, { id, figures, point, evidence: sources,
+      ...(subject.gap && { gap: generationContext.v38 && subject.targetUncertain ? { ...subject.gap, targetUncertain: true } : subject.gap }) });
     if ((action.kind === "hold" && action.origin.kind === "ai") || action.kind === "repair_now" || action.kind === "repair_before_revisit" || action.kind === "practical") raised.add(id);
     if (action.kind === "resolve") {
       resolutions.push({ issueId: id, resolution: { turn, evidence: action.evidence } });
@@ -210,7 +323,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
         action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
     } else if (action.kind === "repair_now" || action.kind === "repair_before_revisit" || action.kind === "confirm_request") {
       const extra = action.kind === "confirm_request" ? action.quoteId : "correctBefore" in action ? action.correctBefore : undefined;
-      addAttempt(id, { kind: "repair_now" }, extra ? [...sources, extra] : sources);
+      addAttempt(id, { kind: "repair_now", ...(generationContext.v38 && action.kind !== "repair_now" && { executedAs: action.kind }) },
+        extra ? [...sources, extra] : sources);
     } else if (action.kind === "practical") {
       addAttempt(id, action, action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
     } else if (action.kind === "consult" || action.kind === "in_progress") {
@@ -223,21 +337,37 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     if (local && !newIssues.has(destinationId)) {
       newIssues.set(destinationId, {
         id: destinationId, point: evidence.quotes[local.quoteId]!.text, figures: local.figures ?? [], evidence: local.evidence,
-        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect },
+        gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect,
+          ...(generationContext.v38 && local.gapLabel && { gapLabel: local.gapLabel }),
+          ...(generationContext.v38 && local.figures === null && { targetUncertain: true }) },
       });
     }
   }
   if (destinationId && (prior.issues.some(issue => issue.id === destinationId) || newIssues.has(destinationId))) {
     const sources = root.kind === "human" ? root.origin.evidence : [];
-    addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress" }, sources);
+    addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
+      ...(generationContext.v38 && root.kind === "human" && { origin: root.origin }) }, sources);
   }
   if (execution.arrival?.kind === "issue") record(execution.arrival.issue);
 
   let naming = recordNamingGrounds(prior.naming, evidence, evidence.namingGrounds);
   naming = applyNamingChoices(naming, execution.naming, turn);
-  if (generated.recordedProposal) {
-    const { figure, name } = generated.recordedProposal;
-    const start = published.text.indexOf(name);
+  const { agreedFixes } = generationContext;
+  if (agreedFixes) {
+    naming = recordHumanProposalChoices({ prior: prior.naming, ledger: naming, choices: execution.naming, evidence, publishedTurn: turn,
+      figures: generationContext.own.ownAnchors.map(({ id }) => id), adoption: generated.recordedAdoption, v38: !!generationContext.v38 });
+  }
+  const related = generationContext.v38 ? applyRelatedNaming(naming, execution.naming, turn, prior, resolutions) : null;
+  if (related) naming = related.ledger;
+  // Check a provisional proposal before adding it to the ledger. Publication also checks
+  // whether the ledger actually accepted it (e.g. a repeat of the human's name).
+  const report = generationContext.v38 && generated.recordedProposal
+    ? settleNaming(generated, naming, execution.naming, turn).recordedProposal : generated.recordedProposal;
+  if (report && (!agreedFixes || !currentNamingAgreement(naming, report.figure) &&
+      !repeatsHumanProposal(naming, evidence, report.name, generationContext.v38 ? report.figure : undefined))) {
+    const { figure, name } = report;
+    const quoted = agreedFixes ? published.text.indexOf(`「${name}」`) : -1;
+    const start = quoted >= 0 ? quoted + 1 : published.text.indexOf(name);
     const source = `q_${turn}_${start}_${start + name.length}` as const;
     const latest = buildEvidenceTable({ publicTurns: [published], namingGrounds: [{ figureId: figure, name, source }] });
     naming = recordNamingGrounds(naming, latest, latest.namingGrounds);
@@ -247,6 +377,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     approvalSha256: prepared.approvalSha256,
     turn,
     attention: recognition.status === "ok" ? recognition.attention : prepared.previousAttention,
+    ...(generationContext.v38 && destination?.kind === "figure" && { destinationFigure: destination.figureId }),
     referents: recognition.status === "ok" ? recognition.referents : prepared.previousReferents,
     observationMemo: generationContext.observationMemo,
     publicTopics: destination?.kind === "public_topic" ? [...prepared.priorPublicTopics, destination] : prepared.priorPublicTopics,
@@ -254,8 +385,9 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       newIssues: [...newIssues.values()].map(issue => issue.gap?.origin === "suspected" && raised.has(issue.id)
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
-      attempts, resolutions, parentCoverage: execution.parentCoverage,
+      attempts, resolutions, parentCoverage: related ? [...execution.parentCoverage, ...related.coverage] : execution.parentCoverage,
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
+      ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
     }),
   };
 }
@@ -266,15 +398,19 @@ export function createTrialTurns(
   }, ports: TrialTurnPorts,
   {
     namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
-    disableAutoMerge = false, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
+    disableAutoMerge = false, agreedFixes, v38, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
   }: Readonly<{
     namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
+    agreedFixes?: boolean;
+    /** Next-version (v38) behaviour; it builds on v37's agreed fixes. */
+    v38?: V38Context;
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
     comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
     jevCallCache?: JevCallCache;
   }> = {},
 ) {
   const { own, approval } = trial;
+  if (v38 && !agreedFixes) throw new TypeError("invalid_v38_options");
   const comparisonFor = (memo: ObservationMemo) => comparisonFromMemo?.(memo) ?? trial.comparisonIndex;
   const figures = own.ownAnchors.map(({ id }) => id);
 
@@ -297,7 +433,7 @@ export function createTrialTurns(
     const extract = ports.extractSemanticUnits;
     return (await Promise.all(human.map(async turn => {
       if (!extract) return fallbackSemanticUnits(turn, semanticOptions);
-      const result = await extractSemanticUnits(turn, turns, extract, { ...semanticOptions, signal });
+      const result = await extractSemanticUnits(turn, turns, extract, { ...semanticOptions, signal }, v38);
       return result.guard ? [...result.units, result.guard] : result.units;
     }))).flat();
   }
@@ -305,6 +441,7 @@ export function createTrialTurns(
   function checkpointTurn(prepared: StagedTurn): PreparedTrialCheckpoint {
     const { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256 } = prepared;
     return { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256,
+      ...(prepared.previousDestination && { previousDestination: prepared.previousDestination }),
       observationMemo: prepared.generationContext.observationMemo };
   }
 
@@ -316,16 +453,19 @@ export function createTrialTurns(
     const referents = recognition.status === "ok" ? Object.values(recognition.referents.values).flatMap(values => values ?? []) : [];
     const comparisonIndex = comparisonFor(observationMemo);
     const comparison = projectComparisonForPlan(comparisonIndex, { referents, destinationFigures: figures });
-    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode });
+    const plan = preparePlan({ task, figures, recognition, memory: prior, comparison, progress, priorPublicTopics, publicTurns, namingAuthority, planStateMode,
+      ...(v38 && { previousFocus: saved.previousDestination ?? saved.previousAttention?.center }),
+      ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }) });
     return { ...saved, plan,
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
+        ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(historyLimits && { historyLimits }) } };
   }
 
   async function prepareTurn(input: TrialTurnInput): Promise<PreparedTurn> {
     const publicTurns = verifiedInput(input.publicTurns);
     const { task, signal } = input;
-    const prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
+    let prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
       issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn) ||
@@ -346,8 +486,10 @@ export function createTrialTurns(
     }
     const recognitionComparison = projectComparisonForRecognition(comparisonFor(observationMemo));
     const localMaterial: TrialRecognitionMaterial = { publicTurns, task, own, observationMemo, comparison: recognitionComparison };
-    const semanticUnits = input.semanticUnits ?? (ports.extractSemanticUnits
-      ? await prepareSemanticUnits(publicTurns, signal) : undefined);
+    const unitInput = input.extractionVersion === EXTRACTION_CONTRACT_VERSION
+      ? { extractionVersion: EXTRACTION_CONTRACT_VERSION, semanticUnits: input.semanticUnits } as const
+      : { semanticUnits: input.semanticUnits ?? (ports.extractSemanticUnits
+        ? await prepareSemanticUnits(publicTurns, signal) : undefined) };
     const [extracted, uptake] = await Promise.allSettled([
       Promise.resolve().then(() => ports.extractHuman?.(localMaterial, { timeoutMs: approval.timeouts.localMs, signal })),
       Promise.resolve().then(() => ports.assessUptake?.(localMaterial, { timeoutMs: approval.timeouts.localMs, signal })),
@@ -363,7 +505,7 @@ export function createTrialTurns(
       }
     }
     const evidence = buildEvidenceTable({
-      publicTurns, semanticUnits,
+      publicTurns, ...unitInput,
       existingIssues: prior.issues.filter(issue => issue.resolution === null).map(({ id, point, figures, evidence, unlocatedEvidence }) =>
         ({ id, point, figures, evidence, unlocatedEvidence })),
       quotes: [...namingSourceIds(prior.naming), ...priorPublicTopics.map(topic => topic.quoteId), ...additional.flatMap(input => input?.quotes ?? [])],
@@ -375,6 +517,7 @@ export function createTrialTurns(
 
     const recognitionInput = {
       task, figures, evidence, comparison: recognitionComparison, previousAttention, progressMode: approval.progressMode, publicTurns, namingAuthority, disableAutoMerge, planStateMode,
+      ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
       memory: prior,
       progress: buildProgressFacts({ evidence, memory: prior, previousQa: prior.qa, figures }),
       reobserveFigures: ports.reobserve && evidence.currentHuman.length ? figures : [],
@@ -382,6 +525,7 @@ export function createTrialTurns(
     let front = prepareJevRecognition(recognitionInput);
     const prestageOptions = { timeoutMs: approval.timeouts.decisionMs, signal };
     let triage: PreparedTurn["triage"];
+    let prestagePaging: PreparedTurn["prestagePaging"];
     let prestageAnswers: unknown = null;
     let recognition: PrestageResult;
     try {
@@ -396,8 +540,11 @@ export function createTrialTurns(
         triage = { requests: sorting.requests, answers: merged };
       }
       const call = callJev("prestage", prestageOptions);
-      prestageAnswers = planStateMode === "compact_with_evidence" && jevLimitEvent(front.request)
-        ? (await boundedJevAnswers(front.request, call, front.scope)).answers : await sendJev(front.request, call);
+      if (planStateMode === "compact_with_evidence" && jevLimitEvent(front.request)) {
+        const { answers, ...paging } = await boundedJevAnswers(front.request, call, front.scope);
+        prestageAnswers = answers;
+        if (v38) prestagePaging = paging;
+      } else prestageAnswers = await sendJev(front.request, call);
       recognition = front.decode(prestageAnswers);
     } catch (error) {
       if (strictPrestage) throw error;
@@ -406,9 +553,12 @@ export function createTrialTurns(
 
     let observation: OwnObservationFact = { status: recognition.status === "ok" ? "not_applicable" : "unavailable" };
     if (recognition.status === "ok" && recognition.reobserve && ports.reobserve) {
-      const figureId = recognition.reobserve;
-      const quoteIds = recognition.evidence.currentHuman;
-      const question = quoteIds.flatMap(id => recognition.evidence.quotes[id]?.text ?? []).join(" ").slice(0, 240);
+      const selection = recognition.reobserve;
+      const legacy = typeof selection === "string";
+      const figureId = legacy ? selection : selection.figureId;
+      const quoteIds = legacy ? recognition.evidence.currentHuman : [selection.quoteId];
+      const question = legacy ? quoteIds.flatMap(id => recognition.evidence.quotes[id]?.text ?? []).join(" ").slice(0, 240)
+        : recognition.evidence.quotes[selection.quoteId]!.text;
       const previous = observationMemo.figures.find(figure => figure.id === figureId)?.reobservations.at(-1);
       try {
         const refreshed = await ports.reobserve({
@@ -430,6 +580,16 @@ export function createTrialTurns(
         observation = { status: "unavailable" };
       }
     }
+    if (v38 && recognition.status === "ok") {
+      const located = new Map(recognition.evidence.existingIssues.map(issue => [issue.id, issue.figures]));
+      // Stage the refinement for this plan and publish it with its evidence, never mutate priorState.
+      prior = { ...prior, issues: prior.issues.map(issue => {
+        const targets = located.get(issue.id);
+        if (!issue.gap?.targetUncertain || issue.figures.length || targets?.length !== 1) return issue;
+        const { targetUncertain, ...gap } = issue.gap;
+        return { ...issue, figures: targets, gap };
+      }) };
+    }
     const afterReferents = recognition.status === "ok" ? recognition.referents : noReferents;
     const progress = buildProgressFacts({
       evidence: recognition.evidence, memory: prior, previousQa: prior.qa, figures,
@@ -438,10 +598,12 @@ export function createTrialTurns(
     });
     const staged = restoreTurn({
       recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics,
+      ...(v38 && input.priorState?.destinationFigure && { previousDestination: input.priorState.destinationFigure }),
       approvalSha256: approval.sha256, observationMemo,
     }, task, publicTurns);
     return {
       ...staged, prestageRequest: front.request, prestageAnswers, ...(triage && { triage }), planRequest: staged.plan.request, observation,
+      ...(prestagePaging && { prestagePaging }),
       progressSha256: researchHash(progress), namingAuthority, planStateMode,
       attentionChange: recognition.status === "ok" ? describeAttentionChange(previousAttention, recognition.attention) : null,
     };
@@ -475,8 +637,13 @@ export function createTrialTurns(
     return result;
   }
 
-  function decodeStagedPlan(prepared: StagedTurn, route: unknown, details: unknown): DecodedPlan {
-    return prepared.plan.ordinary ?? prepared.plan.prepareDetails(route).decode(details);
+  function decodeStagedPlan(prepared: StagedTurn, route: unknown, details: unknown, observe?: ObserveV39Opportunities): DecodedPlan {
+    if (!prepared.plan.ordinary) return prepared.plan.prepareDetails(route).decode(details, observe);
+    if (observe) {
+      try { observe({ routeCarryOffered: false, destinationCount: 0, noDestinationOffered: false, rows: [] }); }
+      catch { /* Observation must not affect publication. */ }
+    }
+    return prepared.plan.ordinary;
   }
 
   async function planDetails(prepared: StagedTurn, route: unknown, signal?: AbortSignal) {
@@ -492,22 +659,30 @@ export function createTrialTurns(
     if (!ports.generate) throw new TypeError("v34_generation_unavailable");
     const raw = await ports.generate(request, { timeoutMs: approval.timeouts.generationMs, signal });
     if (typeof raw !== "string") throw new TypeError("invalid_v34_generation_response");
-    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures);
+    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38);
   }
 
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
     const published = { turn: prepared.recognition.evidence.throughTurn + 1, speaker: "ai", text: generation.text } as const;
-    return { published, state: recordedState(prepared, execution, published, generation) };
+    const state = recordedState(prepared, execution, published, generation);
+    const report = generation.recordedProposal;
+    const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
+      proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
+    const result = recorded ? generation : { ...generation, recordedProposal: null };
+    return { generation: v38 ? settleNaming(result, state.memory.naming, execution.naming, published.turn) : result, published, state };
   }
 
-  async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal) {
+  async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal,
+    onProjection?: (projection: ProjectedExecution) => void) {
     const projection = projectExecution(selected.plan, strategy);
+    if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
     const generation = await generateForRequest(request, signal);
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
     const { permittedNameFigures, requiredNameFigures, practicalNameFigures } = request;
-    return { projection, generation, historyWindow: request.historyWindow, permittedNameFigures, requiredNameFigures, practicalNameFigures,
-      ...recordPublication(prepared, projection.execution, generation) };
+    const publication = recordPublication(prepared, projection.execution, generation);
+    return { projection, generation: publication.generation, historyWindow: request.historyWindow, permittedNameFigures,
+      requiredNameFigures, practicalNameFigures, published: publication.published, state: publication.state };
   }
 
   async function runTurn(input: TrialTurnInput, strategy: Strategy): Promise<TrialTurnResult> {
@@ -572,7 +747,7 @@ export function createTrialTurns(
         own.ownImage.base64 && generation.text.includes(own.ownImage.base64)) {
       return { status: "failed", stage: "generation", kind: "invalid_response", ...trialPlan };
     }
-    return { status: "published", ...trialPlan, generation, ...recordPublication(prepared, projection.execution, generation) };
+    return { status: "published", ...trialPlan, ...recordPublication(prepared, projection.execution, generation) };
   }
 
   async function extractPublishedEvidence(task: string, publicTurns: readonly PublicTurn[], observationMemo: ObservationMemo, signal?: AbortSignal) {

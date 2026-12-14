@@ -5,8 +5,9 @@ import type { ParticipantRole, ParticipantRoleResult, ParticipantRoleView } from
 import type { PreobservationUsage } from '../participant-preobservation.ts';
 import type { participantStartTiming } from './latency.ts';
 import type { AdminTermination } from '../../../../dialogue-model/runtime/v2/admin-termination.ts';
-import type { RotationMode } from '../../../../dialogue-model/runtime/v2/reception.ts';
+import type { ParticipantDialogueProfile, RotationMode } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { FigurePresetPort, FigurePresetReference } from './figure-presets.ts';
+import type { DialogueProfileChoice, DialogueProfileEntry } from './reception-settings.ts';
 
 /** Researcher-only projections. These types are not the persisted reception or protocol schema. */
 export type ReceptionStrategy = 'repair-first' | 'bypass-enabled';
@@ -20,6 +21,7 @@ export type ReceptionAdminRow = {
   termination?: AdminTermination;
   /** Frozen plan values; a v1 plan reads as relative_pm90 / none. */
   plan: { order: ReceptionStrategy[]; rotationMode: RotationMode; betweenTrials: 'none' | 'questionnaire_required';
+    participantDialogueProfile?: ParticipantDialogueProfile;
     /** Frozen figure set id per trial; plans before the figure bank read as the legacy set. */ figureSets?: string[] } | null;
   trials: { index: number; recordId: string | null; participantRole?: ParticipantRoleView; recordDeleted?: true }[];
   hasUnrecordedProductionAdmission?: true;
@@ -41,6 +43,7 @@ export type ProtocolFigureSelection =
   | { mode: 'custom_per_trial'; trialFigureIds: readonly [readonly string[], readonly string[]] };
 export type ReceptionProtocolStatus = { configured: false; mode: ReceptionMode } | {
   configured: true;
+  dialogueProfile?: DialogueProfileEntry;
   mode: ReceptionMode;
   protocolId: string;
   revision: number;
@@ -57,6 +60,9 @@ export type ReceptionProtocolStatus = { configured: false; mode: ReceptionMode }
 export type ReceptionAdminError = 'not_found' | 'conflict' | 'invalid_order' | 'protocol_unconfigured' | 'protocol_changed' | 'reception_closed' | 'reception_unavailable' | 'prepared_observations_unavailable';
 /** The protocol version shown in the approval form. */
 export type DisplayedProtocol = { protocolId: string; revision: number; sha256: string };
+export type ReceptionApprovalInput = {
+  order: number; expectedRevision: number; protocol: DisplayedProtocol; dialogueProfileRevision?: number;
+};
 export type ReceptionAdminResult = { ok: true } | { ok: false; error: ReceptionAdminError };
 export type ReceptionAdminPort = {
   /** No default research values: unsaved is configured:false; unreadable or damaged settings throw. */
@@ -70,7 +76,7 @@ export type ReceptionAdminPort = {
   /** Reads reception-level metering, including failed starts and approval-time observations. */
   failedStartUsage?(receptionId: string): Promise<ReceptionFailedStartUsage | null>;
   /** The owning DO must CAS revision and pending status, validate the current protocol/order and freeze the plan. */
-  approve(receptionId: string, input: { order: number; expectedRevision: number; protocol: DisplayedProtocol }): Promise<ReceptionAdminResult>;
+  approve(receptionId: string, input: ReceptionApprovalInput): Promise<ReceptionAdminResult>;
   /** The owning DO must CAS revision and reject cancellation after any trial exists. Never delete trial records. */
   cancel(receptionId: string, input: { expectedRevision: number }): Promise<ReceptionAdminResult>;
   forceEnd?(receptionId: string, input: { expectedRevision: number }): Promise<ReceptionAdminResult>;
@@ -93,6 +99,7 @@ export type SettingsView = {
   protocol: SavedProtocol | null;
   mode: { value: 'unset'; revision: 0 } | { value: 'on' | 'off'; revision: number; savedAt: string };
   postGenerationCheck?: { value: 'on' | 'off'; revision: number; savedAt: string };
+  dialogueProfile?: DialogueProfileEntry;
   protocolHistory: SavedProtocol[];
   modeHistory: { revision: number; value: 'on' | 'off'; savedAt: string; protocolRevision: number | null }[];
 };
@@ -108,5 +115,6 @@ export type ReceptionSettingsPort = {
   saveProtocol(input: ProtocolFormInput): Promise<SettingsSaveResult>;
   saveMode(input: { expectedRevision: number; value: 'on' | 'off' }): Promise<SettingsSaveResult>;
   savePostGenerationCheck(input: { expectedRevision: number; value: 'on' | 'off' }): Promise<SettingsSaveResult>;
+  saveDialogueProfile?(input: { expectedRevision: number; value: DialogueProfileChoice }): Promise<SettingsSaveResult>;
   figurePresets?: FigurePresetPort;
 };

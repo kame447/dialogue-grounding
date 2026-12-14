@@ -1,5 +1,8 @@
 import type { AnswerPolarity, FigureId, PublicTurn, Quote } from '../v26/contract.ts';
 import type { SemanticUnit } from './semantic-units.ts';
+import { EXTRACTION_CONTRACT_VERSION, isBlankUnitText } from './extraction-contract.ts';
+import type { CandidateHumanUnit, CandidateWireUnit } from './extraction-contract.ts';
+import { verifyCandidateHumanUnits } from './extraction-partition.ts';
 import { textBoundary } from './terra-history-window.ts';
 
 export type QuoteId = `q_${number}_${number}_${number}`;
@@ -51,10 +54,9 @@ export type VerifiedQa = Readonly<{
   previousAnswers?: readonly QaAnswer[];
 }>;
 
-export type EvidenceInput = Readonly<{
+type EvidenceBaseInput = Readonly<{
   publicTurns: readonly PublicTurn[];
   throughTurn?: number;
-  semanticUnits?: readonly SemanticUnit[];
   existingIssues?: readonly (Omit<EvidenceIssue, 'evidence'> & { evidence: readonly QuoteLocator[] })[];
   quotes?: readonly QuoteLocator[];
   mentions?: readonly QuoteLocator[];
@@ -62,11 +64,15 @@ export type EvidenceInput = Readonly<{
   qa?: readonly VerifiedQa[];
   namingGrounds?: readonly (Omit<NamingGround, 'quoteId'> & { source: QuoteLocator })[];
 }>;
+export type EvidenceInput = EvidenceBaseInput & (
+  | Readonly<{ extractionVersion?: never; semanticUnits?: readonly SemanticUnit[] }>
+  | Readonly<{ extractionVersion: typeof EXTRACTION_CONTRACT_VERSION; semanticUnits: readonly CandidateHumanUnit[] }>
+);
 export type EvidenceTable = Readonly<{
   throughTurn: number;
   quotes: Readonly<Partial<Record<QuoteId, QuoteRef>>>;
   currentHuman: readonly QuoteId[];
-  semanticUnits?: readonly Pick<SemanticUnit, "id" | "kind" | "source">[];
+  semanticUnits?: readonly Pick<SemanticUnit, "id" | "kind" | "source">[] | readonly CandidateWireUnit[];
   latestAi: QuoteId | null;
   mentions: Readonly<Partial<Record<MentionId, QuoteId>>>;
   existingIssues: readonly EvidenceIssue[];
@@ -179,13 +185,34 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   const sourceIds = (source: QuoteLocator) => locate(turns, source).map(intern);
   const currentHuman = new Set<QuoteId>();
   const previousAi = prefix.filter(turn => turn.speaker === 'ai').at(-1);
+  const isCandidate = input.extractionVersion === EXTRACTION_CONTRACT_VERSION;
+  if (isCandidate && !Array.isArray(input.semanticUnits)) throw new TypeError('invalid_v36_evidence_unit');
   const semantic = input.semanticUnits;
   const wholeSpan = (turn: PublicTurn) => publicSpan(turn, 0, turn.text.length);
   const aiSpans = previousAi ? semantic === undefined ? turnSpans(previousAi) : [wholeSpan(previousAi)] : [];
   const previousAiSpans = aiSpans.flatMap(span => span ? [intern(span)] : []);
   const isCurrentHuman = (span: Pick<QuoteRef, 'speaker' | 'turn'>) => span.speaker === 'human' && span.turn > (previousAi?.turn ?? 0);
   const units: Pick<SemanticUnit, 'id' | 'kind' | 'source'>[] = [];
-  for (const turn of prefix.filter(isCurrentHuman)) {
+  const wireUnits: CandidateWireUnit[] = [];
+  if (isCandidate) {
+    const currentHumanTurns = prefix.filter(isCurrentHuman).filter(turn => !isBlankUnitText(turn.text));
+    const current = new Set(currentHumanTurns.map(turn => turn.turn));
+    for (const [i, unit] of input.semanticUnits.entries()) {
+      if (!Object.hasOwn(input.semanticUnits, i) || !unit || !current.has(unit.turn)) throw new TypeError('invalid_v36_evidence_unit');
+    }
+    for (const turn of currentHumanTurns) {
+      const known = input.semanticUnits.filter(unit => unit.turn === turn.turn);
+      const verified = verifyCandidateHumanUnits(turn, known);
+      if (!verified.ok) throw new TypeError('invalid_v36_evidence_unit');
+      for (const unit of verified.units) {
+        const span = publicSpan(turn, unit.start, unit.end);
+        if (!span) throw new TypeError('invalid_v36_evidence_unit');
+        wireUnits.push(Object.freeze({ id: intern(span), kind: unit.kind }));
+        currentHuman.add(span.id);
+      }
+    }
+  } else for (const turn of prefix.filter(isCurrentHuman)) {
+    const semantic = input.semanticUnits;
     if (semantic === undefined) {
       for (const span of turnSpans(turn)) currentHuman.add(intern(span));
       continue;
@@ -278,7 +305,8 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   ];
   const literalIssues = new Set<string>();
   const localIssues = localSources.flatMap((source, index) => {
-    if (source.candidateKey === null) {
+    // Candidate literals already come from the set of exact quote IDs.
+    if (!isCandidate && source.candidateKey === null) {
       const { turn, start, text } = quotes[source.quoteId]!;
       const textLength = text.replace(/[、。！？!?；;]+$/u, '').length;
       const occurrence = `${turn}:${start}:${textLength}`;
@@ -289,7 +317,7 @@ export function buildEvidenceTable(input: EvidenceInput): EvidenceTable {
   });
   return Object.freeze({
     throughTurn, quotes: Object.freeze(quotes), currentHuman: Object.freeze([...currentHuman]), latestAi: previousAiSpans[0] ?? null,
-    ...(semantic !== undefined && { semanticUnits: Object.freeze(units) }),
+    ...(semantic !== undefined && { semanticUnits: isCandidate ? Object.freeze(wireUnits) : Object.freeze(units) }),
     mentions: Object.freeze(mentions), existingIssues: Object.freeze(existingIssues), localIssues: Object.freeze(localIssues),
     extractions: Object.freeze(extractions), links: Object.freeze([]), qa: Object.freeze(qa), namingGrounds: Object.freeze([...namingGrounds.values()]),
   });

@@ -1,6 +1,9 @@
 import { ParticipantUsageLedger } from './participant-usage.ts';
-import { isV36ParticipantProfile, V36_PARTICIPANT_PROFILE } from '../jev-strategy-trial/contract.ts';
-import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record } from '../jev-strategy-trial/participant-runtime.ts';
+import { V39_GENERATION_VERSION, V39_PARTICIPANT_PROFILE, V39_RUNTIME_VERSION } from '../jev-strategy-trial/v39-contract.ts';
+import type { V39Jev } from '../jev-strategy-trial/v39-contract.ts';
+import { isV36FamilyParticipantProfile, V38_PARTICIPANT_PROFILE } from '../jev-strategy-trial/contract.ts';
+import type { V36FamilyParticipantProfile } from '../jev-strategy-trial/contract.ts';
+import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record, validateV39Record } from '../jev-strategy-trial/participant-runtime.ts';
 import { PARTICIPANT_PRODUCTION_PROFILE, PARTICIPANT_USAGE_ONLY, type ParticipantUsageOnly } from './participant-usage-policy.ts';
 // Node loopback only. Explicit private configuration; never an assignment method.
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -76,7 +79,8 @@ export type JevResearchOptions<Ledger extends JevResearchLedger = RunBudget> = R
   jevDecision: JevDecisionClient; localGrounding: JevTurnLocalOptions; ledger: Ledger; technicalTrial?: AdaptiveRepairTrial;
   generationRetryVersion?: GenerationRetryVersion;
   v26?: Readonly<{ planTransport: PlanTransport; participantDialogueProfile?: V26ParticipantProfileId }>;
-  v36?: Readonly<{ jev: import('../jev-strategy-trial/turn.ts').TrialTurnPorts['jev']; participantDialogueProfile: typeof V36_PARTICIPANT_PROFILE }>;
+  v39?: V39Jev;
+  v36?: Readonly<{ jev: import('../jev-strategy-trial/turn.ts').TrialTurnPorts['jev']; participantDialogueProfile: V36FamilyParticipantProfile }>;
   postGenerationCheck?: PostGenerationCheck;
   newTrialAgreeNameScopeVersion?: JevTurnOptions["newTrialAgreeNameScopeVersion"]; pinnedVersions?: ParticipantJevVersionPin }>;
 type SelectedJevResearchOptions = JevResearchOptions<JevResearchLedger> & {
@@ -171,18 +175,45 @@ export function selectParticipantJev(restore: any, provided: unknown, context: {
 }): SelectedJevResearchOptions | null {
   try {
     const marker = restore?.options?.jevResearch;
+    if (provided !== null && typeof provided === 'object' && Object.hasOwn(provided, 'v39')) {
+      const v = data(provided, ['profile', 'observer', 'jevDecision', 'localGrounding', 'ledger', 'v39']);
+      const profile = checkedProfile(v.profile);
+      const v39 = data(v.v39, ['participantDialogueProfile', 'resolved', 'jev', 'sendOnce', 'runLogicalExtraction']) as V39Jev;
+      const observer = v.observer as ObservationObserver;
+      if (v39.participantDialogueProfile !== V39_PARTICIPANT_PROFILE || !context.referenceMemory ||
+          !STRATEGIES.includes(context.strategy) || context.legacy.some(value => value != null) ||
+          context.style !== profile.utteranceStyle || !(v.ledger instanceof ParticipantUsageLedger) ||
+          typeof observer?.observeAll !== 'function' || typeof observer.reobserve !== 'function' ||
+          typeof v39.jev !== 'function' || typeof v39.sendOnce !== 'function' || typeof v39.runLogicalExtraction !== 'function') return invalid();
+      const { base, manifest, pin } = v39.resolved;
+      const model = v.ledger.snapshot().pin;
+      if (base !== v36ParticipantProfileHash(profile, V38_PARTICIPANT_PROFILE) ||
+          model.schemaVersion !== 'participant_model_pin_v3' || manifest.transport.terraModel !== model.terraModelId ||
+          manifest.transport.jevResponseModel !== model.jevModelId) return invalid();
+      if (restore) {
+        validateV39Record(restore, context.strategy, pin);
+        if (researchHash(restore.options.participantModelPin) !== researchHash(model) ||
+            restore.options.rotationMode !== manifest.rotationMode ||
+            (restore.options.terraServiceTierPolicy ?? null) !== manifest.transport.serviceTierPolicy) return invalid();
+      }
+      return { profile, observer, jevDecision: v.jevDecision as JevDecisionClient,
+        localGrounding: v.localGrounding as JevTurnLocalOptions, ledger: v.ledger, v39 };
+    }
+    if (restore && (restore.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ||
+        restore.options?.runtimeVersion === V39_RUNTIME_VERSION || restore.options?.generationVersion === V39_GENERATION_VERSION ||
+        Object.hasOwn(restore, 'v39Snapshot') || Object.hasOwn(restore, 'v39Research'))) return invalid();
     if (provided !== null && typeof provided === 'object' && Object.hasOwn(provided, 'v36')) {
       const v = data(provided, ['profile', 'observer', 'jevDecision', 'localGrounding', 'ledger', 'v36']);
       const profile = checkedProfile(v.profile);
       const { jev, participantDialogueProfile } = data(v.v36, ['jev', 'participantDialogueProfile']);
       const observer = v.observer as ObservationObserver;
-      if (!isV36ParticipantProfile(participantDialogueProfile) || !context.referenceMemory ||
+      if (!isV36FamilyParticipantProfile(participantDialogueProfile) || !context.referenceMemory ||
           !STRATEGIES.includes(context.strategy) || context.legacy.some(value => value != null) ||
           context.style !== profile.utteranceStyle || !(v.ledger instanceof ParticipantUsageLedger) ||
           v.ledger.snapshot().pin.schemaVersion !== 'participant_model_pin_v3' ||
           typeof observer?.observeAll !== 'function' || typeof observer.reobserve !== 'function' || typeof jev !== 'function') return invalid();
-      const v36ProfileSha256 = v36ParticipantProfileHash(profile);
-      if (restore) validateV36Record(restore, context.strategy, v36ProfileSha256);
+      const v36ProfileSha256 = v36ParticipantProfileHash(profile, participantDialogueProfile);
+      if (restore) validateV36Record(restore, context.strategy, v36ProfileSha256, participantDialogueProfile);
       return { profile, observer, jevDecision: v.jevDecision as JevDecisionClient, localGrounding: v.localGrounding as JevTurnLocalOptions,
         ledger: v.ledger, v36: { jev: jev as NonNullable<JevResearchOptions['v36']>['jev'], participantDialogueProfile }, v36ProfileSha256 };
     }

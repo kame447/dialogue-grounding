@@ -13,10 +13,11 @@ import type { RecognizedRequests } from "./human-requests.ts";
 import type { TrialProgressMode } from "./local-trial.ts";
 import { buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueResolution, ParentCoverage, TrialMemory } from "./memory.ts";
-import { applyNamingChoices, buildNamingMenu, currentNamingAgreement, decodeNamingChoice, namingSourceIds } from "./naming.ts";
+import { applyNamingChoices, buildHumanProposalMenu, buildNamingMenu, currentNamingAgreement, decodeNamingChoice, namingSourceIds } from "./naming.ts";
 import type { NamingAuthority, NamingChoice, NamingLedger } from "./naming.ts";
+import { buildV38HumanProposalMenu, v38CoverageQuestion } from "./naming-v38.ts";
 import {
-  buildIssueRelationQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
+  buildIssueRelationQuestions, buildLocalGapQuestions, buildSavedRelinkQuestions, choiceSet, newGapChoices, newIssueAspectChoices, readIssueRelations,
   readNewIssues, resolutionBases,
 } from "./options.ts";
 import type { IssueRelationAssessment, RecognizedNewIssue, ResolutionBasis } from "./options.ts";
@@ -25,6 +26,10 @@ import { jevLimitEvent } from "./jev-limit-guard.ts";
 import type { PlanStateMode } from "./plan.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts, ReferentSnapshot } from "./progress.ts";
+import type { V38Context } from "./v38-variant.ts";
+import { orientationGuide } from "./options.ts";
+import { v38ProgressQuestions } from "./transition-v38.ts";
+import type { V38Judgment } from "./transition-v38.ts";
 
 export type RecognitionInput = Readonly<{
   task: string;
@@ -34,6 +39,9 @@ export type RecognitionInput = Readonly<{
   previousAttention: Attention | null;
   progressMode: TrialProgressMode;
   namingAuthority?: NamingAuthority;
+  agreedFixes?: boolean;
+  /** Next-version (v38) behaviour only. Absent for v34–v37, whose requests stay byte-identical. */
+  v38?: V38Context;
   disableAutoMerge?: boolean;
   planStateMode?: PlanStateMode;
   progress: ProgressFacts;
@@ -53,7 +61,7 @@ export type RecognizedPrestage = Readonly<{
   requests: RecognizedRequests;
   replies: readonly ReplyDuty[];
   judgments: readonly ProgressJudgment[];
-  reobserve: FigureId | null;
+  reobserve: FigureId | Readonly<{ figureId: FigureId; quoteId: QuoteId }> | null;
   /** Existing issues closed by public evidence this turn. */
   resolutions: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
   /** Naming offers Jev selected, applied in order: withdrawals first, then agreements and proposal permissions. */
@@ -66,13 +74,16 @@ export type RecognizedPrestage = Readonly<{
 
 export type PrestageResult = RecognizedPrestage | Readonly<{ status: "unavailable"; evidence: EvidenceTable }>;
 export type ReplyDuty = Readonly<{ quoteId: QuoteId; kind: "answer" | "clarify" | "uncertain" }>;
-export type ProgressJudgment = Readonly<{ issueId: string; actual: string; continueHere: string; benefitElsewhere: string }>;
+export type ProgressJudgment = V38Judgment | Readonly<{
+  issueId: string; actual: string; continueHere: string; benefitElsewhere: string; transition?: never;
+}>;
 
-export function replyQuestions(evidence: EvidenceTable) {
+export function replyQuestions(evidence: EvidenceTable, v38?: V38Context) {
   const rows = evidence.currentHuman.map((quoteId, index) => ({
     name: `reply_${index}`,
     menu: choiceSet<ReplyDuty | null>(
-      `公開の引用 ${quoteId} について、相手への直接の返答が必要かを選んでください。論点の保留・持ち越しとは独立です。`,
+      `公開の引用 ${quoteId} について、相手への直接の返答が必要かを選んでください。論点の保留・持ち越しとは独立です。` +
+        (v38 ? "説明の中の問いも含め、直接の問いを含む該当部分で選びます。発話全体では、部分の引用が拾わなかった問いだけを扱ってください。" : ""),
       [
         ["none", "直接答えるべき問いや確認の求めはない。", null],
         ["answer", "相手からの問いに、分かる範囲で直接答える。", { quoteId, kind: "answer" }],
@@ -118,6 +129,7 @@ function progressQuestions(input: RecognitionInput) {
     Object.entries(here).flatMap(([continueHere, first]) => Object.entries(elsewhere).map(([benefitElsewhere, second]) =>
       [`${continueHere}__${benefitElsewhere}`, `${first} ${second}`, { continueHere, benefitElsewhere }] as const)),
   );
+  if (input.v38) return v38ProgressQuestions(input.v38.variant, rows, outlook, input.memory);
   return {
     questions: Object.fromEntries(rows.flatMap(({ id }, index) => [
       [`progress_${index}`, { type: "choice", instructions: `論点 ${id} で実際に得られた進展を公開の事実から選ぶ。候補や手番の数だけでは判断しない。`, criteria: actual }],
@@ -148,6 +160,27 @@ function figureChoices(instructions: string, figures: readonly FigureId[], none:
     options.push([`figures_${mask}`, candidates.join("・"), candidates]);
   }
   return choiceSet(instructions, options);
+}
+
+function buildReobservationQuestion(input: RecognitionInput) {
+  const figures = input.reobserveFigures ?? [];
+  if (!input.agreedFixes) return figures.length ? choiceSet<FigureId | null>(
+    "自側の観察を一箇所だけ先に確かめる必要がありますか。公開のやりとりと自側の資料から選んでください。",
+    [["none", "追加観察なし。", null], ...figures.map(id => [id, `自側の ${id} を確かめる。`, id] as const)],
+  ) : null;
+
+  const { evidence } = input;
+  const choices = evidence.currentHuman.flatMap(quoteId => {
+    const quote = evidence.quotes[quoteId];
+    if (quote?.speaker !== "human" || quote.text.length > 480) return [];
+    return figures.map(figureId => [`${quoteId}_${figureId}`, `公開引用 ${quoteId} の記述を自側の ${figureId} で照合する。`,
+      { figureId, quoteId }] as const);
+  });
+  return choices.length ? choiceSet<RecognizedPrestage["reobserve"]>(
+    "自側の見え方を画像で確かめる必要がある場合、照合したい今回の相手の記述の引用と自側の図形一つを選んでください。応答・依頼・名前の案だけなら none。記述を伴う場合も照合する記述の部分だけを選び、発話全体は全体が一つの照合記述である場合だけ選んでください。" +
+      (input.v38 ? "名前の確定・過去の合意・同じものかという問いだけなら画像からは判定できません。新たに照合すべき形の記述がなければ none。" : ""),
+    [["none", "追加観察なし。", null], ...choices],
+  ) : null;
 }
 
 /**
@@ -182,16 +215,15 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   }
   const asked: EvidenceTable = { ...modelEvidence, existingIssues: askedIssues };
   const attention = enumerateAttentionChoices(figures);
-  const relations = buildIssueRelationQuestions(asked);
-  const projected = projectProgressInput(askedProgress, modelEvidence, input.publicTurns ?? []);
+  const localGaps = input.agreedFixes ? buildLocalGapQuestions(asked, input.v38) : null;
+  const relations = buildIssueRelationQuestions(asked, localGaps?.routedQuotes);
+  const projected = projectProgressInput(askedProgress, modelEvidence, input.publicTurns ?? [], undefined, input.v38);
   const relinks = buildSavedRelinkQuestions(asked, projected);
-  const requests = buildHumanRequestQuestions(asked, figures);
-  const replies = replyQuestions(evidence);
+  const requests = buildHumanRequestQuestions(asked, figures, input.v38,
+    !!input.v38?.combo && figures.some(id => currentNamingAgreement(memory.naming, id)));
+  const replies = replyQuestions(evidence, input.v38);
   const progress = progressQuestions({ ...input, evidence: asked });
-  const reobservation = choiceSet<FigureId | null>(
-    "自側の観察を一箇所だけ先に確かめる必要がありますか。公開のやりとりと自側の資料から選んでください。",
-    [["none", "追加観察なし。", null], ...(input.reobserveFigures ?? []).map(id => [id, `自側の ${id} を確かめる。`, id] as const)],
-  );
+  const reobservation = buildReobservationQuestion(input);
   const qa = buildQaMenu(evidence);
   // The relation assessment is answered in this same call, so any current quote may turn out to be a resolving one.
   const bases = resolutionBases({ ...asked, links: asked.existingIssues.flatMap(({ id }) => evidence.currentHuman.map(quoteId =>
@@ -212,7 +244,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       questions: {
         [`resolve_${index}`]: {
           type: "choice",
-          instructions: `論点 ${id} が公開の根拠で解消したかを選ぶ。解消したなら、共通の根拠表で示す実際の公開根拠を選ぶ。まだ解消していないなら none。`,
+          instructions: `論点 ${id} が公開の根拠で解消したかを選ぶ。解消したなら、共通の根拠表で示す実際の公開根拠を選ぶ。まだ解消していないなら none。` +
+            (input.v38 ? "同じ対象の共有と見立てや名称の一致は別々に判断してください。" : "") +
+            (input.v38?.orientation === "differs" ? orientationGuide : ""),
           criteria: { none: "解消していない。", ...Object.fromEntries(Object.entries(bases).map(([label, ids]) => [label, ids.join(" と ")])) },
         } satisfies ChoiceQuestion,
         ...(savedQuotes.length && { [`resolve_saved_quote_${index}`]: {
@@ -228,18 +262,25 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       } as Record<string, ChoiceQuestion>,
     };
   }) : [];
-  const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority });
+  const namingMenu = buildNamingMenu({ evidence: modelEvidence, figures, ledger: memory.naming, namingAuthority: input.namingAuthority,
+    ...(input.agreedFixes && { agreedFixes: true, publicTurns: input.publicTurns }) });
+  const humanProposals = input.v38 ? buildV38HumanProposalMenu(modelEvidence, memory.naming, figures)
+    : input.agreedFixes ? buildHumanProposalMenu(modelEvidence, memory.naming) : null;
   const namingQuestions = namingMenu.map(({ figureId, criteria }, index) => ({
     name: `naming_${index}`, figureId,
-    question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。`, criteria } satisfies ChoiceQuestion,
+    question: { type: "choice", instructions: `${figureId} の命名を論点の解消や移行から独立に判断する。` +
+      (input.v38 ? "自分の提案への合意には、その名前を相手が受け入れた引用が必要。似た別名の希望や次へ移る求めだけなら合意にしない。相手の案の採否は partner 欄で選ぶ。" : ""),
+      criteria } satisfies ChoiceQuestion,
   }));
   const coverageRows = evidence.existingIssues.flatMap(({ id, figures: issueFigures }, index) => {
     if (!issueFigures.length || background.has(id)) return [];
     const reachable = issueFigures.every(figureId => currentNamingAgreement(memory.naming, figureId) ||
       Object.keys(namingMenu.find(row => row.figureId === figureId)?.byLabel ?? {}).some(label => label.startsWith("agree_")));
-    if (!reachable) return [];
+    if (!reachable && !input.v38) return [];
     // A covered issue only matters here if one of its upper-level names can be withdrawn in this call.
     if (isCovered(id) && !issueFigures.some(figureId => Object.keys(namingMenu.find(row => row.figureId === figureId)?.byLabel ?? {}).some(label => label.startsWith("retract_")))) return [];
+    if (input.v38) return [{ id, figures: issueFigures, field: `parent_coverage_${index}`,
+      question: v38CoverageQuestion(id, issueFigures, reachable, memory.naming) }];
     return [{ id, figures: issueFigures, field: `parent_coverage_${index}`, question: {
       type: "choice",
       instructions: `論点 ${id} は上位の名前の合意により、解消とは別に、今後この点を追及しなくても作業できますか。この手番で名前を撤回する図形の合意は使えません。`,
@@ -255,7 +296,9 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   });
   const newTargets = evidence.localIssues.map(({ id, quoteId }) => ({
     id, name: `new_target_${id}`, menu: figureChoices(
-      `候補 ${id}（${quoteId}）にズレがある場合、手元で同定できていない候補の図形集合を選んでください。比較の物差しに言及しただけの図形は含めません。`,
+      input.v38
+        ? `候補 ${id}（${quoteId}）で新規・継続の論点が扱う図形を選ぶ。意見や名前が未確定でも、指す図形が一つならその図形。比較に使っただけの図形は除く。対象が分からなければ unknown。`
+        : `候補 ${id}（${quoteId}）にズレがある場合、手元で同定できていない候補の図形集合を選んでください。比較の物差しに言及しただけの図形は含めません。`,
       figures, "特定の図形を対象としない論点。",
     ),
   }));
@@ -275,9 +318,11 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     ...relinks.questions,
     ...Object.fromEntries(resolveRows.flatMap(row => Object.entries(row.questions))),
     ...Object.fromEntries(namingQuestions.map(({ name, question }) => [name, question])),
+    ...humanProposals?.questions,
     ...Object.fromEntries(coverageRows.map(({ field, question }) => [field, question])),
     ...Object.fromEntries(evidence.localIssues.flatMap(({ id, quoteId }) => [
-      [`new_gap_${id}`, { ...newGapChoices.question, instructions: `候補 ${id}（${quoteId}）。 ${newGapChoices.question.instructions}` }],
+      [`new_gap_${id}`, localGaps?.questions[`new_gap_${id}`] ??
+        { ...newGapChoices.question, instructions: `候補 ${id}（${quoteId}）。 ${newGapChoices.question.instructions}` }],
       [`new_aspect_${id}`, { ...newIssueAspectChoices.question, instructions: `候補 ${id}（${quoteId}）。 ${newIssueAspectChoices.question.instructions}` }],
     ])),
     ...Object.fromEntries(newTargets.map(({ name, menu }) => [name, menu.question])),
@@ -285,10 +330,12 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     ...requests.questions,
     ...replies.questions,
     ...progress.questions,
-    ...((input.reobserveFigures?.length ?? 0) > 0 && { reobserve: reobservation.question }),
+    ...(reobservation && { reobserve: reobservation.question }),
   };
   const wireState = {
     task: input.task,
+    ...(input.v38 && { recentDialogue: input.publicTurns?.filter(row => row.turn <= evidence.throughTurn)
+      .slice(-6).map(({ turn, speaker, text }) => ({ turn, speaker, text: text.slice(0, 320) })) ?? [] }),
     evidence: { quotes: projected.quotes },
     currentHuman: evidence.currentHuman,
     ...(evidence.semanticUnits && { semanticUnits: evidence.semanticUnits }),
@@ -310,6 +357,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
   for (const row of resolveRows) for (const field of Object.keys(row.questions)) issueByField.set(field, row.id);
   for (const row of coverageRows) issueByField.set(row.field, row.id);
   for (const [index, row] of askedIssues.entries()) {
+    if (input.v38) issueByField.set(`transition_${index}`, row.id);
     for (const prefix of ["relink_saved", "progress", "outlook", "hold_binding", "practical_binding"]) issueByField.set(`${prefix}_${index}`, row.id);
   }
   const namingByField = new Map(namingQuestions.map(row => [row.name, row.figureId]));
@@ -319,7 +367,13 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const keys = Object.keys(fields);
     const cite = questionQuoteReferences(fields);
     const issues = new Set(keys.flatMap(key => issueByField.get(key) ?? []));
+    if (localGaps) for (const [field, question] of Object.entries(fields)) {
+      for (const id of localGaps.issueIds(field, question.criteria)) issues.add(id);
+    }
     const figures = new Set(keys.flatMap(key => namingByField.get(key) ?? []));
+    if (humanProposals && keys.some(key => Object.hasOwn(humanProposals.questions, key))) {
+      wireState.figures.forEach(figureId => figures.add(figureId));
+    }
     const qa = new Set(keys.flatMap(key => qaByField.get(key) ?? []));
     const local = new Set(keys.flatMap(key => /^(?:new_gap|new_aspect|new_target)_(local_\d+)$/u.exec(key)?.[1] ?? []));
     const mentions = new Set(keys.flatMap(key => key.startsWith("referent_") ? [key.slice(9)] : []));
@@ -342,6 +396,7 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
     const makeState = (compact: boolean) => {
       const scoped = {
         task: input.task, currentHuman: wireState.currentHuman, semanticUnits: wireState.semanticUnits, latestAi: wireState.latestAi,
+        ...(input.v38 && fields.request_direction && { recentDialogue: wireState.recentDialogue }),
         figures: wireState.figures, previousAttention: wireState.previousAttention,
         comparison: compact && !visualChoice ? { ...wireState.comparison,
           figures: Object.fromEntries(Object.entries(wireState.comparison.figures).filter(([id]) => relevantFigures.has(id))) } : wireState.comparison,
@@ -393,13 +448,14 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       if (decoded) answers.push(decoded);
     }
     const selectedRelinks = relinks.decode(choices);
-    const quoteLinks = [...selectedRelations.quoteLinks, ...selectedRelinks.map(({ link }) => link)];
+    const localDisposition = localGaps?.decode(choices);
+    const quoteLinks = [...selectedRelations.quoteLinks, ...selectedRelinks.map(({ link }) => link), ...(localDisposition?.links ?? [])];
     const addedQuotes = Object.fromEntries(selectedRelinks.flatMap(({ quote }) =>
       Object.hasOwn(evidence.quotes, quote.id) ? [] : [[quote.id, quote]]));
     const rebound = Object.keys(addedQuotes).length
       ? { ...evidence, quotes: Object.freeze({ ...evidence.quotes, ...addedQuotes }) } : evidence;
     const withLinks = (links: readonly IssueEvidenceLink[]) => withQaAnswers(withIssueEvidenceLinks(rebound, links), answers);
-    const updated = withLinks(quoteLinks);
+    let updated = withLinks(quoteLinks);
     // Order: corrections and withdrawals, resolution of existing issues, naming, coverage by upper-level names, new gaps.
     const resolutions = resolveRows.flatMap(({ id, basis, add, exclude, savedQuotes }) => {
       const label = choices[basis];
@@ -420,23 +476,42 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       if (!choice) throw new TypeError("invalid_v34_naming_choice");
       return choice;
     });
-    const ordered = [...selectedNaming.filter(choice => choice.kind === "retract"), ...selectedNaming.filter(choice => choice.kind !== "retract")];
+    const ordered = [...selectedNaming.filter(choice => choice.kind === "retract"), ...selectedNaming.filter(choice => choice.kind !== "retract"),
+      ...humanProposals?.decode(field => choices[field], values, coverageRows) ?? []];
     const namingLedger = applyNamingChoices(memory.naming, ordered, evidence.throughTurn + 1);
     const parentCoverage = coverageRows.flatMap(({ id, figures: issueFigures, field }) => {
       if (resolved.has(id) || choices[field] !== "covered") return [];
       const parents = buildParentCoverageBasis(namingLedger, issueFigures);
       return parents ? [{ issueId: id, coverage: { turn: evidence.throughTurn, parents, decision: "covered" as const } }] : [];
     });
-    const gaps = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_gap_${id}`]]));
+    const gaps = localDisposition?.gaps ?? Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_gap_${id}`]]));
     const aspects = Object.fromEntries(evidence.localIssues.map(({ id }) => [id, choices[`new_aspect_${id}`]]));
     const targets = Object.fromEntries(newTargets.map(({ id, name, menu }) => [id, menu.byLabel[choices[name]]]));
+    // A continuation can locate an unknown issue. Require the same single target in both
+    // Jev decisions for this citation. A competing target keeps the issue open as unknown.
+    if (input.v38 && localDisposition?.continuations?.size) {
+      const continued = localDisposition.continuations;
+      updated = { ...updated, existingIssues: updated.existingIssues.map(issue => {
+        if (issue.figures.length || !memory.issues.find(row => row.id === issue.id)?.gap?.targetUncertain) return issue;
+        const ids = new Set<FigureId>();
+        let grounded = false;
+        for (const { id, quoteId } of evidence.localIssues) {
+          if (continued.get(id)?.id !== issue.id) continue;
+          const target = targets[id];
+          const mention = values[`m_${quoteId.slice(2)}`];
+          for (const figure of [...(target ?? []), ...(mention ?? [])]) ids.add(figure);
+          if (target?.length === 1 && mention?.length === 1 && target[0] === mention[0]) grounded = true;
+        }
+        return grounded && ids.size === 1 ? { ...issue, figures: [...ids] } : issue;
+      }) };
+    }
     // A gap over the same two or more candidates as an issue that is still open continues that issue instead of
     // starting a second one, so what already happened on it (a hold already used) is not forgotten.
     const sameFigures = (first: readonly string[], second: readonly string[]) =>
       first.length === second.length && [...first].sort().join("\u0000") === [...second].sort().join("\u0000");
     const joined: IssueEvidenceLink[] = [];
-    const newIssues = readNewIssues(updated, gaps as Partial<Record<LocalIssueId, string>>, aspects as Partial<Record<LocalIssueId, string>>, targets).filter(found => {
-      if (input.disableAutoMerge || !found.figures || found.figures.length < 2) return true;
+    const newIssues = readNewIssues(updated, gaps as Partial<Record<LocalIssueId, string>>, aspects as Partial<Record<LocalIssueId, string>>, targets, input.v38).filter(found => {
+      if (input.agreedFixes || input.disableAutoMerge || !found.figures || found.figures.length < 2) return true;
       const existing = memory.issues.find(issue => !resolved.has(issue.id) && issueStatus(issue, namingLedger) === "open" &&
         sameFigures(issue.figures, found.figures!));
       if (!existing) return true;
@@ -454,10 +529,10 @@ export function prepareJevRecognition(input: RecognitionInput, selection?: Reado
       attention: selectedAttention,
       referents: { status: "recorded", throughTurn: updated.throughTurn, values, unknown },
       newIssues,
-      requests: requests.decode(choices),
+      requests: requests.decode(choices, localDisposition?.continuations),
       replies: replies.decode(choices),
-      judgments: progress.decode(choices),
-      reobserve: choices.reobserve ? reobservation.byLabel[choices.reobserve] : null,
+      judgments: progress.decode(choices, updated),
+      reobserve: reobservation?.byLabel[choices.reobserve] ?? null,
       resolutions, naming: ordered, namingLedger, parentCoverage,
     };
   }

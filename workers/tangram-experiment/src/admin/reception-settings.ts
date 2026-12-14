@@ -5,6 +5,7 @@
 //   "reception-mode:current"         {revision, value, savedAt, protocolRevision}
 //   "reception-mode:rev:<10>"        same as current, per revision
 //   "reception-post-generation-check:current" / "reception-post-generation-check:rev:<10>"
+//   "reception-dialogue-profile:current" / "reception-dialogue-profile:rev:<10>"
 //                                    {revision, value, savedAt}
 //   "reception-migration:rotation-90-180-270:v1"
 //                                    {at, outcome, fromRevision, toRevision}  one-time switch to the new rotation default (#269)
@@ -14,6 +15,8 @@
 import { ReceptionError, validateReceptionProtocolV2, validateReceptionProtocolV3, receptionProtocolSha256 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2, ReceptionProtocolV3 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import { isPostGenerationCheck, type PostGenerationCheck } from '../../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
+import { V39_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
+import { V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { readFigurePreset } from './figure-presets.ts';
 import { DEFAULT_ROTATION_MODE } from './rotation-choices.ts';
@@ -30,7 +33,30 @@ export type ProtocolEntry = { revision: number; savedAt: string; sha256: string;
 export type ModeEntry = { revision: number; value: 'on' | 'off'; savedAt: string; protocolRevision: number | null };
 export type ModeState = { value: 'unset'; revision: 0 } | { value: 'on' | 'off'; revision: number; savedAt: string };
 type PostGenerationCheckEntry = { revision: number; value: PostGenerationCheck; savedAt: string };
-export type ReceptionSettings = { protocol: ProtocolEntry | null; mode: ModeState; postGenerationCheck?: PostGenerationCheckEntry };
+export const SELECTABLE_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V39_PARTICIPANT_PROFILE] as const;
+export type DialogueProfileChoice = typeof SELECTABLE_DIALOGUE_PROFILES[number];
+const STORED_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default', V39_PARTICIPANT_PROFILE] as const;
+export type DialogueProfileEntry = { revision: number; value: typeof STORED_DIALOGUE_PROFILES[number]; savedAt: string };
+export function isStoredDialogueProfileChoice(value: unknown): value is DialogueProfileEntry['value'] {
+  return STORED_DIALOGUE_PROFILES.some(choice => choice === value);
+}
+export function selectableSetting(entry: DialogueProfileEntry | undefined, envProfile: string | undefined):
+  { value: typeof V36_PARTICIPANT_PROFILE | typeof V39_PARTICIPANT_PROFILE; revision: number } | null {
+  if (!entry) return envProfile === V36_PARTICIPANT_PROFILE ? { value: envProfile, revision: 0 } : null;
+  return entry.value === V36_PARTICIPANT_PROFILE || entry.value === V39_PARTICIPANT_PROFILE
+    ? { value: entry.value, revision: entry.revision } : null;
+}
+export type ReceptionSettings = { protocol: ProtocolEntry | null; mode: ModeState; postGenerationCheck?: PostGenerationCheckEntry;
+  dialogueProfile?: DialogueProfileEntry };
+export function isDialogueProfileChoice(value: unknown): value is DialogueProfileChoice {
+  return SELECTABLE_DIALOGUE_PROFILES.some(choice => choice === value);
+}
+export function effectiveDialogueProfile(envProfile: string | undefined, setting?: DialogueProfileEntry) {
+  return setting && setting.value !== 'default' ? setting.value : envProfile;
+}
+export function withDialogueProfileOverride<T extends object>(env: T, setting?: DialogueProfileEntry) {
+  return setting && setting.value !== 'default' ? { ...env, PARTICIPANT_DIALOGUE_PROFILE: setting.value } : env;
+}
 /** Reception is the default: only a researcher's explicit "off" closes it. The stored value is never rewritten. */
 export const receptionOpen = (mode: ModeState): boolean => mode.value !== 'off';
 export type ProtocolFields = Pick<ReceptionProtocolV3, 'allowedOrders' | 'seedPolicy' | 'referenceMemory' | 'betweenTrials' | 'receptionNumberFormat' | 'rotationMode' | 'figureSelection' | 'figureSetPolicy'>;
@@ -39,6 +65,7 @@ export type SaveResult = { ok: true; revision: number } | { ok: false; error: 'c
 const PROTOCOL = 'reception-protocol:current', PROTOCOL_REV = 'reception-protocol:rev:';
 const MODE = 'reception-mode:current', MODE_REV = 'reception-mode:rev:';
 const POST_GENERATION_CHECK = 'reception-post-generation-check:current', POST_GENERATION_CHECK_REV = 'reception-post-generation-check:rev:';
+const DIALOGUE_PROFILE = 'reception-dialogue-profile:current', DIALOGUE_PROFILE_REV = 'reception-dialogue-profile:rev:';
 const ROTATION_MIGRATION = 'reception-migration:rotation-90-180-270:v1';
 const FIELDS = ['allowedOrders', 'seedPolicy', 'referenceMemory', 'betweenTrials', 'receptionNumberFormat', 'rotationMode', 'figureSelection', 'figureSetPolicy'];
 const revKey = (prefix: string, revision: number) => prefix + String(revision).padStart(10, '0');
@@ -72,7 +99,23 @@ function postGenerationCheckEntry(value: unknown): PostGenerationCheckEntry {
   if (!positive(e.revision) || !isPostGenerationCheck(e.value) || !iso(e.savedAt)) return broken();
   return { revision: e.revision, value: e.value, savedAt: e.savedAt };
 }
+function dialogueProfileEntry(value: unknown): DialogueProfileEntry {
+  const e = exact(value, ['revision', 'value', 'savedAt']);
+  if (!positive(e.revision) || !isStoredDialogueProfileChoice(e.value) || !iso(e.savedAt)) return broken();
+  return { revision: e.revision, value: e.value, savedAt: e.savedAt };
+}
 async function hasAny(storage: SettingsStorage, prefix: string): Promise<boolean> { return (await storage.list({ prefix })).size > 0; }
+async function readOptionalEntry<T extends { revision: number }>(storage: SettingsStorage, key: string, prefix: string,
+  parse: (value: unknown) => T): Promise<T | undefined> {
+  const current = await storage.get(key);
+  if (current === undefined) {
+    if (await hasAny(storage, prefix)) broken();
+    return undefined;
+  }
+  const entry = parse(current), saved = parse(await storage.get(revKey(prefix, entry.revision)));
+  if (JSON.stringify(saved) !== JSON.stringify(entry)) broken();
+  return entry;
+}
 
 /** One consistent snapshot; call inside a single storage transaction. */
 export async function readSettings(storage: SettingsStorage): Promise<ReceptionSettings> {
@@ -97,15 +140,9 @@ export async function readSettings(storage: SettingsStorage): Promise<ReceptionS
         entry.protocolRevision !== null && (!protocol || protocol.revision < entry.protocolRevision)) broken();
       mode = { value: entry.value, revision: entry.revision, savedAt: entry.savedAt };
     }
-    const check = await storage.get(POST_GENERATION_CHECK);
-    if (check === undefined) {
-      if (await hasAny(storage, POST_GENERATION_CHECK_REV)) broken();
-      return { protocol, mode };
-    }
-    const entry = postGenerationCheckEntry(check);
-    const saved = postGenerationCheckEntry(await storage.get(revKey(POST_GENERATION_CHECK_REV, entry.revision)));
-    if (JSON.stringify(saved) !== JSON.stringify(entry)) broken();
-    return { protocol, mode, postGenerationCheck: entry };
+    const postGenerationCheck = await readOptionalEntry(storage, POST_GENERATION_CHECK, POST_GENERATION_CHECK_REV, postGenerationCheckEntry);
+    const dialogueProfile = await readOptionalEntry(storage, DIALOGUE_PROFILE, DIALOGUE_PROFILE_REV, dialogueProfileEntry);
+    return { protocol, mode, ...(postGenerationCheck && { postGenerationCheck }), ...(dialogueProfile && { dialogueProfile }) };
   } catch { return broken(); }
 }
 
@@ -113,7 +150,8 @@ export async function readSettings(storage: SettingsStorage): Promise<ReceptionS
 export function validateReceptionSettings(value: unknown): ReceptionSettings {
   try {
     const hasCheck = value !== null && typeof value === 'object' && Object.hasOwn(value, 'postGenerationCheck');
-    const s = exact(value, ['protocol', 'mode', ...(hasCheck ? ['postGenerationCheck'] : [])]);
+    const hasProfile = value !== null && typeof value === 'object' && Object.hasOwn(value, 'dialogueProfile');
+    const s = exact(value, ['protocol', 'mode', ...(hasCheck ? ['postGenerationCheck'] : []), ...(hasProfile ? ['dialogueProfile'] : [])]);
     const protocol = s.protocol === null ? null : protocolEntry(s.protocol);
     const m = s.mode && typeof s.mode === 'object' && (s.mode as { value?: unknown }).value === 'unset'
       ? exact(s.mode, ['value', 'revision']) : exact(s.mode, ['value', 'revision', 'savedAt']);
@@ -123,7 +161,8 @@ export function validateReceptionSettings(value: unknown): ReceptionSettings {
       if ((m.value !== 'on' && m.value !== 'off') || !positive(m.revision) || !iso(m.savedAt)) broken();
       mode = { value: m.value as 'on' | 'off', revision: m.revision as number, savedAt: m.savedAt as string };
     }
-    return { protocol, mode, ...(hasCheck ? { postGenerationCheck: postGenerationCheckEntry(s.postGenerationCheck) } : {}) };
+    return { protocol, mode, ...(hasCheck ? { postGenerationCheck: postGenerationCheckEntry(s.postGenerationCheck) } : {}),
+      ...(hasProfile ? { dialogueProfile: dialogueProfileEntry(s.dialogueProfile) } : {}) };
   } catch { return broken(); }
 }
 
@@ -254,6 +293,19 @@ export async function savePostGenerationCheck(storage: SettingsStorage, input: {
   if (await storage.get(historyKey) !== undefined) return { ok: false, error: 'unavailable' };
   const entry = { revision, value: input.value, savedAt: new Date(now).toISOString() };
   await storage.put({ [POST_GENERATION_CHECK]: entry, [historyKey]: entry });
+  return { ok: true, revision };
+}
+
+export async function saveDialogueProfile(storage: SettingsStorage, input: { expectedRevision: unknown; value: unknown }, now: number): Promise<SaveResult> {
+  if (!expected(input?.expectedRevision) || !isDialogueProfileChoice(input.value)) return { ok: false, error: 'invalid' };
+  let settings: ReceptionSettings;
+  try { settings = await readSettings(storage); } catch { return { ok: false, error: 'unavailable' }; }
+  const previous = settings.dialogueProfile?.revision ?? 0;
+  if (input.expectedRevision !== previous) return { ok: false, error: 'conflict' };
+  const revision = previous + 1, historyKey = revKey(DIALOGUE_PROFILE_REV, revision);
+  if (!positive(revision) || await storage.get(historyKey) !== undefined) return { ok: false, error: 'unavailable' };
+  const entry = { revision, value: input.value, savedAt: new Date(now).toISOString() };
+  await storage.put({ [DIALOGUE_PROFILE]: entry, [historyKey]: entry });
   return { ok: true, revision };
 }
 

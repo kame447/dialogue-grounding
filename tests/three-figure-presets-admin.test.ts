@@ -242,7 +242,8 @@ test('individual approval carries the displayed protocol fields and has no figur
   const html = renderReceptions([{ receptionId: id, number: '001', createdAt: '2026-11-28T00:00:00.000Z',
     status: 'pending', revision: 0, plan: null, trials: [] }], null,
   { configured: true, mode: 'on', protocolId: id, revision: 2, sha256: 'a'.repeat(64), allowedOrders: [['repair-first']],
-    rotationMode: 'relative_pm90', betweenTrials: 'none', figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] } });
+    rotationMode: 'relative_pm90', betweenTrials: 'none', figureSelection: { mode: 'custom', figureIds: ['F1', 'F2', 'F3'] } },
+  null, false, 0, 'participant_dialogue_v36_jev_strategy');
   const approval = html.match(/action="[^"]+\/approve">([\s\S]*?)<\/form>/u)?.[1] ?? '';
   assert.match(approval, /name="order"/u);
   assert.match(approval, /name="protocolRevision" value="2"/u);

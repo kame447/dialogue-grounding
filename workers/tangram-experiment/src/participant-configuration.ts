@@ -1,5 +1,7 @@
 import { INITIAL_OBSERVATION_STRUCTURED_V2, isInitialObservationGeneration } from '../../../dialogue-model/runtime/observation/initial-observation-generation.ts';
 import { SCRIPTED_OPENING_MODE } from '../../../dialogue-model/runtime/v2/opening-mode.ts';
+import { V39_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
+import { isDialogueProfileChoice, type DialogueProfileChoice } from './admin/reception-settings.ts';
 import { ReceptionError, isParticipantDialogueProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion,
   validateParticipantLimits } from '../../../dialogue-model/runtime/v2/reception.ts';
 import type { ParticipantPlanSettings, ReceptionProtocol, ReceptionProtocolV2, ReceptionProtocolV3 } from '../../../dialogue-model/runtime/v2/reception.ts';
@@ -27,13 +29,17 @@ export type ParticipantConfiguration = {
 
 /** Resolve one deployment snapshot for preparation and approval. This reads policy only; it never infers. */
 export async function resolveParticipantConfiguration(env: ParticipantConfigurationEnv,
-  protocol: ReceptionProtocol | ReceptionProtocolV2 | ReceptionProtocolV3): Promise<ParticipantConfiguration> {
+  protocol: ReceptionProtocol | ReceptionProtocolV2 | ReceptionProtocolV3, selected?: DialogueProfileChoice): Promise<ParticipantConfiguration> {
   try {
     let participant: ParticipantConfiguration['participant'] = {};
     let proxy: ParticipantService | undefined;
     const generationPin = env.PARTICIPANT_TERRA_GENERATION_ENABLED === 'on';
     const allTerraPin = env.PARTICIPANT_TERRA_ALL_ROLES_ENABLED === 'on';
-    const dialogueProfile = env.PARTICIPANT_DIALOGUE_PROFILE;
+    // Keep the source of the choice explicit. An environment default cannot authorize v39.
+    if (selected !== undefined && !isDialogueProfileChoice(selected)) throw new Error();
+    const dialogueProfile = selected ?? env.PARTICIPANT_DIALOGUE_PROFILE;
+    if (dialogueProfile === V39_PARTICIPANT_PROFILE &&
+        (selected === undefined || protocol.schemaVersion !== 'reception_protocol_v3')) throw new Error();
     if (dialogueProfile !== undefined && (!isParticipantDialogueProfile(dialogueProfile) || !protocol.referenceMemory || !allTerraPin ||
         env.PARTICIPANT_TERRA_ENABLED !== 'on' || env.PARTICIPANT_TERRA_PROFILE !== PARTICIPANT_PRODUCTION_PROFILE)) throw new Error();
     if ((generationPin || allTerraPin) && env.PARTICIPANT_TERRA_ENABLED !== 'on') throw new Error();

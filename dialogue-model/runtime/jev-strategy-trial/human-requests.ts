@@ -3,6 +3,9 @@ import type { FigureId } from "../v26/contract.ts";
 import type { WorkTarget } from "./attention.ts";
 import type { EvidenceTable, IssueRef, QuoteId } from "./evidence.ts";
 import { choiceSet } from "./options.ts";
+import type { LocalIssueId } from "./evidence.ts";
+import type { ComboNextText } from "./v38-combo-contract.ts";
+import type { V38Context } from "./v38-variant.ts";
 
 export type RequestedWork =
   | Readonly<{ kind: "specified"; destination: TrialWorkTarget }>
@@ -45,7 +48,28 @@ export function targetLabel(target: TrialWorkTarget): string {
   return "次の作業を相手自身が選ぶ";
 }
 
-export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: readonly FigureId[]) {
+const originalRequest = Object.freeze({
+  delegate: "次の別図形をこちらに選んでほしい。人が「そっち」「あなた」に選択を頼む場合、直前の委任の継続、次の候補をこちらに尋ねた場合を含む",
+  humanSelects: "次へ移るよう求め、行き先は相手が自分で選ぶと明言した。人が自分から話す場合だけ。AIに選んでと頼む場合は除く",
+  unspecified: "移行だけを求めた。直近のやり取りを含めても、次の候補をこちらに尋ねたのか自分で選ぶのか本当に不明",
+  criteria: "求めの分かる部分の引用を選び、部分だけでは表せないときに発話全体を使います。移る先と未決で置く点は区別してください。" +
+    "一つの呼び名を決めたいだけなら none として命名欄で採否を判断します。短い問いは直近の対話から誰に次を選んでほしいかを読み、直前の委任が続けばAIへの委任を選びます。",
+});
+const originalGuidance = "直近のやり取りから次の候補を求められているなら別の図形を一つ選ぶ。進め方自体が曖昧なら確認を選ぶ。";
+
+// The ordinary runtime has no diagnostics dependency. The comparison table reuses these exact strings.
+export const ORIGINAL_NEXT_TEXT = Object.freeze({
+  version: "next_532a5550",
+  before: originalRequest,
+  after: originalRequest,
+  plan: Object.freeze({
+    noDestination: "選択を任されたか確認しないと進められない理由がある。候補を尋ねられただけなら図形を選ぶ。",
+    withCandidates: originalGuidance,
+    withoutCandidates: originalGuidance,
+  }),
+} satisfies ComboNextText);
+
+export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: readonly FigureId[], v38?: V38Context, hasAgreement = false) {
   const subjects: IssueRef[] = [
     ...evidence.existingIssues.map(({ id }) => ({ kind: "existing", id } as const)),
     ...evidence.localIssues.map(({ id }) => ({ kind: "local", id } as const)),
@@ -57,6 +81,8 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       kind: "public_topic", topicId: issuePlanId({ kind: "local", id }, evidence.throughTurn), quoteId,
     } as const)),
   ];
+  const next = v38?.combo?.next ?? ORIGINAL_NEXT_TEXT;
+  const request = hasAgreement ? next.after : next.before;
   const workChoices: readonly Readonly<{ work: RequestedWork; description: string }>[] = [
     ...destinations.map(destination => ({
       work: { kind: "specified", destination } as const,
@@ -64,15 +90,17 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
         ? `${targetLabel(destination)}へ移るか、以前のその論点へ戻るよう求めた`
         : `${targetLabel(destination)}へ移るよう求めた`,
     })),
-    { work: { kind: "delegate_to_ai" }, description: "次へ移るよう求め、行き先をAIに明示的に委任した" },
-    { work: { kind: "human_selects_next" }, description: "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
-    { work: { kind: "unspecified" }, description: "次へ移るよう求め、行き先やその選択者は指定しなかった" },
+    { work: { kind: "delegate_to_ai" }, description: v38 ? request.delegate : "次へ移るよう求め、行き先をAIに明示的に委任した" },
+    { work: { kind: "human_selects_next" }, description: v38 ? request.humanSelects : "次へ移るよう求め、行き先は相手が自分で選ぶと述べた" },
+    { work: { kind: "unspecified" }, description: v38 ? request.unspecified : "次へ移るよう求め、行き先やその選択者は指定しなかった" },
   ];
   const directionHelp = "相手自身が明示的に求めた今の進行（以前の論点へ戻る求めを含む）を、公開の根拠と合わせて選んでください。保留だけの求めは別の欄です。AIの先の提案への賛同や通常の質問との違いを判断してください。同じ図形にとどまったまま、細部の違いを許容して実用上の合意や呼び名で折り合いたい求めは、進行の移行（advance）ではなく none とし、practical_binding 欄で扱います。";
   const quoteChoices = (quoteId: QuoteId, index: number): [string, string, DirectionChoice][] => [
     [`uncertain_${index}`, `${quoteId} に進行の求めがあるか不明。`, { kind: "uncertain", quoteId }],
-    [`assent_${index}`, `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
-    [`close_${index}`, `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
+    [`assent_${index}`, v38 ? `${quoteId} はAIが提案した進め方に賛同した。呼び名の提案や採否だけなら none。`
+      : `${quoteId} はAIの先の提案に賛同した。新しい求めではない。`, { kind: "assent", quoteId }],
+    [`close_${index}`, v38 ? `${quoteId} で全図形の課題そのものを終えたいと明言した。一つの名前の確定・確認は除く。`
+      : `${quoteId} で相手自身が終了を求めた。`, { kind: "close", initiator: "human", quoteId }],
   ];
   // One question holds every destination for every quote. With many open issues that passes the choice limit of one
   // question, so then the destination moves to its own question per quote; nothing is left out.
@@ -86,7 +114,7 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
   }));
   const plainWork = workChoices.filter(({ work }) => work.kind !== "specified");
   const directions = choiceSet<DirectionChoice>(
-    directionHelp,
+    directionHelp + (v38 ? request.criteria : ""),
     [
       ["none", "新しい移行・終了の求めはない。", { kind: "none" }],
       ...evidence.currentHuman.flatMap((quoteId, index): [string, string, DirectionChoice][] => [
@@ -103,9 +131,15 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       ]),
     ],
   );
+  const localQuotes = v38 && new Map(evidence.localIssues.map(({ id, quoteId }) => [id, quoteId]));
+  function scopeGuide(issue: IssueRef) {
+    if (!localQuotes) return "";
+    const source = issue.kind === "local" ? `この候補の引用は ${localQuotes.get(issue.id)}。` : "";
+    return source + "求めの分かる部分を根拠に、同じ図形や発話の別の点まで広げず、明示された範囲で判断してください。";
+  }
   const holds = subjects.map((issue, index) => {
     const choices = choiceSet<RecognizedRequests["holds"][number] | null>(
-      `論点候補 ${issue.id} について、相手自身がこの点をいったん置くか後で扱うよう明示的に求めたかを、公開発話から判断してください。ここでは相手の求めの有無を選び、この点を保留するかどうかは計画で選びます。`,
+      `論点候補 ${issue.id} について、相手自身がこの点をいったん置くか後で扱うよう明示的に求めたかを、公開発話から判断してください。ここでは相手の求めの有無を選び、この点を保留するかどうかは計画で選びます。` + scopeGuide(issue),
       [
         ["none", "相手からこの点を置く明示の求めはない。未確定・確認中などの状態の報告や、質問・確認・説明だけならこれを選ぶ。", null],
         ...evidence.currentHuman.flatMap((quoteId, quoteIndex) => [
@@ -116,7 +150,7 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     );
     const scope: ChoiceQuestion = {
       type: "choice",
-      instructions: `方向の選択が人からの移行の求めで、${issue.id} 自体が行き先ではないと仮定してください。その求めに、この論点を未決のまま置くことも含まれますか。`,
+      instructions: `方向の選択が人からの移行の求めで、${issue.id} 自体が行き先ではないと仮定してください。その求めに、この論点を未決のまま置くことも含まれますか。` + scopeGuide(issue),
       criteria: { unspecified: "この論点を置くことは、その求めからは確定しない。", included: "この論点を置くことは、相手が求めた範囲に入る。" },
     };
     return { issue, field: `hold_binding_${index}`, scopeField: `affected_scope_${index}`, choices, scope };
@@ -126,7 +160,7 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     if (!evidence.currentHuman.length || (issue.kind === "existing" &&
         evidence.existingIssues.find(({ id }) => id === issue.id)?.figures.length !== 1)) return [];
     const menu = choiceSet<NonNullable<RecognizedRequests["practical"]>[number] | null>(
-      `論点候補 ${issue.id} について、相手が細部のズレを認めたうえで、作業に足りる理解や呼び名で先に折り合うよう求めたかを選んでください。`,
+      `論点候補 ${issue.id} について、相手が細部のズレを認めたうえで、作業に足りる理解や呼び名で先に折り合うよう求めたかを選んでください。` + scopeGuide(issue),
       [
         ["none", "相手は先に妥協を求めていない。単なる一致の説明や、AIが先に示した妥協への受容もここに含む。", null],
         ...evidence.currentHuman.map((quoteId, quoteIndex) => [
@@ -142,7 +176,7 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
     ...Object.fromEntries(holds.flatMap(row => [[row.field, row.choices.question], [row.scopeField, row.scope]])),
     ...Object.fromEntries(practical.map(({ field, menu }) => [field, menu.question])),
   };
-  function decode(answers: Readonly<Record<string, string>>): RecognizedRequests {
+  function decode(answers: Readonly<Record<string, string>>, continuations?: ReadonlyMap<LocalIssueId, IssueRef>): RecognizedRequests {
     let direction = directions.byLabel[answers.request_direction];
     const specified = /^advance_(\d+)_specified$/u.exec(answers.request_direction);
     if (specified && direction.kind === "advance") {
@@ -153,7 +187,7 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
       const value = menu.byLabel[answers[field]];
       return value ? [value] : [];
     });
-    return {
+    const requests: RecognizedRequests = {
       direction,
       ...(compromises.length && { practical: compromises }),
       holds: holds.flatMap(row => {
@@ -170,8 +204,41 @@ export function buildHumanRequestQuestions(evidence: EvidenceTable, figures: rea
         return !namesThisIssue && answers[scopeField] === "included" ? [issue] : [];
       }) : [],
     };
+    return v38 && continuations?.size ? bindContinuations(requests, evidence.throughTurn, continuations) : requests;
   }
   return { questions, decode };
+}
+
+// The gap and request menus are answered together. Only an explicit continues_i changes the address of a
+// request, never containment or shared figures. Two bindings for the very same request can now coincide.
+function bindContinuations(requests: RecognizedRequests, turn: number, continuations: ReadonlyMap<LocalIssueId, IssueRef>): RecognizedRequests {
+  const bind = (issue: IssueRef) => issue.kind === "local" ? continuations.get(issue.id) ?? issue : issue;
+  function bindings<T extends { issue: IssueRef; quoteId: QuoteId; kind?: string }>(rows: readonly T[]) {
+    const unique = new Map<string, T>();
+    for (const row of rows) {
+      const issue = bind(row.issue);
+      unique.set(JSON.stringify([issue.kind, issue.id, row.quoteId, row.kind]), { ...row, issue });
+    }
+    return [...unique.values()];
+  }
+  let { direction } = requests;
+  const scope = new Map(requests.affectedScope.map(bind).map(issue => [issuePlanId(issue, turn), issue]));
+  if (direction.kind === "advance" && direction.requestedWork.kind === "specified") {
+    const { destination } = direction.requestedWork;
+    if (destination.kind === "public_topic") {
+      const existing = [...continuations].find(([id]) => issuePlanId({ kind: "local", id }, turn) === destination.topicId)?.[1];
+      if (existing) {
+        direction = { ...direction, requestedWork: { kind: "specified", destination: { kind: "issue", issueId: existing.id } } };
+        scope.delete(existing.id);
+      }
+    } else if (destination.kind === "issue") scope.delete(destination.issueId);
+  }
+  return {
+    direction,
+    holds: bindings(requests.holds),
+    ...(requests.practical && { practical: bindings(requests.practical) }),
+    affectedScope: [...scope.values()],
+  };
 }
 
 /** The approved fallback only preserves a scoped, explicit hold on an existing issue. */

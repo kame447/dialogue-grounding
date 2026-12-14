@@ -75,6 +75,7 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy): Projected
     strategy, changes, execution: {
       root, ...(reached && plan.destinationSubject && { destinationSubject: plan.destinationSubject }),
       issues, arrival, requestDirection: plan.requests.direction, confirmDirection: plan.confirmDirection,
+      ...(plan.severity && { severity: plan.severity }),
       waitingIssueCount: plan.waitingIssueCount, revisitOpportunity: plan.revisitOpportunity,
       replies: plan.replies, naming: plan.naming, parentCoverage: plan.parentCoverage, close: plan.close,
     },

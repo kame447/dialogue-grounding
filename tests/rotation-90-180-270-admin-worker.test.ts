@@ -13,7 +13,7 @@ test('the default is effective end to end: the page\'s preselected rotation is s
   const chosen = checkedValues(page, 'rotationMode');
   assert.equal(chosen.length, 1, 'one rotation is preselected on the first visit');
   const form = submittedFrom(page);
-  for (const [name, value] of [['orders', 'rf-be'], ['seedPolicy', 'shared'], ['referenceMemory', 'off'], ['betweenTrials', 'none'], ['receptionNumberFormat', 'daily_seq3'],
+  for (const [name, value] of [['orders', 'rf-be'], ['seedPolicy', 'shared'], ['referenceMemory', 'on'], ['betweenTrials', 'none'], ['receptionNumberFormat', 'daily_seq3'],
     ['figureMode', 'seeded_random'], ['figureSetPolicy', 'shared']]) form.set(name, value);
   assert.equal((await h.admin('/admin/reception-settings/protocol', form)).status, 303);
 

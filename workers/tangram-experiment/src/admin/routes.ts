@@ -8,6 +8,7 @@ import type { AdminSessionPort } from "./session.ts";
 import { RECEPTIONS_LIVE_JS } from './receptions-live.ts';
 import { RECEPTIONS_BULK_JS } from './receptions-bulk.ts';
 import { LOG_LIVE_JS } from './log-live.ts';
+import { isDialogueProfileChoice } from './reception-settings.ts';
 import { ADMIN_CSS, ADMIN_LOGIN_CSS, renderLogin, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigureMemo, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
 import { FIGURE_SETS, FIGURE_BANK, isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { OBJECT_ID, RECORD_ID } from "./summary.ts";
@@ -202,10 +203,13 @@ async function receptionMutation(request: Request, port: ReceptionAdminPort, id:
     : receptionFailure(request, action === 'cancel' ? '取り消していません' : operation + 'していません', status, error);
   if (!RECORD_ID.test(id)) return fail(404, 'not_found');
   const form = await receptionForm(request);
-  const allowed = action === 'approve' ? ['order', 'expectedRevision', 'confirm', 'protocolId', 'protocolRevision', 'protocolSha256'] : ['expectedRevision', 'confirm'];
+  const allowed = action === 'approve'
+    ? ['order', 'expectedRevision', 'confirm', 'protocolId', 'protocolRevision', 'protocolSha256', 'dialogueProfileRevision']
+    : ['expectedRevision', 'confirm'];
   if (!form || [...form.keys()].some(key => !allowed.includes(key) || form.getAll(key).length !== 1)) return fail(400, 'invalid_request');
   const expectedRevision = unsigned(form.get('expectedRevision'));
-  if (expectedRevision === null) return fail(400, 'invalid_request');
+  const dialogueProfileRevision = form.has('dialogueProfileRevision') ? unsigned(form.get('dialogueProfileRevision')) : undefined;
+  if (expectedRevision === null || dialogueProfileRevision === null) return fail(400, 'invalid_request');
   // The protocol version shown with the order choices; it is compared before the order is interpreted.
   const shown = { protocolId: form.get('protocolId') ?? '', revision: unsigned(form.get('protocolRevision')), sha256: form.get('protocolSha256') ?? '' };
   if (action === 'approve' && (!UUID_V4.test(shown.protocolId) || shown.revision === null || shown.revision < 1 || !/^[a-f0-9]{64}$/u.test(shown.sha256))) return fail(400, 'invalid_request');
@@ -220,13 +224,17 @@ async function receptionMutation(request: Request, port: ReceptionAdminPort, id:
       const protocol = await port.protocol();
       if (!protocol.configured) return fail(409, 'protocol_unconfigured');
       if (protocol.mode === 'off') return fail(409, 'reception_closed');
-      if (protocol.protocolId !== shown.protocolId || protocol.revision !== shown.revision || protocol.sha256 !== shown.sha256) return fail(409, 'protocol_changed');
+      const currentProfileRevision = protocol.dialogueProfile?.revision ?? 0;
+      if (protocol.dialogueProfile && !isDialogueProfileChoice(protocol.dialogueProfile.value) ||
+          protocol.protocolId !== shown.protocolId || protocol.revision !== shown.revision || protocol.sha256 !== shown.sha256 ||
+          (dialogueProfileRevision ?? 0) !== currentProfileRevision) return fail(409, 'protocol_changed');
       // The owner compares the same protocol identity again, so the plan can only come from the setting checked here.
       if (protocol.legacyFigures) return fail(409, 'protocol_legacy_figures');
       const order = unsigned(form.get('order'));
       if (order === null || order >= protocol.allowedOrders.length) return fail(400, 'invalid_order');
       if (entry.status !== 'pending' || entry.trials.some(trial => trial.recordId !== null)) return fail(409, 'conflict');
-      result = await port.approve(id, { order, expectedRevision, protocol: { protocolId: shown.protocolId, revision: shown.revision!, sha256: shown.sha256 } });
+      result = await port.approve(id, { order, expectedRevision, protocol: { protocolId: shown.protocolId, revision: shown.revision!, sha256: shown.sha256 },
+        ...(dialogueProfileRevision !== undefined && { dialogueProfileRevision }) });
     } else if (action === 'force-end') {
       if (!port.forceEnd || !['in_progress', 'interrupted'].includes(entry.status)) return fail(409, 'conflict');
       result = await port.forceEnd(id, { expectedRevision });
@@ -335,16 +343,18 @@ function protocolForm(form: URLSearchParams): ProtocolFormInput | null {
     betweenTrials: form.get('betweenTrials') as ProtocolFields['betweenTrials'], receptionNumberFormat: 'daily_seq3',
     rotationMode: form.get('rotationMode') as ProtocolFields['rotationMode'], ...figures } };
 }
-function toggleForm(form: URLSearchParams): { expectedRevision: number; value: 'on' | 'off' } | null {
+function choiceForm(form: URLSearchParams, profile: boolean) {
   const keys = [...form.keys()];
   if (keys.length !== 2 || ['expectedRevision', 'value'].some(k => form.getAll(k).length !== 1)) return null;
   const expectedRevision = unsigned(form.get('expectedRevision')), value = form.get('value');
-  return expectedRevision !== null && (value === 'on' || value === 'off') ? { expectedRevision, value } : null;
+  if (expectedRevision === null) return null;
+  if (profile) return isDialogueProfileChoice(value) ? { profile: true, data: { expectedRevision, value } } as const : null;
+  return value === 'on' || value === 'off' ? { profile: false, data: { expectedRevision, value } } as const : null;
 }
 const NOT_SAVED = '保存していません';
 async function settingsMutation(request: Request, port: ReceptionSettingsPort, kind: string): Promise<Response> {
   const form = await receptionForm(request);
-  const input = form && (kind === 'protocol' ? protocolForm(form) : toggleForm(form));
+  const input = form && (kind === 'protocol' ? protocolForm(form) : choiceForm(form, kind === 'dialogue-profile'));
   if (!input) {
     const pair = kind === 'protocol' && (form?.get('figureMode') === 'custom' || form?.get('figureMode') === 'preset') && form?.get('figureSetPolicy') !== 'shared';
     return respond(400, pair ? renderMessage(NOT_SAVED, '各回で指定した数だけ、1回目と2回目で重複しない図形を選んでください。',
@@ -352,7 +362,8 @@ async function settingsMutation(request: Request, port: ReceptionSettingsPort, k
   }
   let result;
   try { result = 'fields' in input ? await port.saveProtocol(input) :
-    kind === 'post-generation-check' ? await port.savePostGenerationCheck(input) : await port.saveMode(input); }
+    input.profile ? await port.saveDialogueProfile!(input.data) :
+    kind === 'post-generation-check' ? await port.savePostGenerationCheck(input.data) : await port.saveMode(input.data); }
   catch { return respond(503, renderMessage(NOT_SAVED, '設定を保存できませんでした。')); }
   if (result.ok) return plain(303, '', { Location: '/admin/reception-settings' });
   switch (result.error) {
@@ -504,7 +515,8 @@ export async function handleAdmin(request: Request, deps: AdminDeps): Promise<Re
   const nextPath = request.method === 'POST' && deps.prepareNext ? url.pathname.match(/^\/admin\/record\/([^/]+)\/prepare-next$/) : null;
   const receptionPath = request.method === 'POST' && deps.receptions ? url.pathname.match(/^\/admin\/reception\/([^/]+)\/(approve|cancel|force-end)$/) : null;
   const rolePath = url.pathname.match(/^\/admin\/(record|reception)\/([^/]+)\/participant-role$/u);
-  const settingsPath = request.method === 'POST' && deps.receptionSettings ? url.pathname.match(/^\/admin\/reception-settings\/(protocol|mode|post-generation-check)$/) : null;
+  const settingsPath = request.method === 'POST' && deps.receptionSettings ? url.pathname.match(/^\/admin\/reception-settings\/(protocol|mode|post-generation-check|dialogue-profile)$/) : null;
+  if (settingsPath?.[1] === 'dialogue-profile' && !deps.receptionSettings?.saveDialogueProfile) return notFound();
   const presetPath = url.pathname.match(/^\/admin\/figure-presets(?:\/([^/]+)(\/hide)?)?$/u);
   if (presetPath && !deps.receptionSettings?.figurePresets) return notFound();
   const observationsPath = url.pathname === '/admin/reception-settings/observations';
@@ -638,12 +650,15 @@ async function handleAuthenticatedAdmin(request: Request, deps: AdminDeps, url: 
       const [protocol, page] = await Promise.all([
         deps.receptions.protocol(), deps.receptions.listPage(url.searchParams.get('after')),
       ]);
+      // A profile can be saved before the first protocol. The unconfigured status has no profile field.
+      const setting = protocol.configured ? protocol.dialogueProfile : (await deps.receptionSettings?.read())?.dialogueProfile;
       const listMs = performance.now() - started - versionMs;
       if (page.unavailableCount && !wantsHtml(request)) return receptionError(503, 'reception_unavailable');
       // An unreadable version still starts the live list: an empty version differs from the first good one,
       // so the page is fetched again as soon as the version can be read.
       const live = deps.receptions.version ? { version: version !== null && /^[a-f0-9]{64}$/u.test(version) ? version : '', since } : null;
-      return respond(200, renderReceptions(page.items, page.next, protocol, live, Boolean(deps.receptions.forceEnd), page.unavailableCount ?? 0), undefined, {
+      return respond(200, renderReceptions(page.items, page.next, protocol, live, Boolean(deps.receptions.forceEnd), page.unavailableCount ?? 0,
+        deps.participantDialogueProfile, setting), undefined, {
         ...(live ? { 'Content-Security-Policy': LIVE_CSP } : {}),
         'Server-Timing': `version;dur=${versionMs.toFixed(1)}, reception-list;dur=${listMs.toFixed(1)}`,
       });
@@ -767,6 +782,11 @@ async function handleAuthenticatedAdmin(request: Request, deps: AdminDeps, url: 
   // Researcher export of the full stored record (including the provisional questionnaire), as a download.
   if (match[2]) return respond(200, JSON.stringify({ ...record, participantRole: summary.participantRole ?? participantRoleView() }, null, 2), "application/json; charset=utf-8",
     { "Content-Disposition": `attachment; filename="tangram-record-${summary.recordId}.json"` });
+  let forceEnd: TrialTerminationExpectation | null = null;
+  if (deps.forceEndRecord) {
+    try { forceEnd = trialTerminationExpectation(record); }
+    catch { /* An unverifiable revision disables the action, but the archive remains readable. */ }
+  }
   return respond(200, renderDetail(record, summary, deps.summarizeLatency(record), deps.retentionDays,
-    deps.forceEndRecord ? trialTerminationExpectation(record) : null, true), undefined, { "Content-Security-Policy": LIVE_CSP });
+    forceEnd, true), undefined, { "Content-Security-Policy": LIVE_CSP });
 }

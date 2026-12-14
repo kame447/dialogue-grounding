@@ -4,7 +4,14 @@ import { registerHooks } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V36_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION, V36_STATE_VERSION, V37_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import type { V36FamilyParticipantProfile } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V38_GENERATION_VERSION, V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
+import { V39_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
+import { createV36TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { V38_COMPARISON_BASE_VARIANT, V38_DEFAULT_VARIANT, validateV38Variant } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
+import { anchors, ownImage } from './support/v26-scenarios/fixtures.ts';
+import { FakeDocument } from './support/i159-fake-dom.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { JevLimitError, jevLimitEvent, jevRequestHash } from '../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import type { TrialTurnPorts } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
@@ -15,7 +22,7 @@ import { createRotationMemoryObserver } from '../dialogue-model/runtime/observat
 import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../dialogue-model/runtime/observation/initial-observation-generation.ts';
 import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { createNamingTaskV2 } from '../dialogue-model/runtime/v2/naming-task-v2.mjs';
-import { approveReception, canonicalReceptionProtocolV3, createReception, PILOT012_V36_PARTICIPANT_PROFILE, receptionProtocolSha256, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
+import { approveReception, canonicalReceptionProtocolV3, createReception, PILOT012_V36_PARTICIPANT_PROFILE, receptionProtocolSha256, receptionSummary, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionPlanV3, ReceptionProtocolV3 } from '../dialogue-model/runtime/v2/reception.ts';
 import { V30_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/v26/contract.ts';
 import { isV26ParticipantProfile } from '../dialogue-model/runtime/v26/profile.ts';
@@ -28,8 +35,13 @@ import { resolveParticipantConfiguration } from '../workers/tangram-experiment/s
 import { createWorkerParticipantRuntime, matchesWorkerDialogueProfile } from '../workers/tangram-experiment/src/participant-runtime.ts';
 import { projectOwnFigures, rotationMemoryFor, rotationMemorySource } from '../workers/tangram-experiment/src/rotation-memory-source.ts';
 import { summarizeLatency } from '../workers/tangram-experiment/src/admin/latency.ts';
+import { createReceptionAdminPort, createReceptionSettingsPort } from '../workers/tangram-experiment/src/admin/reception-adapter.ts';
+import { handleAdmin, type AdminDeps } from '../workers/tangram-experiment/src/admin/routes.ts';
+import { renderDetail } from '../workers/tangram-experiment/src/admin/render.ts';
+import { summarizeRecord } from '../workers/tangram-experiment/src/admin/summary.ts';
 import { renderTurnSheet } from '../workers/tangram-experiment/src/admin/turn-sheet.ts';
 import { trialTerminationExpectation } from '../workers/tangram-experiment/src/admin/trial-termination.ts';
+import { researchHash } from '../dialogue-model/runtime/v2/research-profile.ts';
 
 const oldPin = { schemaVersion: 'participant_model_pin_v1', terraModelId: 'gpt-6.1-terra-2026-11-01',
   lunaModelId: 'gpt-6-luna-2026-10-01', jevModelId: 'typesafe/jev-1.14-20261014' } as const;
@@ -106,7 +118,7 @@ async function workerRetry(task: Awaited<ReturnType<Awaited<ReturnType<typeof fi
     body: JSON.stringify({ expectedRecordId: task.getState().sessionId }) }));
 }
 
-async function assertWorkerInterruptionClearsFlight(record: any) {
+async function workerArchive(record: any) {
   const TangramSession = await loadTangramSession();
   const key = 'record:' + record.recordId;
   const data = new Map([['active', record], [key, record]]);
@@ -119,6 +131,11 @@ async function assertWorkerInterruptionClearsFlight(record: any) {
     async deleteAlarm() {},
   };
   const cold = new TangramSession({ storage, id: { toString: () => 'c'.repeat(64) } } as never, {});
+  return { cold, storage, key };
+}
+
+async function assertWorkerInterruptionClearsFlight(record: any) {
+  const { cold, storage, key } = await workerArchive(record);
   assert.deepEqual(await cold.adminForceEndRecord(record.recordId, trialTerminationExpectation(record)!), { ok: true });
   for (const name of [key, 'active']) {
     const ended = await storage.get(name);
@@ -159,10 +176,11 @@ function choices(request: JevChoiceInput, firstFigure: string, nextFigure: strin
   }));
 }
 
-async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROFILE | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE) {
+function approvalInputs(figureCount: number, profile: string,
+  rotationMode: ReceptionProtocolV3['rotationMode']) {
   const protocol = { schemaVersion: 'reception_protocol_v3', protocolId: '86858e4e-93d2-42f9-90ac-f47ccb8fc431', revision: 1,
     allowedOrders: [['repair-first', 'bypass-enabled']], seedPolicy: 'shared', referenceMemory: true,
-    betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode: 'relative_pm90', figureSetPolicy: 'shared',
+    betweenTrials: 'none', receptionNumberFormat: 'daily_seq3', rotationMode, figureSetPolicy: 'shared',
     figureSelection: { mode: 'custom', figureIds: ['F1','F2','F3','F4','F5','F6'].slice(0, figureCount) } } as ReceptionProtocolV3;
   const pending = createReception({ receptionId: '1cf03261-d957-43ca-bbef-20d991cae6e0', objectId: 'a'.repeat(64), createdAt: date, number: null });
   const reject = async (): Promise<never> => { throw new Error('Unexpected provider call'); };
@@ -170,19 +188,27 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     participantUsagePolicyV3: async () => pin, participantInitialObservationPolicy: async () => INITIAL_OBSERVATION_STRUCTURED_V2,
     participantChat: reject, participantChoices: reject, participantUsageChat: reject,
     participantUsageGeneration: reject, participantUsageChoices: reject };
-  const { participant } = await resolveParticipantConfiguration({ PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
+  const env = { PARTICIPANT_TERRA_ENABLED: 'on', PARTICIPANT_TERRA_ALL_ROLES_ENABLED: 'on',
     PARTICIPANT_TERRA_PROFILE: PARTICIPANT_PRODUCTION_PROFILE, PARTICIPANT_DIALOGUE_PROFILE: profile,
-    PARTICIPANT_TERRA_SERVICE_TIER_POLICY: TERRA_TIER_PRE_PUBLICATION_FAST_V1, PARTICIPANT_AI_PROXY: noopProxy }, protocol);
+    PARTICIPANT_TERRA_SERVICE_TIER_POLICY: TERRA_TIER_PRE_PUBLICATION_FAST_V1, PARTICIPANT_AI_PROXY: noopProxy };
+  return { protocol, pending, env, noopProxy, reject };
+}
+
+async function fixture(figureCount: number, profile: V36FamilyParticipantProfile | typeof V30_PARTICIPANT_PROFILE = V36_PARTICIPANT_PROFILE,
+  rotationMode: ReceptionProtocolV3['rotationMode'] = 'relative_pm90', approved?: ReceptionPlanV3) {
+  const { protocol, pending, env, noopProxy, reject } = approvalInputs(figureCount, approved?.participantDialogueProfile ?? profile, rotationMode);
+  const { participant } = await resolveParticipantConfiguration(env, protocol);
   const frozenRotation = rotationMemoryFor(participant, true);
   assert.ok(frozenRotation);
   const expected = { protocolId: protocol.protocolId, revision: protocol.revision, sha256: receptionProtocolSha256(canonicalReceptionProtocolV3(protocol)) };
-  const reception = await approveReception(pending, { ...participant, rotationMemory: frozenRotation, expectedRevision: 0,
+  const reception = approved ? { plan: validateReceptionPlan(approved) } : await approveReception(pending, { ...participant, rotationMemory: frozenRotation, expectedRevision: 0,
     order: 0, protocol, expected, approvedAt: date, randomSeed: () => 211 });
   assert.equal(reception.plan?.schemaVersion, 'reception_plan_v3');
   const plan = reception.plan as ReceptionPlanV3;
   const status = { step: 1, rejectPublished: true, rejectGenerationOnce: false, blockGeneration: false, blockExtraction: false,
     freezeRecovery: false, omitProposal: false, proposalName: name, generationOutput: undefined as string | undefined,
     failGeneration: false, verboseProbabilities: false, reobserve: false,
+    selectChoice: undefined as ((request: JevChoiceInput, field: string, labels: readonly string[]) => string | undefined) | undefined,
     beforeJev: undefined as ((...input: Parameters<TrialTurnPorts['jev']>) => void) | undefined };
   const recoveryDelays: number[] = [];
   const recoveryCallbacks = new Map<ReturnType<typeof setTimeout>, () => void>();
@@ -204,6 +230,15 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
           const input = JSON.parse(String(init?.body));
           requests.jev.push(input);
           const result = choices(input, slots[0], slots[1], status.step);
+          if (status.selectChoice) for (const [field, answer] of Object.entries(result)) {
+            const labels = Object.keys(answer.probabilities);
+            const choice = status.selectChoice(input, field, labels);
+            if (choice !== undefined) {
+              assert.ok(labels.includes(choice), `${field} does not offer ${choice}`);
+              answer.choice = choice;
+              answer.probabilities = Object.fromEntries(labels.map(label => [label, Number(label === choice)]));
+            }
+          }
           if (status.reobserve && result.reobserve) {
             result.reobserve.choice = slots[0];
             result.reobserve.probabilities = Object.fromEntries(Object.keys(result.reobserve.probabilities).map(label => [label, Number(label === slots[0])]));
@@ -250,7 +285,7 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     };
     const serviceTier = { policy: plan!.terraServiceTierPolicy!, calls: [] };
     const runtime = createWorkerParticipantRuntime({ pin, own, proxy, usage, initialObservationGeneration: plan!.initialObservationGeneration,
-      participantDialogueProfile: profile, terraServiceTier: serviceTier, cache: { read: reject, putIfAbsent: reject } });
+      participantDialogueProfile: plan.participantDialogueProfile, terraServiceTier: serviceTier, cache: { read: reject, putIfAbsent: reject } });
     const observer = createRotationMemoryObserver({ base: runtime.jevResearch.observer, own,
       project: restore ? () => { throw new Error('A restore must use the saved memo'); } :
         () => projectOwnFigures(trial, own.ownAnchors, rotationMemorySource()!), now: () => new Date(date) });
@@ -279,7 +314,11 @@ async function fixture(figureCount: number, profile: typeof V36_PARTICIPANT_PROF
     } as Parameters<typeof createNamingTaskV2>[0]);
     return { task, own, slots, usage, serviceTier };
   }
-  return { plan, requests, start, status, generation, extraction, recoveryDelays, record: () => structuredClone(saved),
+  return { plan, requests, start, status, generation, extraction, recoveryDelays, record() {
+      const raw = structuredClone(saved);
+      if (plan.participantDialogueProfile === V38_PARTICIPANT_PROFILE) assert.doesNotThrow(() => researchHash(raw));
+      return raw;
+    },
     hasTurnOutcome(judgmentCount: number) {
       return saved.queueState.errorCode === 'ai_unavailable' || saved.queueState.privateState.judgments.length === judgmentCount;
     },
@@ -393,6 +432,155 @@ for (const condition of [0, 1]) test(`v36 multi-turn publication, restore, P5 an
   assert.match(html, /前段のJev判断の時間/u);
 });
 
+test('admin profile selection freezes v39 for both trials across a switch to v36', { timeout: 15000 }, async () => {
+  const TangramSession = await loadTangramSession();
+  const { AdminIndex } = await import(new URL('../workers/tangram-experiment/src/index.ts', import.meta.url).href);
+  const { protocol, env } = approvalInputs(4, V36_PARTICIPANT_PROFILE, 'relative_90_180_270');
+  function storage() {
+    const map = new Map<string, unknown>();
+    return {
+      async get(key: string) { return structuredClone(map.get(key)); },
+      async put(entries: Record<string, unknown>) { for (const [k,v] of Object.entries(entries)) map.set(k, structuredClone(v)); },
+      async list({ prefix }: { prefix: string }) { return new Map([...map].filter(([k]) => k.startsWith(prefix))); },
+      async transaction(fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
+    };
+  }
+  const index = new AdminIndex({ storage: storage() }, env);
+  const { schemaVersion, protocolId, revision, ...fields } = protocol;
+  const owners = new Map<string, InstanceType<typeof TangramSession>>();
+  const receptions = createReceptionAdminPort({ index, owner: id => owners.get(id) ?? null, readSettings: () => index.readReceptionSettings() });
+  const token = 'synthetic-admin-test-token-01234567890123456789', origin = 'https://admin.invalid';
+  const deps: AdminDeps = { token, limiter: { async limit() { return { success: true }; } }, receptionSettings: createReceptionSettingsPort(index),
+    participantDialogueProfile: env.PARTICIPANT_DIALOGUE_PROFILE, receptions, summarizeLatency,
+    async listPage() { return { items: [], next: null }; }, async getSummary() { return null; },
+    async getRecord() { return null; }, async deleteRecord() { assert.fail(); }, async audit() { return []; } };
+  const headers = { Authorization: 'Bearer ' + token, Origin: origin };
+  async function select(value: string, expectedRevision: number, expected: string) {
+    const request = new Request(origin + '/admin/reception-settings/dialogue-profile', { method: 'POST', headers,
+      body: new URLSearchParams({ value, expectedRevision: String(expectedRevision) }) });
+    assert.equal((await handleAdmin(request, deps)).status, 303);
+    for (const path of ['/admin/reception-settings', '/admin/receptions']) {
+      const response = await handleAdmin(new Request(origin + path, { headers }), deps);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.ok(html.includes('新規受付の対話バージョン：' + expected.replace('participant_dialogue_', '')));
+      if (path.endsWith('settings')) assert.ok(html.includes('dialogue-profile" class="actions"><input type="hidden" name="expectedRevision" value="' + (expectedRevision + 1) + '"'));
+    }
+  }
+  async function pending(objectId: string) {
+    const store = storage();
+    const reception = createReception({ receptionId: crypto.randomUUID(), objectId, createdAt: date, number: null });
+    await store.put({ 'reception:v1': reception });
+    const owner = new TangramSession({ storage: store, id: { toString: () => objectId } },
+      { ...env, ADMIN_INDEX: { get: () => index, idFromName: () => 'admin' } });
+    owners.set(objectId, owner);
+    await index.upsertReception(receptionSummary(reception));
+    return { owner, id: reception.receptionId };
+  }
+  async function list() {
+    const response = await handleAdmin(new Request(origin + '/admin/receptions', { headers }), deps);
+    assert.equal(response.status, 200);
+    return new FakeDocument(await response.text());
+  }
+  function permit(page: FakeDocument, id: string, port = receptions) {
+    const path = '/admin/reception/' + id + '/approve';
+    const form = page.root.querySelector('form[action="' + path + '"]');
+    assert.ok(form);
+    const body = new URLSearchParams({ order: '0', confirm: id.slice(0, 8) });
+    for (const input of form.querySelectorAll('input[type="hidden"]')) body.append(input.getAttribute('name')!, input.getAttribute('value')!);
+    const request = new Request(origin + path, { method: 'POST', headers: { ...headers, Accept: 'application/json' }, body });
+    return handleAdmin(request, { ...deps, receptions: port });
+  }
+  for (const value of [V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default']) {
+    const request = new Request(origin + '/admin/reception-settings/dialogue-profile', { method: 'POST', headers,
+      body: new URLSearchParams({ value, expectedRevision: '0' }) });
+    assert.equal((await handleAdmin(request, deps)).status, 400);
+    assert.equal((await index.readReceptionSettings()).dialogueProfile, undefined);
+  }
+  await select(V39_PARTICIPANT_PROFILE, 0, V39_PARTICIPANT_PROFILE);
+  assert.equal((await index.saveReceptionProtocol({ expectedRevision: 0, fields })).ok, true);
+  const { owner: first, id: a } = await pending('a'.repeat(64));
+  const { owner: second, id: b } = await pending('b'.repeat(64));
+  const selected = await list();
+  assert.ok(selected.body.textContent.includes('新規受付の対話バージョン：v39_jev_strategy'));
+  assert.equal((await permit(selected, a)).status, 200);
+  const frozen = await first.adminReception();
+  assert.equal(frozen.plan.participantDialogueProfile, V39_PARTICIPANT_PROFILE);
+  assert.match(frozen.plan.v39Pin.profileSha256, /^[a-f0-9]{64}$/u);
+  const before = await second.adminReception();
+  const shown = await receptions.protocol();
+  assert.ok(shown.configured);
+  await select(V36_PARTICIPANT_PROFILE, 1, V36_PARTICIPANT_PROFILE);
+  // Check both read points. A route that read before the switch still calls the real owner after it.
+  async function rejected(port = receptions) {
+    const stale = await permit(selected, b, port);
+    assert.equal(stale.status, 409);
+    assert.deepEqual(await stale.json(), { error: 'protocol_changed' });
+    assert.deepEqual(await second.adminReception(), before);
+  }
+  await rejected();
+  await rejected({ ...receptions, protocol: async () => shown });
+  // A legacy form shown before any profile was saved has no revision field.
+  const { dialogueProfile, ...unsaved } = shown;
+  assert.equal(dialogueProfile?.revision, 1);
+  selected.root.querySelector('tr[data-id="' + b + '"]')!.querySelector('input[name="dialogueProfileRevision"]')!.remove();
+  await rejected({ ...receptions, protocol: async () => unsaved });
+  assert.equal((await permit(await list(), b)).status, 200);
+  assert.equal(env.PARTICIPANT_DIALOGUE_PROFILE, V36_PARTICIPANT_PROFILE);
+  assert.deepEqual(await first.adminReception(), frozen);
+  for (const [owner, expected] of [[first,V39_PARTICIPANT_PROFILE],[second,V36_PARTICIPANT_PROFILE]] as const) {
+    const plan = (await owner.adminReception()).plan as ReceptionPlanV3;
+    assert.equal(plan.participantDialogueProfile, expected);
+    assert.deepEqual(plan.trials.map(trial => trial.strategy), ['repair-first', 'bypass-enabled']);
+    assert.equal(Object.hasOwn(plan, 'v39Pin'), expected === V39_PARTICIPANT_PROFILE);
+  }
+});
+
+test('saved v38 and v36 plans retain publication and 帆 naming on restore in both trials', { timeout: 15000 }, async t => {
+  for (const [expected, version] of [[V38_PARTICIPANT_PROFILE,V38_RUNTIME_VERSION],
+    [V36_PARTICIPANT_PROFILE,V36_RUNTIME_VERSION]] as const) {
+    const historical = await fixture(4, expected, 'relative_90_180_270');
+    const plan = validateReceptionPlan(structuredClone(historical.plan)) as ReceptionPlanV3;
+    assert.equal(Object.hasOwn(plan, 'v39Pin'), false);
+    assert.equal(plan.participantDialogueProfile, expected);
+    assert.deepEqual(plan.trials.map(trial => trial.strategy), ['repair-first', 'bypass-enabled']);
+    for (const [i, trial] of plan.trials.entries()) {
+      const h = await fixture(4, V36_PARTICIPANT_PROFILE, trial.rotationMode, plan);
+      h.status.rejectPublished = false;
+      const { task, slots } = await h.start(i);
+      t.after(() => task.stopForAdmin());
+      h.status.step = 9;
+      h.status.selectChoice = (_request, field) => field === 'naming_0' ? 'may_propose' : undefined;
+      h.status.generationOutput = 'これは「帆」でどう？\n##提案 ' + slots[0] + ' 帆';
+      task.message('大きく広がっていて、帆みたい。', 'offer');
+      await task.whenIdle();
+      const saved = h.record();
+      assert.equal(saved.strategy, trial.strategy);
+      assert.equal(saved.jevTraces.at(-1).status, 'committed');
+      assert.equal(saved.jevTraces.at(-1).version, version);
+      assert.equal(saved.events.at(-1).text, 'これは「帆」でどう？');
+      assert.ok(matchesWorkerDialogueProfile(expected, saved));
+      const naming = saved.queueState.privateState.trialState.memory.naming;
+      assert.equal(naming.proposals[0].name, '帆');
+      const latency = summarizeLatency(saved);
+      const summary = summarizeRecord({ ...saved, recordId: assignment }, 'a'.repeat(64), latency);
+      assert.ok(renderDetail(saved, summary, latency).includes('<dt>対話バージョン</dt><dd>' + expected.replace('participant_dialogue_', '') + '</dd>'));
+      task.stopForAdmin();
+      const restored = (await h.start(i, saved)).task;
+      t.after(() => restored.stopForAdmin());
+      assert.deepEqual(restored.getState().events, task.getState().events);
+      assert.deepEqual(h.record().queueState.privateState.trialState.memory.naming, naming);
+      h.status.generationOutput = 'じゃあ「帆」にしよう。';
+      h.status.selectChoice = (_request, field, labels) => field === 'naming_0' ? labels.find(l => l.startsWith('agree_full_')) : undefined;
+      restored.message('「帆」で決まりだね。', 'agree');
+      await restored.whenIdle();
+      assert.equal(h.record().jevTraces.at(-1).status, 'committed');
+      assert.equal(h.record().jevTraces.at(-1).version, version);
+      assert.deepEqual(h.record().queueState.privateState.ledger[slots[0]], { status: 'agreed', name: '帆' });
+    }
+  }
+});
+
 test('v36 initial Jev requests match byte-for-byte across the two conditions', async t => {
   const histories = [];
   for (const condition of [0, 1]) {
@@ -405,6 +593,136 @@ test('v36 initial Jev requests match byte-for-byte across the two conditions', a
     histories.push(JSON.stringify(h.requests.jev));
   }
   assert.equal(histories[0], histories[1]);
+});
+
+test('v37 keeps a human naming source across restore and submits the adopted name in both conditions', async t => {
+  const requests = [];
+  for (const condition of [0, 1]) {
+    const h = await fixture(3, V37_PARTICIPANT_PROFILE);
+    const { task, slots } = await h.start(condition);
+    t.after(() => task.stopForAdmin());
+    h.status.step = 9;
+    const name = '風見鶏';
+    h.status.selectChoice = (_request, field, labels) => field === 'partner_name_proposal' ? labels.find(label => label.startsWith('keep_'))
+      : field === 'naming_0' ? 'may_propose' : undefined;
+    // Exercise re-reporting a human's name through the AI's proposal channel, even when the model ignores the instruction.
+    h.status.generationOutput = `「${name}」という案だね。どちらかな？\n##提案 ${slots[0]} ${name}`;
+    task.message(`「${name}」にしよう。`, 'offer');
+    await task.whenIdle();
+    const before = h.record();
+    const namingBefore = before.queueState.privateState.trialState.memory.naming;
+    const [source] = namingBefore.unadoptedHumanProposalQuoteIds;
+    assert.ok(source);
+    assert.match(source, /^q_2_/u);
+    assert.deepEqual(namingBefore.proposals, []);
+    assert.deepEqual(namingBefore.agreements, []);
+    assert.equal(before.jevTraces.at(-1).recordedProposal, null);
+    assert.doesNotMatch(before.events.at(-1).text, /##/u);
+    assert.match(h.requests.terra.find(call => call.phase === 'generation')?.messages[0].content, /決定や採用を表明しない/u);
+    task.stopForAdmin();
+
+    const restored = (await h.start(condition, before)).task;
+    t.after(() => restored.stopForAdmin());
+    h.status.selectChoice = (_request, field) => field === `partner_proposal_${source}` ? 'adopt_full' : undefined;
+    h.status.generationOutput = `「${name}」で決まりだね。\n##採用 miss ${name}`;
+    restored.message('角が四つある方だよ。', 'invalid-report');
+    await restored.whenIdle();
+    const unbound = h.record();
+    assert.equal(unbound.events.at(-1).text, `「${name}」で決まりだね。`);
+    assert.deepEqual(unbound.queueState.privateState.trialState.memory.naming.agreements, []);
+    assert.deepEqual(unbound.queueState.privateState.trialState.memory.naming.unadoptedHumanProposalQuoteIds, [source]);
+
+    h.status.generationOutput = `角が四つの方を「${name}」にしよう。\n##採用 ${slots[0]} ${name}`;
+    restored.message(`そう、${name}の羽みたいな小さい角もある方。`, 'identify');
+    await restored.whenIdle();
+    const after = h.record();
+    const agreement = after.queueState.privateState.trialState.memory.naming.agreements.at(-1);
+    assert.deepEqual(agreement.proposal, { figureId: slots[0], name, quoteId: source, proposedBy: 'human', turn: 2 });
+    assert.equal(agreement.evidenceQuoteId, source);
+    assert.equal(agreement.turn, after.events.at(-1).seq);
+    assert.equal(after.queueState.privateState.trialState.memory.naming.unadoptedHumanProposalQuoteIds.length, 0);
+    assert.doesNotMatch(after.events.at(-1).text, /##|s-[0-9a-f]{4}/u);
+    await restored.submitHuman({ names: Object.fromEntries(restored.getState().scene.shapes.map((shape: { id: string }) => [shape.id, name])) });
+    assert.equal(h.record().aiSubmission[slots[0]], name);
+    requests.push(JSON.stringify(h.requests.jev));
+  }
+  assert.equal(requests[0], requests[1]);
+});
+
+test('v37 records the AI proposal at the naming phrase and keeps name responses local', async t => {
+  const h = await fixture(3, V37_PARTICIPANT_PROFILE);
+  const { task, slots } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  h.status.step = 9;
+  async function exchange(human: string, ai: string, choose: typeof h.status.selectChoice = undefined) {
+    h.status.selectChoice = choose;
+    h.status.generationOutput = ai;
+    const firstRequest = h.requests.jev.length;
+    const source = task.message(human).eventId;
+    await task.whenIdle();
+    assert.equal(h.record().jevTraces.at(-1).status, 'committed');
+    return { turn: Number(source?.split('-')[1]), requests: h.requests.jev.slice(firstRequest) };
+  }
+  const namingLabels = (requests: JevChoiceInput[], field: string, turn: number) => requests.flatMap(request =>
+    Object.keys(request.questions[field]?.criteria ?? {}).filter(label => label.startsWith('agree_') && label.includes(`_q_${turn}_`)));
+  const say = '帆みたいに見える。切り欠きはある？ 呼び名は「帆」でどう？';
+  await exchange('大きく広がっていて、帆みたい。', `${say}\n##提案 ${slots[0]} 帆`,
+    (_request, field) => field === 'naming_0' ? 'may_propose' : undefined);
+  const first = h.record();
+  const start = say.indexOf('「帆」') + 1;
+  assert.equal(first.queueState.privateState.trialState.memory.naming.proposals[0].quoteId, `q_${first.events.at(-1).seq}_${start}_${start + 1}`);
+  const partial = await exchange('形はそう。名前は考えたい。', 'じゃあ別の形を見よう。こちらは切り欠きが二つある？');
+  assert.ok(namingLabels(partial.requests, 'naming_0', partial.turn).length > 0);
+  assert.equal(h.record().queueState.privateState.ledger[slots[0]].status, 'unassigned');
+  const opposite = await exchange('そうだね。', 'これは何と呼ぼうか？');
+  assert.deepEqual(namingLabels(opposite.requests, 'naming_0', opposite.turn), []);
+  const solicit = await exchange('「小舟」はどう？', `いいね、「小舟」にしよう。\n##採用 ${slots[1]} 小舟`,
+    (_request, field, labels) => field === 'partner_name_proposal' ? labels.find(label => label.startsWith('adopt_full_')) : undefined);
+  assert.deepEqual(namingLabels(solicit.requests, 'naming_0', solicit.turn), []);
+  assert.deepEqual(h.record().queueState.privateState.ledger[slots[1]], { status: 'agreed', name: '小舟' });
+  await exchange('さっきの「帆」でいいよ。', 'うん、「帆」で決まり。', (_request, field, labels) =>
+    field === 'naming_0' ? labels.find(label => label.startsWith('agree_full_')) : undefined);
+  assert.deepEqual(h.record().queueState.privateState.ledger[slots[0]], { status: 'agreed', name: '帆' });
+  await exchange('最後の形は「灯台」にしよう。', `残りは「灯台」だね。\n##採用 ${slots[2]} 灯台`,
+    (_request, field, labels) => field === 'partner_name_proposal' ? labels.find(label => label.startsWith('adopt_elimination_')) : undefined);
+  const last = h.record().queueState.privateState.trialState.memory.naming.agreements.at(-1);
+  assert.equal(last.mode, 'elimination');
+  assert.deepEqual(last.eliminationDependencies.map((item: { figureId: string }) => item.figureId).sort(), [slots[0], slots[1]].sort());
+});
+
+test('v37 uses Jev’s separate decisions for a confirmation and naming proposal in the same reply', async t => {
+  const cases = [
+    { reply: '切り欠きは合ってるよ。名前はもう少し考えたい。', identify: true, agree: false },
+    { reply: '形はまだ自信がないけれど、呼び名はそれでいいよ。', identify: false, agree: true },
+    { reply: '切り欠きも同じだし、呼び名もそれでいいよ。', identify: true, agree: true },
+    { reply: 'うん。', identify: false, agree: false },
+  ];
+  for (const { reply, identify, agree } of cases) await t.test(reply, async scenario => {
+    const h = await fixture(3, V37_PARTICIPANT_PROFILE);
+    const { task, slots } = await h.start(0);
+    scenario.after(() => task.stopForAdmin());
+    h.status.selectChoice = (_request, field) => field === 'naming_0' ? 'may_propose' : undefined;
+    h.status.generationOutput = `上に切り欠きがある形かな？ 「やぐら」と呼ぶのはどう？\n##提案 ${slots[0]} やぐら`;
+    task.message('どの形のことを言っているか分からない。', 'open');
+    await task.whenIdle();
+    const before = h.record();
+    const issues = before.queueState.privateState.trialState.memory.issues;
+    assert.ok(issues.some((issue: { resolution: unknown }) => issue.resolution === null));
+
+    h.status.step = 9;
+    h.status.selectChoice = (request, field, labels) => {
+      if (field === 'naming_0' && agree) return labels.find(label => label.startsWith('agree_full_'));
+      if (/^resolve_\d+$/u.test(field) && identify) return labels.find(label => request.questions[field].criteria[label].includes('q_4_'));
+      return undefined;
+    };
+    h.status.generationOutput = '了解。';
+    task.message(reply, 'reply');
+    await task.whenIdle();
+    const after = h.record().queueState.privateState;
+    assert.equal(after.trialState.memory.issues.some((issue: { resolution: { evidence: string[] } | null }) =>
+      issue.resolution?.evidence.some(id => id.startsWith('q_4_'))), identify);
+    assert.equal(after.ledger[slots[0]].status === 'agreed', agree);
+  });
 });
 
 test('the same Worker still restores a pinned v30 trial and accepts a second message while a reply is pending', async t => {
@@ -805,4 +1123,159 @@ test('v36 pauses before sending a request that the private Jev proxy would rejec
   assert.equal(saved.queueState.privateState.inFlightTurn.fault.code, 'invalid_request');
   assert.equal(saved.queueState.privateState.inFlightTurn.fault.kind, 'deterministic_fault');
   assert.equal(task.hasRecoveryWork(), false);
+});
+
+test('v38 admin detail and force-end agree on archived optional fields without rewriting the trial', async t => {
+  const h = await fixture(4, V38_PARTICIPANT_PROFILE);
+  const { task } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  task.message(firstHuman, 'first');
+  await task.whenIdle();
+  const clean = { ...h.record(), recordId: assignment };
+  const { questionnaire, jevLedger, ...snapshot } = clean;
+  const revision = researchHash(snapshot);
+  const archived = structuredClone(clean);
+  for (const decision of ['plan', 'execution']) {
+    const trace = archived.jevTraces[0].research[decision];
+    assert.equal(Object.hasOwn(trace, 'destinationIssueId'), false);
+    trace.destinationIssueId = undefined;
+    trace.issues[0].targetUncertain = undefined;
+  }
+  const { cold, storage, key } = await workerArchive(archived);
+  const token = 'synthetic-admin-test-token-01234567890123456789', origin = 'https://admin.invalid';
+  const detail = origin + '/admin/record/' + assignment;
+  const headers = { Authorization: 'Bearer ' + token, Origin: origin };
+  const deps: AdminDeps = { token, limiter: { async limit() { return { success: true }; } }, summarizeLatency,
+    async listPage() { return { items: [], next: null }; }, async audit() { return []; }, async deleteRecord() { assert.fail(); },
+    async getSummary() { return summarizeRecord(clean, 'c'.repeat(64), summarizeLatency(clean)); },
+    getRecord: () => storage.get(key),
+    forceEndRecord: (summary, expected) => cold.adminForceEndRecord(summary.recordId, expected) };
+  const get = () => handleAdmin(new Request(detail, { headers }), deps);
+  const end = (revision: string) => handleAdmin(new Request(detail + '/force-end', { method: 'POST', headers,
+    body: new URLSearchParams({ confirm: assignment, status: 'dialogue', revision }) }), deps);
+  const response = await get();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type')!, /text\/html/u);
+  const shown = /name="revision" value="([a-f0-9]{64})"/u.exec(await response.text())?.[1];
+  assert.equal(shown, revision);
+  const download = await handleAdmin(new Request(detail + '.json', { headers }), deps);
+  assert.equal(download.status, 200);
+  assert.deepEqual((await download.json() as typeof clean).jevTraces, JSON.parse(JSON.stringify(clean.jevTraces)));
+  assert.equal((await end('0'.repeat(64))).status, 409);
+  assert.deepEqual(await storage.get(key), archived);
+  const changed = structuredClone(archived);
+  changed.jevTraces[0].research.plan.destinationIssueId = 'issue_2_local_1';
+  await storage.put({ [key]: changed });
+  assert.equal((await end(revision)).status, 409);
+  assert.deepEqual(await storage.get(key), changed);
+  const damaged = structuredClone(archived);
+  damaged.jevTraces[0].timings.total = NaN;
+  await storage.put({ [key]: damaged });
+  const view = await get();
+  assert.equal(view.status, 200);
+  assert.doesNotMatch(await view.text(), /id="force-end"|name="revision"/u);
+  assert.equal((await end(revision)).status, 503);
+  assert.deepEqual(await storage.get(key), damaged);
+  await storage.put({ [key]: archived });
+  assert.equal((await end(revision)).status, 303);
+  const ended = await storage.get(key);
+  assert.equal(ended.status, 'interrupted');
+  assert.deepEqual(ended.jevTraces, archived.jevTraces);
+});
+
+test('v38 commits a failed post-publication extraction and restores without repeating the turn', { timeout: 8000 }, async t => {
+  const h = await fixture(4, V38_PARTICIPANT_PROFILE, 'relative_90_180_270');
+  h.status.freezeRecovery = true;
+  const { task } = await h.start(0);
+  t.after(() => task.stopForAdmin());
+  task.message(firstHuman, 'first');
+  await eventually(() => h.queuedRecovery() > 0 || h.record().judgments.at(-1)?.extractionStatus === 'unassessed');
+  assert.equal(h.queuedRecovery(), 0);
+  await task.whenIdle();
+  const saved = h.record();
+  assert.equal(saved.judgments.at(-1).extractionFailure, 'transport');
+  assert.equal(saved.jevTraces.at(-1).extractionStatus, 'unassessed');
+  assert.equal(saved.queueState.privateState.deferredAiExtraction, null);
+  assert.equal(matchesWorkerDialogueProfile(V38_PARTICIPANT_PROFILE, saved), true);
+  task.stopForAdmin();
+  const calls = h.requests.terra.length;
+  const { task: restored } = await h.start(0, saved);
+  t.after(() => restored.stopForAdmin());
+  await restored.whenIdle();
+  assert.equal(h.requests.terra.length, calls);
+  assert.deepEqual(restored.getState().events, task.getState().events);
+  h.status.rejectPublished = false;
+  h.status.step = 2;
+  restored.message(practicalHuman, 'second');
+  await restored.whenIdle();
+  const next = h.record();
+  assert.equal(next.options.rotationMode, 'relative_90_180_270');
+  assert.deepEqual(next.judgments.map((row: { extractionStatus: string }) => row.extractionStatus), ['unassessed', 'assessed']);
+});
+
+for (const rotationMode of ['relative_0', 'relative_pm90', 'relative_90_180_270'] as const) {
+  test(`v38 Worker sends the reception's orientation premise to Jev and Terra in both conditions: ${rotationMode}`, { timeout: 8000 }, async t => {
+    const common = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
+    const expected = rotationMode === 'relative_0' ? common
+      : common + '相手の画面では、図形の向きが自分の画面と異なる。ある一枚で分かった向きの違いを、別の図形に当てはめない。';
+    const wire = [];
+    for (const index of [0, 1]) {
+      const h = await fixture(4, V38_PARTICIPANT_PROFILE, rotationMode);
+      h.status.rejectPublished = false;
+      assert.equal(h.plan.participantDialogueProfile, V38_PARTICIPANT_PROFILE);
+      assert.equal(h.plan.trials[index].rotationMode, rotationMode);
+      const { task } = await h.start(index);
+      t.after(() => task.stopForAdmin());
+      task.message(firstHuman, 'first');
+      await task.whenIdle();
+      const saved = h.record();
+      assert.equal(saved.options.rotationMode, rotationMode);
+      assert.equal(saved.stimulus.rotationMode, rotationMode);
+      assert.equal(saved.options.runtimeVersion, V38_RUNTIME_VERSION);
+      assert.equal(saved.options.generationVersion, V38_GENERATION_VERSION);
+      assert.equal(saved.jevTraces.at(-1).version, V38_RUNTIME_VERSION);
+      assert.equal(saved.jevTraces.at(-1).status, 'committed');
+      assert.equal(matchesWorkerDialogueProfile(V38_PARTICIPANT_PROFILE, saved), true);
+      assert.equal(matchesWorkerDialogueProfile(V37_PARTICIPANT_PROFILE, saved), false);
+
+      assert.ok(h.requests.jev.some(request => request.questions.attention));
+      for (const request of h.requests.jev) assert.equal(JSON.parse(request.state).task, expected);
+      const generations = h.requests.terra.filter(call => call.phase === 'generation');
+      assert.equal(generations.length, 1);
+      const messages = generations[0].messages;
+      const payload = messages.find(message => typeof message.content === 'string' && message.content.startsWith('{"課題"'));
+      assert.ok(payload);
+      assert.equal(JSON.parse(payload.content).課題, expected);
+      wire.push(JSON.stringify([h.requests.jev, messages]));
+    }
+    assert.ok(wire[0] === wire[1], 'same history and execution must produce identical requests');
+  });
+}
+
+test('v38 runtime requires a known reception rotation mode', () => {
+  const unused = async (): Promise<never> => assert.fail('unexpected provider call');
+  const options = {
+    participantDialogueProfile: V38_PARTICIPANT_PROFILE, strategy: 'repair-first', profileSha256: 'a'.repeat(64),
+    own: { ownAnchors: anchors, ownImage }, timeouts: { localMs: 30, decisionMs: 1000, generationMs: 1000, observationMs: 1000 },
+    client: { complete: unused }, jev: unused, observer: { observeAll: unused, reobserve: unused },
+  } as const;
+  assert.throws(() => createV36TurnRuntime(options), { code: 'invalid_state' });
+  assert.throws(() => createV36TurnRuntime({ ...options, rotationMode: 'unknown' }), { code: 'invalid_state' });
+  assert.doesNotThrow(() => createV36TurnRuntime({ ...options, rotationMode: 'relative_0' }));
+});
+
+test('v38 validates the default, comparison settings and information-gain dependency', () => {
+  const base = { info: 'with_actual', severity: 'emphasis_only', selection: 'v37', expression: 'v37', noProgressBasis: 'readme152' };
+  assert.deepEqual(V38_COMPARISON_BASE_VARIANT, base);
+  assert.deepEqual(V38_DEFAULT_VARIANT, { ...base, selection: 'prospect', expression: 'provisional' });
+  const comparisonI = { ...base, noProgressBasis: 'same_distinction' };
+  for (const input of [base, V38_DEFAULT_VARIANT, { ...base, severity: 'reasons' }, comparisonI, { ...comparisonI, info: 'without_actual' }]) {
+    const validated = validateV38Variant(input);
+    assert.deepEqual(validated, input);
+    assert.ok(Object.isFrozen(validated));
+  }
+  for (const input of [null, [], {}, { ...base, extra: true }, { ...base, info: 'without_actual' },
+    ...Object.keys(base).map(key => ({ ...base, [key]: 'unknown' }))]) {
+    assert.throws(() => validateV38Variant(input), /invalid_v38_variant/u);
+  }
 });

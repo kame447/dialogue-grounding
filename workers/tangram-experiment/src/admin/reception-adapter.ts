@@ -3,7 +3,7 @@ import { PARTICIPANT_PRODUCTION_PROFILE } from '../../../../dialogue-model/runti
 import { ReceptionError, validateReception, effectiveRotationMode, effectiveBetweenTrials, effectiveFigureSelection } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import { usesSupportedFigures, validateReceptionSettings } from './reception-settings.ts';
 import type { Reception, ReceptionSummary } from '../../../../dialogue-model/runtime/v2/reception.ts';
-import type { DisplayedProtocol, ProtocolFormInput, ReceptionAdminPort, ReceptionAdminRow, ReceptionAdminResult, ReceptionFailedStartUsage, ReceptionSettingsPort } from './reception-port.ts';
+import type { ProtocolFormInput, ReceptionAdminPort, ReceptionAdminRow, ReceptionAdminResult, ReceptionApprovalInput, ReceptionFailedStartUsage, ReceptionSettingsPort } from './reception-port.ts';
 import type { FigurePresetPort } from './figure-presets.ts';
 import { OBJECT_ID, RECORD_ID } from './summary.ts';
 import { participantRoleView } from './participant-role.ts';
@@ -15,7 +15,7 @@ type Owner = {
   adminReceptionRecordBundle?(receptionId: string): Promise<unknown | null>;
   adminReceptionListState?(): Promise<ReceptionListState | null>;
   adminFailedStartUsage?(receptionId: string): Promise<ReceptionFailedStartUsage | null>;
-  adminApproveReception(input: { expectedRevision: number; order: number; protocol: DisplayedProtocol }): Promise<Reception>;
+  adminApproveReception(input: ReceptionApprovalInput): Promise<Reception>;
   adminCancelReception(input: { expectedRevision: number }): Promise<Reception>;
   adminForceEndReception?(id: string, expectedRevision: number): Promise<void>;
   adminDeletedRecordIds?(recordIds: string[]): Promise<string[]>;
@@ -62,6 +62,8 @@ function project(r: Reception): ReceptionAdminRow {
   return { receptionId:r.receptionId, number:r.number, createdAt:r.createdAt, status:r.status, revision:r.revision,
     ...(r.termination ? { termination: r.termination } : {}),
     plan:r.plan ? { order:[...r.plan.order], rotationMode:effectiveRotationMode(r.plan, 0), betweenTrials:effectiveBetweenTrials(r.plan),
+      ...(r.plan.schemaVersion !== 'reception_plan_v1' && r.plan.participantDialogueProfile &&
+        { participantDialogueProfile: r.plan.participantDialogueProfile }),
       figureSets:r.plan.trials.map((_, index) => effectiveFigureSelection(r.plan!, index).setId ?? '') } : null,
     trials:r.trials.map(t => ({...t})),
     ...(r.plan && r.plan.schemaVersion !== 'reception_plan_v1' && r.plan.participantRuntimeProfile === PARTICIPANT_PRODUCTION_PROFILE &&
@@ -119,6 +121,7 @@ export function createReceptionAdminPort(options: Options): ReceptionAdminPort {
       const p = s.protocol.protocol;
       return { configured:true, mode:s.mode.value, protocolId:p.protocolId, revision:s.protocol.revision, sha256:s.protocol.sha256,
         allowedOrders:p.allowedOrders, rotationMode:p.rotationMode, betweenTrials:p.betweenTrials,
+        ...(s.dialogueProfile && { dialogueProfile:s.dialogueProfile }),
         ...(p.schemaVersion === 'reception_protocol_v3' ? { figureSelection:p.figureSelection, figureSetPolicy:p.figureSetPolicy } : {}),
         ...(usesSupportedFigures(p) ? {} : { legacyFigures:true as const }) };
     },
@@ -207,6 +210,7 @@ export function createReceptionAdminPort(options: Options): ReceptionAdminPort {
       const material = JSON.stringify({ receptions: list.map(r => [r?.receptionId, r?.number, r?.status, r?.revision,
         Array.isArray(r?.trials) ? r.trials.map(t => t?.recordId ?? null) : null]),
         protocol: s.protocol ? [s.protocol.revision, s.protocol.sha256] : null, mode: [s.mode.value, s.mode.revision],
+        ...(s.dialogueProfile && { dialogueProfile:[s.dialogueProfile.value, s.dialogueProfile.revision] }),
         participantRoleRevision });
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material)));
       // Only the few index rows that could be new are confirmed with their owner, so a lost index update
@@ -249,6 +253,7 @@ type SettingsIndex = {
   readReceptionSettings(): Promise<unknown>; receptionProtocolHistory(): Promise<unknown>; receptionModeHistory(): Promise<unknown>;
   saveManagedReceptionProtocol(input: ProtocolFormInput): Promise<unknown>; saveReceptionMode(input: unknown): Promise<unknown>;
   saveReceptionPostGenerationCheck(input: unknown): Promise<unknown>;
+  saveReceptionDialogueProfile(input: unknown): Promise<unknown>;
   listFigurePresets: FigurePresetPort['list']; readFigurePreset: FigurePresetPort['read']; saveFigurePreset: FigurePresetPort['save'];
 };
 const SAVE_ERRORS = ['conflict', 'invalid', 'protocol_unconfigured', 'unavailable', 'invalid_figure_count', 'overlapping_figures'];
@@ -267,6 +272,7 @@ export function createReceptionSettingsPort(index: SettingsIndex): ReceptionSett
     async saveProtocol(input) { return saveResult(await index.saveManagedReceptionProtocol(input)); },
     async saveMode(input) { return saveResult(await index.saveReceptionMode(input)); },
     async savePostGenerationCheck(input) { return saveResult(await index.saveReceptionPostGenerationCheck(input)); },
+    async saveDialogueProfile(input) { return saveResult(await index.saveReceptionDialogueProfile(input)); },
     figurePresets: {
       async list() { return structuredClone(await index.listFigurePresets()); },
       async read(id) { return structuredClone(await index.readFigurePreset(id)); },

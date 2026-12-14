@@ -9,7 +9,8 @@ import { DEFAULT_COST_CAP_USD } from '../dialogue-model/runtime/diagnostics/jev-
 import { createJevDecisionClient } from '../dialogue-model/runtime/decision/jev-decision.ts';
 import { MEMO_LOCAL_EXTRACTION_INSTRUCTIONS } from '../dialogue-model/runtime/local-grounding/extract.ts';
 import { MEMO_AI_PUBLIC_EXTRACTION_INSTRUCTIONS } from '../dialogue-model/runtime/local-grounding/extract-ai.ts';
-import { canonicalReceptionProtocolV2, receptionProtocolSha256, validateReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
+import { approveReception, canonicalReceptionProtocolV2, receptionProtocolSha256, validateReceptionProtocolV2 } from '../dialogue-model/runtime/v2/reception.ts';
+import { createTrialV2, modelView } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { validateParticipantJevConfig } from '../dialogue-model/runtime/web/participant-jev-wiring.ts';
 import { validateParticipantModelPin } from '../dialogue-model/runtime/v2/participant-model-pin.ts';
 import { ParticipantUsageLedger } from '../dialogue-model/runtime/web/participant-usage.ts';
@@ -17,11 +18,11 @@ import type { ParticipantUsageSnapshot } from '../dialogue-model/runtime/web/par
 import { resolveParticipantConfiguration } from '../workers/tangram-experiment/src/participant-configuration.ts';
 import { createPreparedObservationRecipe, prepareObservationBundle, preparedObservationPoolKey } from '../workers/tangram-experiment/src/prepared-observation-recipe.ts';
 import type { PreparedObservationBundle, PreparedObservationParticipant } from '../workers/tangram-experiment/src/prepared-observation-recipe.ts';
-import type { WorkerTerraCache } from '../dialogue-model/runtime/observation/worker-terra-observer.ts';
+import { workerTerraInitialKey, type WorkerTerraCache } from '../dialogue-model/runtime/observation/worker-terra-observer.ts';
 import { overrideRotationMemorySource } from '../workers/tangram-experiment/src/rotation-memory-source.ts';
 
-// This file approves receptions that claim prepared Terra memos (the earlier path). A new reception freezes the rotation-memory bundle
-// and claims nothing (tests/rotation-memory-*.test.ts), so here the deploy is one without a bundle.
+// Recreate the saved approvals of a pre-v36 deployment with Luna and prepared Terra memos.
+// Keep the original model roles and call accounting when the Worker starts each trial.
 overrideRotationMemorySource(undefined);
 
 
@@ -288,9 +289,30 @@ function harness(t: TestContext) {
       const beforeReception = calls.length;
       assert.equal(await session.registerBaseOwner(), true);
       await ok(await request('reception', undefined, 'POST'));
-      const result = await session.adminApproveReception({
-        expectedRevision: 0, order: 0, protocol: { protocolId: protocol.protocolId, revision: protocol.revision, sha256 },
-        participantModelPin: null,
+      const { participant } = await resolveParticipantConfiguration(env, validateReceptionProtocolV2(protocol));
+      const stock = participant.participantRuntimeProfile === productionProfile
+        ? await preparedIndex.claimPreparedObservations({ order: 0, protocolSha256: sha256, participant }) : null;
+      const trials = stock && await Promise.all(stock.plan.trials.map(async ({ seed, rotationMode, index }) => {
+        const model = modelView(createTrialV2({ seed, rotationMode }));
+        const cacheKey = await workerTerraInitialKey(pin, {
+          ownImage: { mimeType: model.mimeType, base64: model.png.toString('base64') }, ownAnchors: model.anchors,
+        }, participant.initialObservationGeneration);
+        const memo = stock.entries.find(entry => entry.key === cacheKey);
+        assert.ok(memo);
+        return { index, cacheKey, memoSha256: memo.entry.memoSha256 };
+      }));
+      const result = await storage.transaction(async tx => {
+        let draw = 0;
+        const approved = await approveReception(await tx.get('reception:v1'), {
+          expectedRevision: 0, order: 0, protocol, ...participant, approvedAt: new Date().toISOString(),
+          expected: { protocolId: protocol.protocolId, revision: protocol.revision, sha256 },
+          ...(stock && trials ? { preparedObservations: { schemaVersion: 'prepared_observations_v1' as const,
+            bundleId: stock.bundleId, preparedAt: stock.preparedAt, trials } } : {}),
+          randomSeed: () => stock ? stock.randomSeeds[draw++] : crypto.getRandomValues(new Uint32Array(1))[0],
+        });
+        if (stock) assert.equal(draw, stock.randomSeeds.length);
+        await tx.put({ 'reception:v1': approved, ...Object.fromEntries(stock?.entries.map(({ key, entry }) => [key, entry]) ?? []) });
+        return approved;
       });
       assert.equal(result.status, 'approved');
       assert.equal(calls.length, beforeReception, 'reception and approval only read prepared observations');

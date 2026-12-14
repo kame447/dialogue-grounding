@@ -24,6 +24,7 @@ function fixture(state: 'unsaved' | 'saved' = 'saved', postGenerationCheck?: 'on
     async saveProtocol(input: unknown) { calls.push({ op: 'saveProtocol', args: [input] }); if (failure) throw failure; return result; },
     async saveMode(input: unknown) { calls.push({ op: 'saveMode', args: [input] }); if (failure) throw failure; return result; },
     async savePostGenerationCheck(input: unknown) { calls.push({ op: 'savePostGenerationCheck', args: [input] }); if (failure) throw failure; return result; },
+    async saveDialogueProfile(input: unknown) { calls.push({ op: 'saveDialogueProfile', args: [input] }); if (failure) throw failure; return result; },
   };
   const deps: AdminDeps = { token: TOKEN, limiter: { async limit() { return { success: true }; } },
     async listPage() { return { items: [], next: null }; }, async getSummary() { return null; }, async getRecord() { return null; },
@@ -35,12 +36,12 @@ const get = (headers: Record<string, string> = {}) => new Request(ORIGIN + '/adm
 const protocolBody = () => new URLSearchParams([['expectedRevision', '2'], ['orders', 'be-rf'], ['orders', 'rf'], ['seedPolicy', 'shared'], ['referenceMemory', 'on'],
   ['betweenTrials', 'none'], ['rotationMode', 'relative_pm90'], ['receptionNumberFormat', 'daily_seq3'],
   ['figureMode', 'preset'], ['figureSetId', 'legacy-v1'], ['figureSetPolicy', 'shared']]);
-function post(kind: 'protocol' | 'mode' | 'post-generation-check', body: string | URLSearchParams = kind === 'protocol' ? protocolBody() : new URLSearchParams({ expectedRevision: '1', value: 'on' }),
+function post(kind: 'protocol' | 'mode' | 'post-generation-check' | 'dialogue-profile', body: string | URLSearchParams = kind === 'protocol' ? protocolBody() : new URLSearchParams({ expectedRevision: '1', value: 'on' }),
   headers: Record<string, string> = {}) {
   return new Request(`${ORIGIN}/admin/reception-settings/${kind}`, { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN, Origin: ORIGIN,
     'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body: String(body) });
 }
-const requests = () => [get(), post('protocol'), post('mode'), post('post-generation-check')];
+const requests = () => [get(), post('protocol'), post('mode'), post('post-generation-check'), post('dialogue-profile')];
 
 test('settings routes are absent without the port and fail closed without token or limiter', async () => {
   const { receptionSettings: _, ...deps } = fixture().deps;
@@ -62,10 +63,10 @@ test('credentials and the existing rate limit guard every settings route; cookie
 });
 
 test('settings POSTs require same origin, and GET or HEAD never saves', async () => {
-  for (const kind of ['protocol', 'mode', 'post-generation-check'] as const) for (const headers of [{ Origin: 'https://evil.test' }, { Origin: '' }, { Origin: ORIGIN, 'Sec-Fetch-Site': 'cross-site' }, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }] as Record<string, string>[]) {
+  for (const kind of ['protocol', 'mode', 'post-generation-check', 'dialogue-profile'] as const) for (const headers of [{ Origin: 'https://evil.test' }, { Origin: '' }, { Origin: ORIGIN, 'Sec-Fetch-Site': 'cross-site' }, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }] as Record<string, string>[]) {
     const f = fixture(); assert.equal((await handleAdmin(post(kind, undefined, headers), f.deps)).status, 403); assert.equal(f.calls.length, 0);
   }
-  for (const method of ['GET', 'HEAD']) for (const kind of ['protocol', 'mode']) {
+  for (const method of ['GET', 'HEAD']) for (const kind of ['protocol', 'mode', 'dialogue-profile']) {
     const f = fixture(); const r = await handleAdmin(new Request(`${ORIGIN}/admin/reception-settings/${kind}?${protocolBody()}`, { method, headers: { Authorization: 'Bearer ' + TOKEN } }), f.deps);
     assert.equal(r.status, 404); assert.equal(writes(f).length, 0);
   }
@@ -91,6 +92,54 @@ test('settings show the deployment dialogue version for new approvals without sa
     assert.doesNotMatch(html, /<invalid-profile>|&lt;invalid-profile&gt;/);
     assert.equal(writes(f).length, 0);
   }
+});
+
+test('old settings remain visible and require an explicit choice even when default resolves to v36', async () => {
+  for (const value of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy'] as const) {
+    const f = fixture();
+    f.deps.participantDialogueProfile = 'participant_dialogue_v36_jev_strategy';
+    const port = f.deps.receptionSettings!;
+    const snapshot = await port.read();
+    port.read = async () => ({ ...snapshot, dialogueProfile: { value, revision: 7, savedAt: saved.savedAt } });
+    const html = await (await handleAdmin(get(), f.deps)).text();
+    const label = value === 'default' ? 'v36_jev_strategy（既定・要選択）' : value.slice('participant_dialogue_'.length) + '（要選択）';
+    assert.ok(html.includes('新規受付の対話バージョン：' + label));
+    assert.match(html, /dialogue-profile" class="actions"><input type="hidden" name="expectedRevision" value="7"/u);
+    assert.equal(writes(f).length, 0);
+  }
+});
+
+test('dialogue version buttons only submit an allowed profile and a single revision', async () => {
+  const f = fixture('unsaved');
+  const html = await (await handleAdmin(get(), f.deps)).text();
+  const form = html.split('<form method="post" action="/admin/reception-settings/dialogue-profile" class="actions">')[1].split('</form>')[0];
+  assert.match(form, /name="expectedRevision" value="0"/u);
+  assert.doesNotMatch(form, /<select|checked|selected|<script/u);
+  const values = ['participant_dialogue_v36_jev_strategy', 'participant_dialogue_v39_jev_strategy'];
+  assert.deepEqual([...form.matchAll(/<button name="value" value="([^"]+)">/gu)].map(m => m[1]), values);
+  for (const value of values) {
+    const response = await handleAdmin(post('dialogue-profile', 'expectedRevision=2&value=' + value), f.deps);
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('Location'), '/admin/reception-settings');
+    assert.deepEqual(writes(f).at(-1), { op: 'saveDialogueProfile', args: [{ expectedRevision: 2, value }] });
+  }
+  for (const value of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy']) {
+    assert.equal((await handleAdmin(post('dialogue-profile', 'expectedRevision=2&value=' + value), f.deps)).status, 400);
+  }
+  const valid = 'expectedRevision=2&value=' + values[1];
+  for (const body of ['value=' + values[1], 'expectedRevision=-1&value=' + values[1], 'expectedRevision=0&value=on',
+    'expectedRevision=0&value=v38', valid + '&value=' + values[0], valid + '&expectedRevision=2', valid + '&x=1', valid + 'x'.repeat(4096)]) {
+    assert.equal((await handleAdmin(post('dialogue-profile', body), f.deps)).status, 400);
+  }
+  assert.equal(writes(f).length, 2);
+  f.setResult({ ok: false, error: 'conflict' });
+  assert.equal((await handleAdmin(post('dialogue-profile', valid), f.deps)).status, 409);
+  f.fail();
+  const failed = await handleAdmin(post('dialogue-profile', valid), f.deps);
+  assert.equal(failed.status, 503);
+  assert.doesNotMatch(await failed.text(), /PRIVATE/u);
+  delete f.deps.receptionSettings!.saveDialogueProfile;
+  assert.equal((await handleAdmin(post('dialogue-profile', valid), f.deps)).status, 404);
 });
 
 test('post-generation checking displays a default of OFF and saves only an explicit toggle', async () => {

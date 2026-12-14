@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { approveReception } from '../dialogue-model/runtime/v2/reception.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -173,9 +174,15 @@ async function harness(receptionMode: 'on' | 'off' = 'off') {
   return { request, browser, catalog, entry, rootName, ownerStorage,
     get factoryCalls() { return factoryCalls; }, get finalCalls() { return finalCalls; },
     set failFinal(value: boolean) { failFinal = value; },
-    async displayed() {
-      const p = (await index.readReceptionSettings()).protocol;
-      return { protocolId: p.protocol.protocolId, revision: p.revision, sha256: p.sha256 };
+    // History must still classify tabs approved before dialogue selection.
+    async saveLegacyApproval(owner: Awaited<ReturnType<typeof entry>>) {
+      const { protocol, sha256 } = (await index.readReceptionSettings()).protocol;
+      const saved = await approveReception(await owner.adminReception(), { expectedRevision: 0, order: 0, protocol,
+        expected: { protocolId: protocol.protocolId, revision: protocol.revision, sha256 }, openingMode: 'scripted_v1',
+        approvedAt: new Date().toISOString(), randomSeed: () => crypto.getRandomValues(new Uint32Array(1))[0] });
+      await owner.ctx.storage.put({ 'reception:v1': saved });
+      await owner.indexReception(saved);
+      return saved;
     },
     damageSettings() { index.readReceptionSettings = async () => { throw Error('synthetic outage'); }; },
     evict: () => objects.clear(),
@@ -313,7 +320,8 @@ test('history classifies reception transitions and fail-closed states using only
   await phase('waiting', 'waiting');
   assert.equal((await history(h, cookie)).receptionMode, 'on');
   const owner = await h.entry(cookie, active), cancelledOwner = await h.entry(cookie, cancelled);
-  const approved = await owner.adminApproveReception({ expectedRevision: 0, order: 0, protocol: await h.displayed() });
+  const approved = await h.saveLegacyApproval(owner);
+  assert.ok(approved.plan);
   await cancelledOwner.adminCancelReception({ expectedRevision: 0 });
   const start = (revision: number, expectedRecordId?: string) => h.request('/api/start', cookie, active, {
     version: 2, expectedReceptionRevision: revision, ...(expectedRecordId === undefined ? {} : { expectedRecordId }),
@@ -343,7 +351,7 @@ test('history classifies reception transitions and fail-closed states using only
   ]);
   const blocked = await create(h, cookie);
   await receive(blocked);
-  await (await h.entry(cookie, blocked)).adminApproveReception({ expectedRevision: 0, order: 0, protocol: await h.displayed() });
+  await h.saveLegacyApproval(await h.entry(cookie, blocked));
   h.damageSettings();
   const inaccessible = await history(h, cookie);
   assert.equal(inaccessible.receptionMode, 'unavailable');

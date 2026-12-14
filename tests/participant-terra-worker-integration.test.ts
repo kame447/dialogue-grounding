@@ -5,7 +5,8 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MEMO_LOCAL_EXTRACTION_INSTRUCTIONS, memoExtractionPrompt } from '../dialogue-model/runtime/local-grounding/extract.ts';
 import { MEMO_AI_PUBLIC_EXTRACTION_INSTRUCTIONS, memoAiExtractionPrompt } from '../dialogue-model/runtime/local-grounding/extract-ai.ts';
-import { approveReception, canonicalReceptionProtocolV2, canonicalReceptionProtocolV3, PILOT012_PARTICIPANT_PROFILE, PILOT012_V18_PARTICIPANT_PROFILE,
+import { approveReception, canonicalReceptionProtocolV2, canonicalReceptionProtocolV3, effectiveFigureSelection, hasPostGenerationCheckProfile,
+  ReceptionError, PILOT012_PARTICIPANT_PROFILE, PILOT012_V18_PARTICIPANT_PROFILE,
   PILOT012_V19_PARTICIPANT_PROFILE, PILOT012_V20_PARTICIPANT_PROFILE, PILOT012_V21_PARTICIPANT_PROFILE, PILOT012_V22_PARTICIPANT_PROFILE,
   PILOT012_V23_PARTICIPANT_PROFILE, PILOT012_V24_PARTICIPANT_PROFILE, PILOT012_V25_PARTICIPANT_PROFILE,
   receptionProtocolSha256, receptionSummary, validateReceptionPlan } from '../dialogue-model/runtime/v2/reception.ts';
@@ -29,7 +30,8 @@ import { createWorkerParticipantRuntime } from '../workers/tangram-experiment/sr
 import { resolveParticipantConfiguration } from '../workers/tangram-experiment/src/participant-configuration.ts';
 import { createPreparedObservationRecipe, prepareObservationBundle, preparedObservationPoolKey } from '../workers/tangram-experiment/src/prepared-observation-recipe.ts';
 import type { PreparedObservationBundle } from '../workers/tangram-experiment/src/prepared-observation-recipe.ts';
-import type { WorkerTerraCache } from '../dialogue-model/runtime/observation/worker-terra-observer.ts';
+import { workerTerraInitialKey, type WorkerTerraCache } from '../dialogue-model/runtime/observation/worker-terra-observer.ts';
+import { V36_PARTICIPANT_PROFILE } from '../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { configuredParticipantPin, participantChoices, participantUsageChoices } from '../workers/research-ai-proxy/src/participant-transport.ts';
 import { INITIAL_OBSERVATION_STRUCTURED_V1, INITIAL_OBSERVATION_STRUCTURED_V2,
   type InitialObservationGeneration } from '../dialogue-model/runtime/observation/initial-observation-generation.ts';
@@ -152,8 +154,7 @@ afterEach(() => {
   disposeHarnesses.clear();
 });
 
-// The deploy's rotation-memory bundle. Cases that use the real approval RPC to exercise prepared Terra memos are about earlier
-// receptions (a deploy without a bundle); `bundle` keeps the bundle so a new reception freezes it and claims no stock.
+// Earlier stock-based receptions predate the rotation bundle. Keep the bundle for later approvals.
 const deployedBundle = overrideRotationMemorySource(undefined);
 overrideRotationMemorySource(deployedBundle);
 
@@ -288,7 +289,7 @@ function harness(enabled = true, selectedProtocol: typeof protocol & {
     session.settings = async () => ({ mode: { value: 'on', revision: 1 }, protocol: { protocol: selectedProtocol, revision: selectedProtocol.revision, sha256 },
       ...(controlled.postGenerationCheck ? { postGenerationCheck: { value: controlled.postGenerationCheck, revision: 1,
         savedAt: '2026-01-01T00:00:00.000Z' } } : {}) });
-    // Existing start-path cases explicitly restore pre-deployment plans; prepared cases exercise the real approval RPC.
+    // Only the current v36 case goes through the new approval RPC.
     session.index = () => preparedIndex;
     const cache = session.preobservations.startCache, read = cache.read;
     cache.read = (key: string, signal?: AbortSignal) => {
@@ -344,14 +345,36 @@ function harness(enabled = true, selectedProtocol: typeof protocol & {
       assert.equal(result.status, 200, JSON.stringify(await result.clone().json()));
     },
     async approve() {
-      if (preobserve) return session.adminApproveReception({ expectedRevision: 0, order: 0, protocol: displayed, participantModelPin: null });
-      // Freeze an explicitly historical approval. New-production approval is exercised by the prepared fixtures.
+      if (preobserve && env.PARTICIPANT_DIALOGUE_PROFILE === V36_PARTICIPANT_PROFILE)
+        return session.adminApproveReception({ expectedRevision: 0, order: 0, protocol: displayed });
+      // Build the saved state of an earlier deploy. No legacy profile is selected through today's approval RPC.
       const { participant } = await resolveParticipantConfiguration(env, JSON.parse(canonical));
-      const reception = await approveReception(await storage.get('reception:v1'), { expectedRevision: 0, order: 0,
-        protocol: JSON.parse(canonical), expected: displayed, approvedAt: new Date().toISOString(), ...participant,
-        randomSeed: () => crypto.getRandomValues(new Uint32Array(1))[0] });
-      await storage.put({ 'reception:v1': reception });
-      return reception;
+      const useStock = preobserve && !bundle && participant.participantRuntimeProfile === PARTICIPANT_PRODUCTION_PROFILE;
+      const stock = useStock ? await preparedIndex.claimPreparedObservations({ order: 0, participant, protocolSha256: sha256 })
+        .catch(() => { throw new ReceptionError('prepared_observations_unavailable'); }) : null;
+      const trials = stock && await Promise.all(stock.plan.trials.map(async trial => {
+        const { seed, rotationMode, index } = trial;
+        const model = modelView(createTrialV2({ seed, rotationMode, figureSelection: effectiveFigureSelection(stock.plan, index) }));
+        const cacheKey = await workerTerraInitialKey(participant.participantModelPin!, {
+          ownImage: { mimeType: model.mimeType, base64: model.png.toString('base64') }, ownAnchors: model.anchors,
+        }, participant.initialObservationGeneration);
+        const memo = stock.entries.find(entry => entry.key === cacheKey);
+        assert.ok(memo);
+        return { index, cacheKey, memoSha256: memo.entry.memoSha256 };
+      }));
+      return storage.transaction(async tx => {
+        let draw = 0;
+        const reception = await approveReception(await tx.get('reception:v1'), { expectedRevision: 0, order: 0,
+          protocol: JSON.parse(canonical), expected: displayed, approvedAt: new Date().toISOString(), ...participant,
+          ...(bundle ? { rotationMemory: rotationMemoryPin() } : {}),
+          ...(hasPostGenerationCheckProfile(participant.participantDialogueProfile) ? { postGenerationCheck: controlled.postGenerationCheck } : {}),
+          ...(stock && trials ? { preparedObservations: { schemaVersion: 'prepared_observations_v1' as const,
+            bundleId: stock.bundleId, preparedAt: stock.preparedAt, trials } } : {}),
+          randomSeed: () => stock ? stock.randomSeeds[draw++] : crypto.getRandomValues(new Uint32Array(1))[0] });
+        if (stock) assert.equal(draw, stock.randomSeeds.length);
+        await tx.put({ 'reception:v1': reception, ...Object.fromEntries(stock?.entries.map(({ key, entry }) => [key, entry]) ?? []) });
+        return reception;
+      });
     },
     async start(expectedRecordId?: string) {
       const reception = await storage.get('reception:v1');
@@ -3925,7 +3948,7 @@ const bundleHarness = (t: TestContext, profile: typeof PILOT012_V24_PARTICIPANT_
 
 // The rotation-memory bundle (#276), three figures and the rotation modes work the same in v25: the same lifecycle runs for both profiles.
 for (const [label, profile] of [['v24', PILOT012_V24_PARTICIPANT_PROFILE], ['v25', PILOT012_V25_PARTICIPANT_PROFILE]] as const)
-test(`${label === 'v24' ? '' : 'v25: '}a new three-figure reception approves, starts and cold-restores with no prepared memo and no observation request`, async t => {
+test(`${label}: an earlier approved three-figure reception starts and cold-restores with no prepared memo and no observation request`, async t => {
   const { h, transport } = bundleHarness(t, profile);
   const bundlePin = rotationMemoryPin();
   await h.receive(); // nothing was prepared: a claim of stock would fail here

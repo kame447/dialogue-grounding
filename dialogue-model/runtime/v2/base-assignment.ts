@@ -72,6 +72,7 @@ export type MakeBaseTask = (options: { strategy: Strategy; seed: number; referen
   rotationMemory?: RotationMemoryPin;
   openingMode?: OpeningMode;
   participantDialogueProfile?: ParticipantDialogueProfile;
+  v39Pin?: import('../jev-strategy-trial/v39-contract.ts').V39Pin;
   postGenerationCheck?: PostGenerationCheck;
   /** Present for new receptions that froze a Terra service-tier policy (new and restored trials alike). */
   terraServiceTierPolicy?: TerraServiceTierPolicy;

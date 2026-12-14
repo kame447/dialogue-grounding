@@ -7,6 +7,8 @@ import { issueTrialFacts } from './memory.ts';
 import type { IssueTrialFacts, TrialAttempt, TrialMemory } from './memory.ts';
 import { currentNamingAgreement, recordNamingGrounds } from './naming.ts';
 import type { NamingAgreement, NamingProposal, NamingWithdrawal } from './naming.ts';
+import type { V38Context } from './v38-variant.ts';
+import { projectV38Judgment } from './transition-v38.ts';
 
 export type ReferentSnapshot =
   | Readonly<{ status: 'unavailable' | 'not_applicable' }>
@@ -156,7 +158,7 @@ export function buildProgressFacts(input: ProgressInput): ProgressFacts {
   };
 }
 
-function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) => boolean) {
+function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) => boolean, v38?: V38Context) {
   const attempts = trial.attempts.map(row => row.attempt);
   const recentAttemptIds = attempts.filter(row => row.kind !== 'observation').slice(-3).map(row => row.id);
   const byKind: Partial<Record<TrialAttempt['kind'], number>> = {};
@@ -187,6 +189,10 @@ function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) =
 
   return {
     issueId: trial.issueId,
+    ...(v38 && trial.gap && includeQuote(trial.gap.quoteId) && { gap: trial.gap }),
+    ...(v38 && trial.adjustments && {
+      adjustments: trial.adjustments.slice(-2).map(row => projectV38Judgment(row, v38.variant, includeQuote)),
+    }),
     attempts: trial.attempts.filter(({ attempt }) => retainedIds.has(attempt.id)).map(({ attempt, questions }) => ({
       attempt: {
         ...attempt,
@@ -211,7 +217,7 @@ function projectTrialFacts(trial: IssueTrialFacts, includeQuote: (id: QuoteId) =
 
 /** Project established facts for Jev. Archived citations are available only in the public prefix. */
 export function projectProgressInput(progress: ProgressFacts, evidence: EvidenceTable, publicTurns: readonly PublicTurn[],
-  planReferents?: ReferentSnapshot) {
+  planReferents?: ReferentSnapshot, v38?: V38Context) {
   const turns = new Map(publicTurns.filter(turn => turn.turn <= evidence.throughTurn).map(turn => [turn.turn, turn]));
   const quotes = { ...evidence.quotes };
   function includeQuote(id: QuoteId): boolean {
@@ -243,7 +249,7 @@ export function projectProgressInput(progress: ProgressFacts, evidence: Evidence
       return [planReferents && quote && isDeepStrictEqual(after, readMention(planReferents, fact.id, quote.turn)) ? fact : { ...fact, after }];
     }),
     issueFacts: facts.issueFacts.filter(({ issue }) => issue.kind === 'existing').map(row => ({
-      ...row, trial: row.trial && projectTrialFacts(row.trial, includeQuote),
+      ...row, trial: row.trial && projectTrialFacts(row.trial, includeQuote, v38),
     })),
   };
   return { progress: projected, quotes };
