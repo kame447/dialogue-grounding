@@ -63,3 +63,13 @@ WRANGLER_LOG=error node dialogue-model/runtime/diagnostics/v40-vision-validation
 全場面には `--only` を省く。再現性を追加確認する場合は `--repeat 2` 等を指定できる。出力先は毎回新しい、Git 管理外の私用ディレクトリを使う。`calls.jsonl` は送信前にディスクへ記録し、要求本文や画像は含めない。`results.json` は判断結果・公開発話・更新記録・独立した検査結果を残し、`summary.json` は実測時間・回数・トークン数を集計する。
 
 模擬 API 検査には、短く切った名称や比較用の対象をわざと返して独立した正解検査が落ちることを確かめる負の対照を含む。単に実装と同じ答えを再度計算して合格にする検査ではない。
+
+## 実盤面での連続 runtime
+
+`run-runtime.ts` は自側の実画像と確認済みの初期メモ、合成の相手発話系列を私用 JSON から読み、`createV40TurnRuntime` の既定 client 経路を使う。各発話の公開後に snapshot を保存し、新しい runtime インスタンスの検証器で復元して次の手番へ進む。両条件の状態は別々に初期化する。実験参加者の発話系列をそのまま用いた場合の結果や、ブラウザー操作を含む検証とは区別する。
+
+```sh
+WRANGLER_LOG=error node dialogue-model/runtime/diagnostics/v40-vision-validation/run-runtime.ts --execute-live --input /ABSOLUTE/PRIVATE/input.json --out /ABSOLUTE/PRIVATE/NEW-DIRECTORY
+```
+
+入力の `provenance` は `synthetic_dialogue_real_board`、`own` は自側の画像・位置、`observationMemo` は初期メモ、`turns` は人の発話 `human` と独立した確認項目である。確認項目 `agreed:{figure,name}`、`noNewGap:true`、`manualReview:[...]` はモデルへ渡さない。出力は各手番の判断・発話・命名台帳・保存再開結果と実測値を含む。後続の過去ログ検証に最終状態を使う場合は、未来の命名や再観察を入力へ混ぜない。
