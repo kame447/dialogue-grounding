@@ -107,6 +107,35 @@ test('v39 counts offered AI holds even if not selected, and preserves a human ho
   }
 });
 
+test('v39 records a prior AI hold separately from the hold still offered', async () => {
+  const { next: scene } = await execute('bypass-enabled', { parts: ['翼のようだね。'], choices: { ...gap, row_stay_0: 'hold' } });
+  const { offered } = await compare({ scene, parts: ['先が少し丸い。'],
+    choices: { new_gap_local_1: 'continues_0', turn_plan: 'stay', row_stay_0: 'repair_now' } });
+  assert.deepEqual(offered.rows, [{ issueId: first, row: 'ordinary', dependency: 'issue', origin: 'ai',
+    holdOffered: true, carryOffered: false, aiHoldUsed: true }]);
+});
+
+test('v39 distinguishes choosing no destination from having none left', async () => {
+  const history: PublicTurn[] = [];
+  const agreements = anchors.map(({ id }, i) => {
+    const name = ['丸', '角', '波'][i];
+    const text = name + 'にしよう。';
+    const turn = history.length + 1;
+    const quoteId = `q_${turn}_0_${text.length}` as const;
+    history.push({ turn, speaker: 'human', text }, { turn: turn + 1, speaker: 'ai', text: name + 'で決まり。' });
+    return { proposal: { figureId: id, name, quoteId, turn, proposedBy: 'human' as const },
+      evidenceQuoteId: quoteId, turn: turn + 1, mode: 'full' as const };
+  });
+  const memory = createTrialMemory({ naming: { agreements, proposals: agreements.map(row => row.proposal), withdrawals: [] } });
+  for (const scene of [undefined, { memory, history }]) {
+    const { enabled, offered } = await compare({ scene, parts: ['続きは？'],
+      choices: { request_direction: 'advance_0_6', turn_plan: 'human', human_destination: 'human_0' } });
+    assert.deepEqual(offered, { routeCarryOffered: false, destinationCount: scene ? 0 : 3, noDestinationOffered: true, rows: [] });
+    assert.equal(enabled.execution.root.kind, 'human');
+    assert.equal(enabled.execution.root.destination, null);
+  }
+});
+
 test('v39 separates source alternatives, protected holds and arrival loss under repair-first', async () => {
   const { next: scene } = await execute('bypass-enabled', { parts: ['翼のようだね。'], choices: { ...gap, row_stay_0: 'repair_now' } });
   const { enabled, repair, offered } = await compare({ scene, parts: ['頭が二つある？', '羽の名前は迷う。'], choices: {

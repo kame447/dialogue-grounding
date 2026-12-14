@@ -139,9 +139,13 @@ async function setup(script: Reply[] = [], proxyLimit = 8192, cancelAtReserve?: 
 test('v39 requires the resolved object for this pin and service policy and never accepts replacement bindings', async () => {
   const h = await setup();
   const invalid = { code: 'invalid_options' };
+  for (const field of ['localMs', 'decisionMs', 'generationMs', 'observationMs', 'lunaAttemptMs'] as const) {
+    assert.equal(h.jevResearch.profile.timeouts[field], manifest.transport[field], field);
+  }
   assert.throws(() => createWorkerParticipantRuntime({ ...h.options, v39Resolved: undefined }), invalid);
   assert.throws(() => createWorkerParticipantRuntime({ ...h.options, v39Resolved: { ...resolved } }), invalid);
   assert.throws(() => createWorkerParticipantRuntime({ ...h.options, terraServiceTier: undefined }), invalid);
+  assert.throws(() => createWorkerParticipantRuntime({ ...h.options, pin: { ...pin, jevModelId: 'typesafe/jev-1.14' } }), invalid);
   assert.throws(() => createWorkerParticipantRuntime({ ...h.options, participantDialogueProfile: undefined }), invalid);
   const standard = resolveWorkerV39({ modelPin: pin, rotationMode: 'relative_0' });
   const { jevResearch } = createWorkerParticipantRuntime({ ...h.options, v39Resolved: standard, terraServiceTier: undefined });
@@ -233,6 +237,8 @@ test('only ordinary generation retries 429 and 503, at most twice in one logical
 
 test('v39 single attempt leaves cancellation, model mismatch and failed ledger writes visible', async () => {
   for (const [reply, code] of [[{ status: 429 }, 'http_error'], [{ status: 503 }, 'http_error'],
+    [{ text: JSON.stringify({ overflow: true, units: [] }) }, 'unit_limit'],
+    [{ text: JSON.stringify({ overflow: false, units: [...target.text] }) }, 'unit_limit'],
     [{ finish: 'length' }, 'truncated'], [{ network: true }, 'network'], [{ text: '{' }, 'unverified_output']] as const) {
     const h = await setup([reply]);
     const result = await h.extract('local_extraction');
