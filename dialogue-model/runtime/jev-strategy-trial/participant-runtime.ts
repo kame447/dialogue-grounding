@@ -26,8 +26,9 @@ import type { V36FamilyParticipantProfile, V36FamilyRuntimeVersion } from './con
 import { bounded } from './deferred-split.ts';
 import { CANDIDATE_SNAPSHOT_VERSION, EXTRACTION_CONTRACT_VERSION, HUMAN_MAX_CHARS, candidateExtractionProfileHash,
   isBlankUnitText, isValidExtractionSpec, toLegacyAiExtractionFailure } from './extraction-contract.ts';
-import type { CandidateFlight, CandidateHumanUnit, CandidateSnapshot, CandidateState, CreateCandidateTurnRuntime,
-  ExtractionStats } from './extraction-contract.ts';
+import type { CandidateFlight, CandidateHumanUnit, CandidateSnapshot, CandidateState, CandidateTurnRuntime,
+  CandidateTurnRuntimeOptions, CreateCandidateTurnRuntime, ExtractionPorts, ExtractionStats } from './extraction-contract.ts';
+import type { ComboBinding } from './v38-combo-contract.ts';
 import { asHumanUnits, asPublishedEvidence } from './extraction-adapters.ts';
 import { alignPartition, checkShape, decodeEnvelope, verifyCandidateHumanUnits } from './extraction-partition.ts';
 import { buildExtractionMessages } from './extraction-prompt.ts';
@@ -714,7 +715,30 @@ function checkedCandidateInFlight(state: CandidateState, events?: ReturnType<typ
   return { ...flight, transientRetries: checked.transientRetries, semanticUnits: verified.units };
 }
 
-export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options => {
+// Keep this a one-argument adapter. Neither surplus JS arguments nor option
+// properties on an existing C/C3 invocation can select the research binding.
+export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options => candidateRuntime(options);
+
+/** Research only. The resolver supplies the manifest seed as baseProfileSha256. */
+export function createComboTurnRuntime(options: CandidateTurnRuntimeOptions, binding: ComboBinding): CandidateTurnRuntime {
+  const { text, build, observeDecode } = binding;
+  if (!text || typeof build !== 'function' || typeof observeDecode !== 'function') throw new TypeError('invalid_combo_binding');
+  return candidateRuntime(options, { text, build, observeDecode });
+}
+
+function observedDecode(observe: ComboBinding['observeDecode']): ExtractionPorts['decode'] {
+  return (raw, mode) => {
+    const result = decodeEnvelope(raw, mode);
+    // Both six units and an explicit overflow can lead to unit_limit.
+    const value = result.ok ? result.value : null;
+    const declared = value !== null && typeof value === 'object' && exact(value, ['overflow', 'units']) &&
+      'overflow' in value && value.overflow === true && 'units' in value && Array.isArray(value.units) && value.units.length === 0;
+    try { observe(result.ok ? declared : null); } catch { /* Diagnostics never change extraction. */ }
+    return result;
+  };
+}
+
+function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboBinding): CandidateTurnRuntime {
   if (!isValidExtractionSpec(options.spec)) throw new TypeError('invalid_extraction_spec');
   if (!hash(options.baseProfileSha256) || typeof options.sendOnce !== 'function' || typeof options.onPersistInFlight !== 'function') {
     throw new TypeError('invalid_candidate_options');
@@ -724,10 +748,12 @@ export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options =>
   const profileSha256 = candidateExtractionProfileHash(options.baseProfileSha256, spec);
   const { runtimeVersion } = v36RecordOptions(V38_PARTICIPANT_PROFILE);
   const turnMode = { ...mode, agreedFixes: true } as const;
-  const v38 = v38Context(V38_DEFAULT_VARIANT, options.rotationMode);
+  const context = v38Context(V38_DEFAULT_VARIANT, options.rotationMode);
+  const v38 = binding ? Object.freeze({ ...context, combo: binding.text }) : context;
   const now = options.now ?? (() => performance.now());
-  const runExtraction = createExtractionRunner({ build: buildExtractionMessages, decode: decodeEnvelope,
-    shape: checkShape, align: alignPartition, now });
+  const build = binding ? binding.build : buildExtractionMessages;
+  const decode = binding ? observedDecode(binding.observeDecode) : decodeEnvelope;
+  const runExtraction = createExtractionRunner({ build, decode, shape: checkShape, align: alignPartition, now });
 
   function snapshot(state: CandidateState): CandidateSnapshot {
     return { version: CANDIDATE_SNAPSHOT_VERSION, profileSha256, state: structuredClone(state) };
@@ -741,6 +767,7 @@ export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options =>
   let runtime: ReturnType<typeof createTrialTurns> | undefined;
   type Stages = ReturnType<typeof createTrialTurns>['stages'];
   type Cache = { eventId: string; answers: Map<string, unknown>; journal: CandidateFlight;
+    publicHistorySha256?: string;
     targetText: string; extractPending: boolean; unitsPersisted: boolean; humanDiagEmitted: boolean;
     reobservation?: SavedReobservation;
     prepared?: Awaited<ReturnType<ReturnType<typeof createTrialTurns>['prepareTurn']>>;
@@ -987,14 +1014,15 @@ export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options =>
       const turns = v26PublicTurns(v26Events(input.events), last.seq);
       if (isBlankUnitText(last.text) || last.text.length > HUMAN_MAX_CHARS) return invalid();
       const target = turns.at(-1)!;
-      if (cache?.eventId !== last.id || cache.targetText !== last.text) {
+      const publicHistorySha256 = binding ? researchHash(turns) : undefined;
+      if (cache?.eventId !== last.id || cache.targetText !== last.text || cache.publicHistorySha256 !== publicHistorySha256) {
         clearInFlight();
         const restored = state.inFlightTurn;
         const guard: CandidateHumanUnit = { id: `q_${last.seq}_0_${last.text.length}`, turn: last.seq, speaker: 'human',
           start: 0, end: last.text.length, text: last.text, kind: 'whole_utterance_guard', source: 'fallback_whole' };
         const journal: CandidateFlight = restored ? structuredClone(restored) :
           { humanEventId: last.id, calls: {}, fault: null, transientRetries: 0, semanticUnits: [guard] };
-        cache = { eventId: last.id, targetText: last.text, journal, answers: new Map(Object.entries(journal.calls)),
+        cache = { eventId: last.id, targetText: last.text, publicHistorySha256, journal, answers: new Map(Object.entries(journal.calls)),
           reobservation: journal.reobservation, extractPending: !restored, unitsPersisted: !!restored, humanDiagEmitted: !!restored };
       }
       // The persistence port can echo a provisional guard even after a rejected write.
@@ -1129,6 +1157,8 @@ export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options =>
     profileSha256, snapshot, slots, initialPrivateState, runAiTurn, clearInFlight,
     async initializePrivateState({ signal } = {}) { return { ...initialPrivateState(), observationMemo: await loadBaseline(signal) }; },
     restorePrivateState(saved, events, memoSha256) {
+      // The provisional whole-utterance guard predates trialState. Check the
+      // outer profile even there, then discard transient work before rebinding.
       if (!exact(saved, ['version', 'profileSha256', 'state']) || saved.version !== CANDIDATE_SNAPSHOT_VERSION ||
           saved.profileSha256 !== profileSha256) return invalid();
       clearInFlight();
@@ -1199,4 +1229,4 @@ export const createCandidateTurnRuntime: CreateCandidateTurnRuntime = options =>
           ...(failure && { extractionFailure: failure }) }] };
     },
   };
-};
+}
