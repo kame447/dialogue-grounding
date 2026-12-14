@@ -280,3 +280,134 @@ test('repeated stale reply quotes remain unassessed after the single retry and a
     assert.equal(visualDecisionRepairHint(error), null);
   }
 });
+
+function clippedProposalScene() {
+  const name = '首下げた馬';
+  const proposal = human(1, `この輪郭は「${name}」にしようか。`);
+  const question = human(3, `同じ形の話だね。名前は「${name}」でいい？`);
+  const end = proposal.text.indexOf(name) + name.length;
+  const source = { quoteId: quoteId(proposal), proposedBy: 'human' as const, figureId: a,
+    span: { start: end - 1, end, name: '馬' } };
+  const prior = { ...createTrialMemory(), naming: { ...emptyNamingLedger(), humanSources: [source], unadoptedHumanProposalQuoteIds: [source.quoteId] } };
+  const input = { task: '共通の呼び名を決めよう。', prior, publicTurns: [proposal, ai(2, '細い部分が見えるね。'), question] };
+  const prepared = prepare(input.publicTurns, { prior });
+  const part = Object.values(prepared.evidence.quotes).find(q => q !== undefined && q.turn === question.turn && q.start > 0 && q.text.includes(name));
+  assert.ok(part, 'the reproduced act uses a current subquote, not only the whole-utterance guard');
+  const act = { kind: 'propose', quoteId: part.id, name, figureId: b,
+    priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
+  const output = base({ target: { figures: [b], center: b, comparisonFigures: [a] },
+    references: [{ quoteId: source.quoteId, role: 'target', figures: [b] }, { quoteId: part.id, role: 'target', figures: [b] }],
+    replies: [{ quoteId: part.id, kind: 'answer' }], naming: [act] });
+  return { input, prepared, source, part, name, act, output };
+}
+
+test('a new propose cannot duplicate a pending source that the model itself rebound to the current target', async () => {
+  const { input, prepared, source, part, name, act, output } = clippedProposalScene();
+  const before = structuredClone(input.prior);
+  let hint: string | null = null;
+  assert.throws(() => decode(prepared, output), (error: unknown) => {
+    hint = visualDecisionRepairHint(error);
+    return error instanceof TypeError && error.message === 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
+  });
+  assert.ok(hint);
+  assert.match(String(hint), /priorQuoteId/);
+  const corrected = { ...output, naming: [{ ...act, kind: 'correct', priorQuoteId: source.quoteId, correctReferent: true }] };
+  const sent: VisualDecisionRequest[] = [];
+  const result = await runtime(request => {
+    sent.push(request);
+    return sent.length === 1 ? output : corrected;
+  }, `うん、「${name}」にしよう。\n##採用 ${source.quoteId} ${b} ${name}`).runTurn(input, 'bypass-enabled');
+  assert.equal(result.status, 'published');
+  assert.equal(sent.length, 2);
+  assert.ok(String(sent[1].messages.at(-1)!.content).includes(hint!));
+  assert.deepEqual(input.prior, before);
+  if (result.status !== 'published') return;
+  const sources = result.state.memory.naming.humanSources!;
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].quoteId, source.quoteId);
+  assert.equal(sources[0].figureId, b);
+  assert.equal(sources[0].span?.name, name);
+  assert.deepEqual(sources[0].corrections, [{ quoteId: part.id, figureId: a, span: source.span }]);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.quoteId, source.quoteId);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.name, name);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, a), undefined);
+  assert.deepEqual(result.state.memory.naming.unadoptedHumanProposalQuoteIds, []);
+});
+
+test('the pending-source check does not infer continuity from matching words or a comparison-only reference', () => {
+  const { prepared, source, part, act, output } = clippedProposalScene();
+  for (const references of [
+    [{ quoteId: source.quoteId, role: 'target', figures: [a] }, { quoteId: part.id, role: 'target', figures: [b] }],
+    [{ quoteId: source.quoteId, role: 'comparison', figures: [b] }],
+    [],
+  ]) {
+    const selected = decode(prepared, { ...output, references });
+    assert.deepEqual(selected.trace.rejectedNaming, []);
+    assert.equal(selected.selected.plan.naming[0]?.kind, 'adopt_human_proposal');
+    assert.equal('quoteId' in selected.selected.plan.naming[0] && selected.selected.plan.naming[0].quoteId, act.quoteId);
+  }
+  // A different old proposal elsewhere in the same quoted utterance is not a clipped version of this name.
+  const name = '首下げた馬';
+  const proposal = human(1, `「${name}」に見えるけど、名前は「馬」でどう？`);
+  const current = human(3, `別の案として「${name}」もどうかな？`);
+  const at = proposal.text.lastIndexOf('馬');
+  const old = { quoteId: quoteId(proposal), proposedBy: 'human' as const, figureId: b, span: { start: at, end: at + 1, name: '馬' } };
+  const prior = { ...createTrialMemory(), naming: { ...emptyNamingLedger(), humanSources: [old], unadoptedHumanProposalQuoteIds: [old.quoteId] } };
+  const selected = decode(prepare([proposal, ai(2, '候補にしておこう。'), current], { prior }), base({
+    target: { figures: [b], center: b, comparisonFigures: [] },
+    references: [{ quoteId: old.quoteId, role: 'target', figures: [b] }],
+    naming: [{ ...act, quoteId: quoteId(current) }],
+  }));
+  assert.deepEqual(selected.trace.rejectedNaming, []);
+  assert.equal('quoteId' in selected.selected.plan.naming[0] && selected.selected.plan.naming[0].quoteId, quoteId(current));
+});
+
+test('a contradictory movement destination is rejected with a fixed hint instead of prioritizing the source issue ID', async () => {
+  const earlier = human(1, '細い部分は一本だと思う。');
+  const current = human(3, 'まだ二本には見えていないよ。');
+  const prior = createTrialMemory({ newIssues: [{ id: 'source_parts', figures: [a], point: earlier.text, evidence: [quoteId(earlier)] }],
+    attempts: [{ issueId: 'source_parts', attempt: { id: 'previous_repair', kind: 'repair_now', turn: 2, evidence: [quoteId(earlier)] } }] });
+  const input = { task: '共通の呼び名を決めよう。', prior, publicTurns: [earlier, ai(2, 'こちらは二本に見える。'), current] };
+  const prepared = prepare(input.publicTurns, { prior });
+  const movement = { kind: 'advance', figureId: b, issueId: 'source_parts', aspect: 'whole', choose: 'ai', quoteId: null };
+  const output = base({ target: { figures: [a], center: a, comparisonFigures: [] },
+    gaps: [gap(current, { existingIssueId: 'source_parts', action: 'carry', evidence: [quoteId(earlier)] })], movement });
+  let hint: string | null = null;
+  assert.throws(() => decode(prepared, output), (error: unknown) => {
+    hint = visualDecisionRepairHint(error);
+    return error instanceof TypeError && error.message === 'invalid_v40_visual_decision:movement_destination_not_exclusive';
+  });
+  assert.ok(hint);
+  const corrected = { ...output, movement: { ...movement, issueId: null, aspect: null, choose: 'none' } };
+  const sent: VisualDecisionRequest[] = [];
+  const result = await runtime(request => {
+    sent.push(request);
+    return sent.length === 1 ? output : corrected;
+  }, 'そこはあとで見直して、次はもう一つの図形を見よう。').runTurn(input, 'bypass-enabled');
+  assert.equal(result.status, 'published');
+  assert.equal(sent.length, 2);
+  assert.ok(String(sent[1].messages.at(-1)!.content).includes(hint!));
+  if (result.status !== 'published') return;
+  assert.deepEqual(result.selected.plan.root, { kind: 'advance', destination: { kind: 'figure', figureId: b } });
+  assert.equal(result.selected.plan.issues[0].subject.id, 'source_parts');
+  assert.equal(result.selected.plan.issues[0].action.kind, 'carry');
+  assert.deepEqual(result.prepared.visualDecision?.summary.target.figures, [a]);
+});
+
+test('valid stay, unspecified human movement and each exclusive destination form remain available', () => {
+  const earlier = human(1, '別の図形は向きが違うみたい。');
+  const current = human(3, '次の作業を考えよう。');
+  const prior = createTrialMemory({ newIssues: [{ id: 'old', figures: [b], point: earlier.text, evidence: [quoteId(earlier)] }] });
+  const prepared = prepare([earlier, ai(2, 'その点は後で見直そう。'), current], { prior });
+  assert.deepEqual(decode(prepared, base()).selected.plan.root, { kind: 'stay' });
+  const none = { kind: 'human', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: quoteId(current) };
+  const humanMove = decode(prepared, base({ movement: none }));
+  assert.equal(humanMove.selected.plan.root.kind, 'human');
+  assert.equal(humanMove.selected.plan.root.destination, null);
+  for (const destination of [{ figureId: b }, { figureId: b, aspect: 'orientation' }, { issueId: 'old' }, { choose: 'ai' }, { choose: 'human' }]) {
+    assert.doesNotThrow(() => decode(prepared, base({ movement: { ...none, ...destination } })));
+  }
+  for (const invalid of [{ figureId: b, choose: 'ai' }, { issueId: 'old', choose: 'human' }, { aspect: 'whole' }]) {
+    assert.throws(() => decode(prepared, base({ movement: { ...none, ...invalid } })), /movement_destination_not_exclusive/);
+  }
+});

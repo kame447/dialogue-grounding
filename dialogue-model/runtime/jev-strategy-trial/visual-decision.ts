@@ -43,9 +43,10 @@ export const V40_VISUAL_INSTRUCTIONS = [
   V40_PARTICIPANT_INSTRUCTIONS, V40_GAP_INSTRUCTIONS, V40_NAMING_INSTRUCTIONS,
   'あなたは同じ参加者の判断段階です。自分側の画像と公開対話から、今回必要な意味解釈・参照対象・命名・ずれ・対応方略を一度に選びます。発話は別段階で生成します。実験条件はまだ渡されず、後でプログラムが方略の採否だけを操作します。',
   '画像の各図形は ownFigures の自側座標と内部IDで照合する。相手側の配置・向き・対象を知っていると仮定しない。自側の画像で観察できた形と、相手の発話から推測した見立てを分ける。形の不確かさを隠さない。事前メモの仮説は正解ではなく、今の画像で確かめられる。',
-  'target.figures は現在話し合っている候補、center は主対象。単に似た大きさ等の比較に使われた既命名図形は comparisonFigures に置く。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
+  'target.figures は移行前に現在話し合っている候補、center は主対象。これから移る先は movement に置き、現在の対象と入れ替えない。単に似た大きさ等の比較に使われた既命名図形は comparisonFigures に置く。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
   'references は今回必要な言及だけ。全図形・全保留問題を毎回採点しない。関係のない以前の問題は配列に含めず保存したままとする。未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
   'naming は見立ての説明と名前の提案・採否を区別する。name は原文の名前全体をそのままコピーし、形容部分を切らない。例えば「横を向いたふくろう」を「ふくろう」だけにしない。字の開始・終了位置は計算しない。quoteId は根拠の引用、priorQuoteId は既存提案の識別子。短い再確認では name=null と priorQuoteId を用い、前の案を再利用する。',
+  'references で未採用の旧提案の引用を今回の対象に結び付け、その原文に今回と同じ名前全体があるなら、同じ案の継続・訂正として元の priorQuoteId を使う。旧記録の名前が短すぎたり対象が誤っていたりしても、新しい propose で重複登録して済ませない。別図形への意図的な同名提案なら、旧提案の引用はその旧対象に結び付け、新しい提案とは区別する。',
   '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えを直すなら correct と correctReferent=true。両者を混ぜない。違う対象へ旧名称を移す合意がない限り既存合意は変えない。accept は過去のAI命名提案への人の同意。handling=adopt は採用すると決めた時だけで、この後の発話で明確に返答して記録する。一発話で adopt は最大一件。他の案は keep で残す。',
   'gaps には参加者間の具体的な捉え方の差か、その可能性の根拠を記す。単に質問を受けた・情報が足りない・見立てがまだ浮かばないだけなら []。ownView、partnerView、discrepancy は観察できる内容を短く記し、思考過程は書かない。既存の同じ論点は existingIssueId を用いて重複作成しない。解消は公開の証拠がある時だけ resolve。省略された材料は、ずれがない／解消した証拠にならない。',
   '以前の論点を誤った図形に結び付けていたと分かった時だけ gaps.correctReferent=true として、以前の引用と今回の訂正根拠を evidence に含める。単に今回別の図形に話が移っただけでは古い論点の対象を書き換えない。',
@@ -53,6 +54,7 @@ export const V40_VISUAL_INSTRUCTIONS = [
   'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、naming.kind=correct、name=null、correctReferent=true とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
   'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。人が主導した保留・移行は origin=human とその公開引用を付ける。',
   'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪、human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
+  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。次の図形を選んだら figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは gaps.existingIssueId に残す。stay は移動先なしでよい。',
   '下のJSON形だけを返す。例の選択肢の縦棒は使わず一つ選ぶ。該当しない配列は[]、不明なIDはnull。IDは与えられたものだけ。説明文、Markdown、公開発話を付けない。',
   JSON.stringify(VISUAL_DECISION_SHAPE),
 ].join('\n');
@@ -60,11 +62,16 @@ export const V40_VISUAL_INSTRUCTIONS = [
 type Row = Record<string, unknown>;
 function fail(): never { throw new TypeError('invalid_v40_visual_decision'); }
 const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_human';
+const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
+const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
+const repairHints = new Map([
+  [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
+  [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
+  [conflictingMovementDestination, 'movement の移動先指定が重複しています。具体的な図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、移行前の現在対象はtarget、次の作業はmovementに分けてください。'],
+]);
 /** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
 export function visualDecisionRepairHint(error: unknown): string | null {
-  return error instanceof TypeError && error.message === staleReplyQuote
-    ? 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'
-    : null;
+  return error instanceof TypeError ? repairHints.get(error.message) ?? null : null;
 }
 const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : fail();
 const array = (value: unknown): unknown[] => Array.isArray(value) && value.length <= 256 ? value : fail();
@@ -189,6 +196,25 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         ...(a.mode != null && { mode: one(a.mode, ['full', 'practical', 'elimination']) }),
         ...(a.correctReferent === true && { correctReferent: true as const }) };
     });
+    // The model's explicit old-quote binding establishes continuity; a matching word alone never rebinds a source.
+    const pending = new Set(prior.naming.unadoptedHumanProposalQuoteIds);
+    for (const act of acts) {
+      if (act.kind !== 'propose' || act.priorQuoteId || !act.name || !act.figureId || !targetFigures.includes(act.figureId)) continue;
+      const current = evidence.quotes[act.quoteId]!;
+      const duplicated = (prior.naming.humanSources ?? []).some(source => {
+        const original = evidence.quotes[source.quoteId], span = source.span;
+        if (!pending.has(source.quoteId) || !original || !span || original.speaker !== 'human' || original.turn >= current.turn) return false;
+        const linked = unique(references.filter(ref => ref.role === 'target' && ref.quoteId === source.quoteId).flatMap(ref => ref.figures));
+        if (linked.length !== 1 || linked[0] !== act.figureId) return false;
+        const at = original.text.indexOf(act.name!);
+        if (at < 0 || at !== original.text.lastIndexOf(act.name!) || !current.text.includes(act.name!)) return false;
+        const start = original.start + at, end = start + act.name!.length;
+        // Require the old literal to lie inside this occurrence, not another name elsewhere in the old utterance.
+        return span.start >= start && span.end <= end && span.start < span.end &&
+          original.text.slice(span.start - original.start, span.end - original.start) === span.name;
+      });
+      if (duplicated) throw new TypeError(duplicatePendingProposal);
+    }
     const decodedNaming = decodeSemanticNaming(evidence, prior.naming, figures, acts);
     const naming: NamingChoice[] = [...decodedNaming.choices];
     for (const figureId of figureList(value.proposeNamesFor)) {
@@ -197,14 +223,17 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     }
     const movement = row(value.movement);
     const movementKind = one(movement.kind, ['stay', 'advance', 'revisit', 'human']);
+    const choose = one(movement.choose, ['none', 'ai', 'human']);
+    if (Number(movement.figureId != null) + Number(movement.issueId != null) + Number(choose !== 'none') > 1 ||
+      movement.aspect != null && movement.figureId == null) throw new TypeError(conflictingMovementDestination);
     const mQuote = movement.quoteId == null ? null : currentQuote(movement.quoteId);
     const destination = movement.issueId != null
       ? { kind: 'issue' as const, issueId: text(movement.issueId) }
       : movement.figureId != null ? movement.aspect != null
         ? { kind: 'aspect' as const, figureId: figure(movement.figureId), aspect: one(movement.aspect, ['whole', 'contrast', 'orientation', 'naming']) }
         : { kind: 'figure' as const, figureId: figure(movement.figureId) }
-      : movement.choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(f => !currentNamingAgreement(prior.naming, f)) }
-      : movement.choose === 'human' ? { kind: 'partner_choice' as const } : null;
+      : choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(f => !currentNamingAgreement(prior.naming, f)) }
+      : choose === 'human' ? { kind: 'partner_choice' as const } : null;
     if (destination?.kind === 'issue' && !prior.issues.some(i => i.id === destination.issueId)) fail();
     if (movementKind === 'human' && !mQuote || movementKind !== 'stay' && movementKind !== 'human' && !destination) fail();
     let root: PlanRoot = movementKind === 'stay' ? { kind: 'stay' }
