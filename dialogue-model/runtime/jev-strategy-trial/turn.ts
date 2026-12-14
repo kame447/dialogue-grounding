@@ -24,7 +24,7 @@ import type { ExecutedIssue, ExecutionPlan, ProjectedExecution } from "./interve
 import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { applyTrialUpdates, createTrialMemory } from "./memory.ts";
 import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } from "./memory.ts";
-import { applyNamingChoices, currentNamingAgreement, namingSourceIds, recordHumanProposalChoices, recordNamingGrounds,
+import { applyNamingChoices, currentNamingAgreement, namingSourceIds, publishedNamingChoices, recordHumanProposalChoices, recordNamingGrounds,
   repeatsHumanProposal } from "./naming.ts";
 import type { NamingAuthority } from "./naming.ts";
 import { applyRelatedNaming, settleNaming } from "./naming-v38.ts";
@@ -354,19 +354,21 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   }
   if (execution.arrival?.kind === "issue") record(execution.arrival.issue);
 
+  const effectiveNaming = generationContext.v38?.participantV39
+    ? publishedNamingChoices(execution.naming, generated.recordedNaming) : execution.naming;
   let naming = recordNamingGrounds(prior.naming, evidence, evidence.namingGrounds);
-  naming = applyNamingChoices(naming, execution.naming, turn);
+  naming = applyNamingChoices(naming, effectiveNaming, turn);
   const { agreedFixes } = generationContext;
   if (agreedFixes) {
-    naming = recordHumanProposalChoices({ prior: prior.naming, ledger: naming, choices: execution.naming, evidence, publishedTurn: turn,
+    naming = recordHumanProposalChoices({ prior: prior.naming, ledger: naming, choices: effectiveNaming, evidence, publishedTurn: turn,
       figures: generationContext.own.ownAnchors.map(({ id }) => id), adoption: generated.recordedAdoption, v38: !!generationContext.v38 });
   }
-  const related = generationContext.v38 ? applyRelatedNaming(naming, execution.naming, turn, prior, resolutions) : null;
+  const related = generationContext.v38 ? applyRelatedNaming(naming, effectiveNaming, turn, prior, resolutions) : null;
   if (related) naming = related.ledger;
   // Check a provisional proposal before adding it to the ledger. Publication also checks
   // whether the ledger actually accepted it (e.g. a repeat of the human's name).
   const report = generationContext.v38 && generated.recordedProposal
-    ? settleNaming(generated, naming, execution.naming, turn).recordedProposal : generated.recordedProposal;
+    ? settleNaming(generated, naming, effectiveNaming, turn).recordedProposal : generated.recordedProposal;
   if (report && (!agreedFixes || !currentNamingAgreement(naming, report.figure) &&
       !repeatsHumanProposal(naming, evidence, report.name, generationContext.v38 ? report.figure : undefined))) {
     const { figure, name } = report;
@@ -376,6 +378,12 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     const latest = buildEvidenceTable({ publicTurns: [published], namingGrounds: [{ figureId: figure, name, source }] });
     naming = recordNamingGrounds(naming, latest, latest.namingGrounds);
   }
+  const coverage = related ? [...execution.parentCoverage, ...related.coverage] : execution.parentCoverage;
+  const parentCoverage = generationContext.v38?.participantV39 ? coverage.filter(({ coverage }) =>
+    coverage.parents.every(parent => {
+      const agreement = currentNamingAgreement(naming, parent.figureId);
+      return agreement?.turn === parent.agreementTurn && agreement.proposal.name === parent.name;
+    })) : coverage;
   return {
     version: V34_STATE_VERSION,
     approvalSha256: prepared.approvalSha256,
@@ -389,7 +397,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       newIssues: [...newIssues.values()].map(issue => issue.gap?.origin === "suspected" && raised.has(issue.id)
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
-      attempts, resolutions, parentCoverage: related ? [...execution.parentCoverage, ...related.coverage] : execution.parentCoverage,
+      attempts, resolutions, parentCoverage,
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
       ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
     }),
@@ -663,7 +671,7 @@ export function createTrialTurns(
     if (!ports.generate) throw new TypeError("v34_generation_unavailable");
     const raw = await ports.generate(request, { timeoutMs: approval.timeouts.generationMs, signal });
     if (typeof raw !== "string") throw new TypeError("invalid_v34_generation_response");
-    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38);
+    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38, !!v38?.participantV39);
   }
 
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
@@ -672,8 +680,13 @@ export function createTrialTurns(
     const report = generation.recordedProposal;
     const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
       proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
-    const result = recorded ? generation : { ...generation, recordedProposal: null };
-    return { generation: v38 ? settleNaming(result, state.memory.naming, execution.naming, published.turn) : result, published, state };
+    const effectiveNaming = v38?.participantV39 ? publishedNamingChoices(execution.naming, generation.recordedNaming) : execution.naming;
+    const result = { ...generation, ...(!recorded && { recordedProposal: null }),
+      ...(v38?.participantV39 && { recordedNaming: effectiveNaming.flatMap(choice =>
+        choice.kind === "agree" || choice.kind === "retract" ? [{ kind: choice.kind, figure: choice.figureId,
+          name: choice.kind === "agree" ? choice.proposal.name : choice.agreement.proposal.name, quoteId: choice.evidenceQuoteId }] : []) }),
+    };
+    return { generation: v38 ? settleNaming(result, state.memory.naming, effectiveNaming, published.turn) : result, published, state };
   }
 
   async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal,

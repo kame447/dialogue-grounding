@@ -4,7 +4,7 @@ import { captureGeneration, readTrialGeneration, type GenerationContext } from "
 import { buildEvidenceTable } from "../dialogue-model/runtime/jev-strategy-trial/evidence.ts";
 import { noRequests } from "../dialogue-model/runtime/jev-strategy-trial/human-requests.ts";
 import { projectExecution } from "../dialogue-model/runtime/jev-strategy-trial/intervention.ts";
-import { applyNamingChoices, emptyNamingLedger, currentNamingAgreement, type NamingChoice, type NamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
+import { applyNamingChoices, emptyNamingLedger, currentNamingAgreement, publishedNamingChoices, type NamingChoice, type NamingLedger } from "../dialogue-model/runtime/jev-strategy-trial/naming.ts";
 import { buildRotationMemoryComparisonIndex } from "../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts";
 import { projectComparisonForGeneration } from "../dialogue-model/runtime/jev-strategy-trial/comparison.ts";
 import { V38_DEFAULT_VARIANT } from "../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts";
@@ -87,12 +87,12 @@ test("v39: a joint task participant understands shared figures and perceptual pa
 test("v39: every turn explicitly states naming permissions, without changing the authorized figures", () => {
   for (const strategy of strategies) {
     const none = render(plain, strategy);
-    assert.match(none.naming, /新規提案：不可.*相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
-    assert.match(none.naming, /許可されていない操作は発話でも行わない/);
+    assert.match(none.naming, /新規提案：対象共有の成立が確認されていないため不可.*相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
+    assert.match(none.naming, /対象や根拠が示されていない命名操作は発話でも行わない/);
     assert.doesNotMatch(none.system, /##提案|##採用|私用行/);
-    assert.match(none.naming, /合意・撤回は自然な発話.*私用行は不要/);
+    assert.match(none.naming, /私用行は不要/);
     const proposal = render({ ...plain, naming: [{ kind: "may_propose", figureId: a }] }, strategy);
-    assert.match(proposal.naming, /新規提案：可.*相手案の採用：不可.*新たな合意の確定：不可/);
+    assert.match(proposal.naming, /新規提案：対象共有が成立した図形で可.*相手案の採用：不可.*新たな合意の確定：不可/);
     assert.match(proposal.naming, /見送って構いません/);
     const adoption = render({ ...plain, naming: [adopt] }, strategy);
     assert.match(adoption.naming, /相手案の採用：可.*新たな合意の確定：可.*名称の撤回：不可/);
@@ -107,21 +107,46 @@ test("v39: every turn explicitly states naming permissions, without changing the
     }
   }
 });
-test("v39: practical agreement keeps its selected action but does not require a verbal rationale", () => {
+test("v39: practical grounding does not force naming, and a grounded proposal can be deferred", () => {
   for (const strategy of strategies) {
     const plan = { ...plain, issues: [{ subject, action: { kind: "practical", origin: { kind: "ai" } } }] } as const;
     const proposed = render(plan, strategy);
-    assert.match(proposed.payload.論点への指示[0].指示, /呼び名を共有して課題を進める.*命名操作に従って/);
+    assert.match(proposed.payload.論点への指示[0].指示, /同じ図形を指していると互いに分かる理解を共有.*この手番で名前を決める必要はありません/);
+    assert.deepEqual(proposed.request.permittedNameFigures, []);
+    assert.deepEqual(proposed.request.requiredNameFigures, []);
+    assert.deepEqual(proposed.request.practicalNameFigures, []);
+    const grounded = render({ ...plan, naming: [{ kind: "may_propose", figureId: a }] }, strategy);
+    assert.deepEqual(grounded.request.permittedNameFigures, [a]);
+    assert.deepEqual(grounded.request.requiredNameFigures, []);
+    const declined = readTrialGeneration('同じ図形を見ていそうだね。\n##提案 なし',
+      grounded.request.permittedNameFigures, grounded.request.requiredNameFigures, true, true, true);
+    assert.equal(declined.proposal, 'none');
+    assert.equal(declined.recordedProposal, null);
+    assert.deepEqual(render(plan, strategy, context.naming, true).request.requiredNameFigures, [a]);
     assert.doesNotMatch(proposed.payload.論点への指示[0].指示, /作業に足りる|実用的な呼び名/);
     const existing = render(plan, strategy, settled);
     assert.equal(existing.payload.論点への指示[0].指示, proposed.payload.論点への指示[0].指示);
-    assert.match(existing.payload.論点への指示[0].指示, /命名操作に従って.*合意の取り直し/);
+    assert.match(existing.payload.論点への指示[0].指示, /合意の取り直し/);
     const accepted = render({ ...plan, naming: [{ ...adopt, mode: "practical" }] }, strategy);
-    assert.equal(accepted.payload.相手の案の採用.採用できる案[0].指示, proposed.payload.論点への指示[0].指示 + "この呼び名に自然に合意してください。");
+    assert.match(accepted.payload.相手の案の採用.採用できる案[0].指示, /細部の見え方の違いを残しても.*採用を見送っても構いません/);
     const direct = render({ ...plan, naming: [{ ...agree, mode: "practical" }] }, strategy);
     assert.equal(direct.payload.名前への指示[0].mode, "practical");
-    assert.match(direct.payload.名前への指示[0].instruction, /自然に合意/);
+    assert.match(direct.payload.名前への指示[0].instruction, /名前や決定を言い直さず/);
+    assert.match(direct.payload.名前への指示[0].申告, /##合意/);
   }
+});
+
+test("v39: private agreement reports support several figures without a public name repetition", () => {
+  const second = { ...agree, figureId: b, proposal: { ...agree.proposal, figureId: b, name: '鳥' } } as const;
+  const raw = `次はどれにしようか？\n##合意 ${q} ${a} ${name}\n##合意 ${q} ${b} 鳥\n##合意 ${q} ${a} ${name}`;
+  const parsed = readTrialGeneration(raw, [], [], true, true, true);
+  assert.equal(parsed.text, '次はどれにしようか？');
+  const choices = publishedNamingChoices([agree, second], parsed.recordedNaming);
+  assert.deepEqual(choices, [agree, second]);
+  assert.equal(applyNamingChoices(emptyNamingLedger(), choices, 4).agreements.length, 2);
+  assert.deepEqual(publishedNamingChoices([agree], []), []);
+  assert.equal(readTrialGeneration(raw, [], [], true, true).text, raw);
+  assert.equal(readTrialGeneration('次は？\n##合意 malformed', [], [], true, true, true).text, '次は？');
 });
 test("v39: information selection is context-sensitive, without replacing the selected repair or hold", () => {
   const plan = { ...plain, replies: [{ quoteId:q, kind:"answer" }], issues: [

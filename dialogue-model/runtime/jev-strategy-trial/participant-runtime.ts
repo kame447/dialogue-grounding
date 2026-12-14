@@ -1031,7 +1031,8 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         checkActive(active);
         const messages = generationMessages(request.messages);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
-        const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes);
+        const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes,
+          false, !!v38.participantV39);
         if (publication.length > 12_000 || text.includes(own.ownImage.base64) ||
             findLocalPublicationViolations(publication, messages).length ||
             /\b(?:q_\d+_\d+_\d+|gap_\d+|observation_\d+_\w+|privateState|currentNamingAgreement|planInputMode|s-[0-9a-f]{4})\b/u.test(publication) ||

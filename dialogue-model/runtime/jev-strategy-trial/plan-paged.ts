@@ -14,7 +14,7 @@ type Questions = JevChoiceInput["questions"];
 type FullProgress = ReturnType<typeof projectProgressInput>["progress"];
 type Assessment = { status: string; assessed?: RecognizedPrestage["relations"]["assessed"] };
 type Departure = Extract<TrialAttempt, { kind: "carry" | "hold" }>;
-type WaitingEvidence = Readonly<{ anchor?: QuoteRef; departure?: Departure; departureQuote?: QuoteRef }>;
+type WaitingEvidence = Readonly<{ anchor?: QuoteRef; departure?: Departure; departureQuote?: QuoteRef; context?: readonly QuoteRef[] }>;
 export type WaitingPlanEvidence = ReadonlyMap<string, WaitingEvidence>;
 export type RouteIssueChoices = Readonly<Record<string, Readonly<Record<string, string>>>>;
 export type DetailIssueChoices = Readonly<Record<string, readonly string[]>>;
@@ -35,7 +35,7 @@ type WireState = {
   progressJudgments: RecognizedPrestage["judgments"];
   waitingIssueCount: number;
   selectedPlan?: { branch: string; root: PlanRoot };
-  waitingEvidence?: Record<string, { anchor?: string; departure?: string }>;
+  waitingEvidence?: Record<string, { anchor?: string; departure?: string; context?: readonly QuoteId[] }>;
 };
 const readState = (request: JevChoiceInput) => JSON.parse(request.state) as WireState;
 const toRequest = (state: object, questions: Questions): JevChoiceInput => ({ state: JSON.stringify(state), questions });
@@ -109,10 +109,12 @@ function trimQuoteTable<State extends { evidence: { quotes: EvidenceTable["quote
 }
 
 export function waitingPlanEvidence(
-  waitingIds: readonly string[], memory: TrialMemory, publicTurns: readonly PublicTurn[], evidence: EvidenceTable,
+  waitingIds: readonly string[], memory: TrialMemory, publicTurns: readonly PublicTurn[], evidence: EvidenceTable, participantV39 = false,
 ): WaitingPlanEvidence {
   const waiting = new Set(waitingIds);
-  const turns = new Map(publicTurns.filter(turn => turn.turn <= evidence.throughTurn).map(turn => [turn.turn, turn]));
+  const prefix = publicTurns.filter(turn => turn.turn <= evidence.throughTurn);
+  if (participantV39) prefix.sort((a, b) => a.turn - b.turn);
+  const turns = new Map(prefix.map(turn => [turn.turn, turn]));
   const read = (id: QuoteId) => evidence.quotes[id] ?? resolvePublicQuote(turns, id);
   const firstQuote = (ids: readonly QuoteId[]) => ids.flatMap(id => read(id) ?? [])[0];
   return new Map(memory.issues.filter(issue => waiting.has(issue.id)).map(issue => {
@@ -124,13 +126,26 @@ export function waitingPlanEvidence(
       ? read(`q_${publication.turn}_0_${publication.text.length}`) : undefined;
     const departureQuote = publishedQuote ?? (departure && firstQuote(departure.evidence));
     if ((opening.length && !anchor) || (departure && !departureQuote)) throw new TypeError("missing_runtime_waiting_evidence");
-    return [issue.id, { anchor, departure, departureQuote }];
+    // v39 keeps nearby public evidence without inventing a human strategy record.
+    // These are context, not new links to the issue and not proof that it was left.
+    const context = participantV39 ? (() => {
+      const related = evidence.links.filter(link => link.issue.kind === "existing" && link.issue.id === issue.id &&
+        (link.relation === "continues" || link.relation === "raises_issue" || link.relation === "possible_resolution"));
+      const latest = Math.max(0, ...[...issue.evidence, ...related.map(link => link.quoteId)].flatMap(id => read(id)?.turn ?? []),
+        ...issue.attempts.filter(attempt => attempt.kind !== "observation").map(attempt => attempt.turn));
+      if (!latest) return [];
+      const following = prefix.filter(turn => turn.turn > latest);
+      return [turns.get(latest), following.find(turn => turn.speaker === "human"), following.find(turn => turn.speaker === "ai")]
+        .flatMap(turn => turn ? read(`q_${turn.turn}_0_${turn.text.length}`) ?? [] : []).sort((a, b) => a.turn - b.turn);
+    })() : undefined;
+    return [issue.id, { anchor, departure, departureQuote, ...(context && { context }) }];
   }));
 }
 
 /** The adopted wire view keeps all current issues and the public anchor, last departure and counts of every waiting issue. */
 export function compactPlanWithEvidence(request: JevChoiceInput, retained: WaitingPlanEvidence): JevChoiceInput {
-  const state = readState(request);
+  const original = readState(request);
+  const state = [...retained.values()].some(saved => saved.context) ? withPageEvidence(original, retained) : original;
   const open = new Set(state.subjects.map(subject => subject.id));
   const quoteTable = { ...state.evidence.quotes };
   for (const { anchor, departureQuote } of retained.values()) {
@@ -151,6 +166,7 @@ export function compactPlanWithEvidence(request: JevChoiceInput, retained: Waiti
       issue: row.issue, quoteIds: saved.anchor ? [saved.anchor.id] : [],
       trial: {
         attemptCounts: row.trial.attemptCounts,
+        ...(saved.context && { otherWorkSinceLast: row.trial.otherWorkSinceLast }),
         ...(row.trial.gap && { gap: row.trial.gap }),
         ...(row.trial.adjustments && { adjustments: row.trial.adjustments }),
         ...(departure && { lastDeparture: {
@@ -194,14 +210,16 @@ function withPageEvidence(state: WireState, retained: WaitingPlanEvidence) {
   const waitingEvidence = Object.fromEntries(state.subjects.flatMap(subject => {
     const item = retained.get(subject.id);
     if (!item) return [];
-    const { anchor, departure, departureQuote } = item;
+    const { anchor, departure, departureQuote, context } = item;
     // The transcript of the actual departure can differ from the evidence for deciding to leave.
     const addAnchor = anchor && !subject.evidence.includes(anchor.id);
     const addDeparture = departureQuote && (!Object.hasOwn(quotes, departureQuote.id) || !departure?.evidence.includes(departureQuote.id));
     if (anchor) quotes[anchor.id] = anchor;
     if (departureQuote) quotes[departureQuote.id] = departureQuote;
-    return addAnchor || addDeparture ? [[subject.id, {
+    for (const quote of context ?? []) quotes[quote.id] = quote;
+    return addAnchor || addDeparture || context?.length ? [[subject.id, {
       ...(addAnchor && { anchor: anchor.id }), ...(addDeparture && { departure: departureQuote.id }),
+      ...(context?.length && { context: context.map(quote => quote.id) }),
     }]] : [];
   }));
   return {
