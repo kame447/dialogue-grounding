@@ -617,3 +617,63 @@ test('unrepaired naming operation mismatches retain prior agreements and publish
     assert.doesNotMatch(instructions, /対象共有の成立が確認されていないため不可|invalid_v40|rename_required/);
   }
 });
+
+test('an unregistered misunderstanding already settled by the current correction cannot become a new resolved issue', () => {
+  const { input, current, source, act, output } = pendingRenameCorrectionScene();
+  const prepared = prepare(input.publicTurns, { prior: input.prior });
+  const corrected = { ...output, naming: [{ ...act, kind: 'rename' }] };
+  const settled = gap(current, { figures: [b], aspect: 'naming', action: 'resolve',
+    ownView: '元の命名案を別の図形に結び付けていた',
+    partnerView: '以前ナイトと呼んだ図形への案だったと説明している',
+    discrepancy: '以前の命名案の対象の取り違え', evidence: [source.quoteId, quoteId(current)],
+    origin: 'human', originQuoteId: quoteId(current), actual: 'shared' });
+  assert.throws(() => decode(prepared, { ...corrected, gaps: [settled] }), /invalid_v40_visual_decision/);
+
+  const allowed = decode(prepared, corrected);
+  assert.equal(allowed.recognition.status, 'ok');
+  if (allowed.recognition.status !== 'ok') return;
+  assert.deepEqual(allowed.recognition.newIssues, []);
+  assert.deepEqual(allowed.selected.plan.issues, []);
+  assert.deepEqual(allowed.selected.plan.naming.map(choice => choice.kind), ['retract', 'adopt_human_proposal']);
+  const adoption = allowed.selected.plan.naming.find(choice => choice.kind === 'adopt_human_proposal');
+  assert.ok(adoption?.kind === 'adopt_human_proposal');
+  assert.equal(adoption.quoteId, source.quoteId);
+  assert.equal(adoption.source?.figureId, b);
+  assert.deepEqual(adoption.source?.corrections, [{ quoteId: quoteId(current), figureId: a, span: source.span }]);
+});
+
+test('a new discrepancy that still exists can request repair with its current public source alone', () => {
+  const earlier = human(1, '細い部分は一本に見える。');
+  const current = human(3, '見直しても、こちらは細い部分が一本しか見えないよ。');
+  const prepared = prepare([earlier, ai(2, 'こちらは細い部分が二本あるよ。'), current]);
+  const selected = decode(prepared, base({ target: { figures: [a], center: a, comparisonFigures: [] },
+    gaps: [gap(current, { action: 'repair_now', evidence: [quoteId(current)] })] }));
+  assert.equal(selected.recognition.status, 'ok');
+  if (selected.recognition.status !== 'ok') return;
+  assert.equal(selected.recognition.newIssues.length, 1);
+  assert.equal(selected.recognition.newIssues[0].quoteId, quoteId(current));
+  assert.equal(selected.selected.plan.issues[0].action.kind, 'repair_now');
+  assert.deepEqual(selected.selected.plan.issues[0].subject.evidence, [quoteId(current)]);
+});
+
+test('resolving an offered existing issue requires two distinct public quote IDs rather than duplicate citations', () => {
+  const earlier = human(1, '細い部分は一本に見える。');
+  const current = human(3, '見直したら、こちらにも細い部分が二本あったよ。');
+  const prior = createTrialMemory({ newIssues: [
+    { id: 'parts', figures: [a], point: '細い部分の数が違う', evidence: [quoteId(earlier)] },
+  ] });
+  assert.equal(prior.issues[0].resolution, null);
+  const prepared = prepare([earlier, ai(2, 'こちらは細い部分が二本あるよ。'), current], { prior });
+  const resolution = gap(current, { existingIssueId: 'parts', action: 'resolve',
+    partnerView: '見直して二本あると述べている', discrepancy: '以前の細い部分の数の食い違い',
+    evidence: [quoteId(earlier), quoteId(current)], actual: 'shared' });
+  const selected = decode(prepared, base({ gaps: [resolution] }));
+  assert.equal(selected.recognition.status, 'ok');
+  if (selected.recognition.status !== 'ok') return;
+  assert.deepEqual(selected.recognition.newIssues, []);
+  assert.equal(selected.recognition.resolutions.length, 1);
+  assert.equal(selected.selected.plan.issues[0].action.kind, 'resolve');
+  assert.equal(new Set(selected.selected.plan.issues[0].subject.evidence).size, 2);
+  assert.throws(() => decode(prepared, base({ gaps: [{ ...resolution,
+    evidence: [quoteId(current), quoteId(current)] }] })), /invalid_v40_visual_decision/);
+});
