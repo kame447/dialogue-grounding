@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildEvidenceTable, type EvidenceTable, type QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
+import { decodeSemanticNaming, validHumanSources, type HumanNameSource, type SemanticNamingAct } from '../dialogue-model/runtime/jev-strategy-trial/naming-v38.ts';
+import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreement, emptyNamingLedger, namingSourceIds,
+  publishedNamingChoices, recordHumanProposalChoices, type NamingChoice, type NamingLedger } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
+import { acceptedV40NamingChoices, captureGeneration, readTrialGeneration, validateV40NamingPublication,
+  V40_PARTICIPANT_INSTRUCTIONS, type GenerationContext } from '../dialogue-model/runtime/jev-strategy-trial/generation.ts';
+import { V40_GAP_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/options.ts';
+import { V38_DEFAULT_VARIANT } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
+import { noRequests } from '../dialogue-model/runtime/jev-strategy-trial/human-requests.ts';
+import { projectExecution } from '../dialogue-model/runtime/jev-strategy-trial/intervention.ts';
+import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
+import type { TrialPlan } from '../dialogue-model/runtime/jev-strategy-trial/plan.ts';
+import type { PublicTurn } from '../dialogue-model/runtime/v26/contract.ts';
+import { anchors, observationMemo, ownImage, slots } from './support/v26-scenarios/fixtures.ts';
+
+const [a, b] = slots;
+const name = '首下げた馬';
+const human = (turn: number, text: string): PublicTurn => ({ turn, text, speaker: 'human' });
+const ai = (turn: number, text: string): PublicTurn => ({ turn, text, speaker: 'ai' });
+const quoteId = (turn: PublicTurn): QuoteId => `q_${turn.turn}_0_${turn.text.length}`;
+const offer = human(1, `この図形は「${name}」でどう？`);
+const source: HumanNameSource = { quoteId: quoteId(offer), proposedBy: 'human', figureId: b,
+  span: { start: offer.text.indexOf(name), end: offer.text.indexOf(name) + name.length, name } };
+const pending: NamingLedger = { ...emptyNamingLedger(), humanSources: [source], unadoptedHumanProposalQuoteIds: [source.quoteId] };
+const act = (turn: PublicTurn, changes: Partial<SemanticNamingAct> = {}): SemanticNamingAct => ({
+  kind: 'propose', quoteId: quoteId(turn), name, figureId: b, handling: 'adopt', ...changes,
+});
+const evidenceOf = (...turns: PublicTurn[]) => buildEvidenceTable({ publicTurns: turns, quotes: turns.map(quoteId) });
+const decode = (evidence: EvidenceTable, ledger: NamingLedger, ...acts: SemanticNamingAct[]) =>
+  decodeSemanticNaming(evidence, ledger, slots, acts);
+const parse = (raw: string) => readTrialGeneration(raw, [], [], true, true, true, true);
+
+function publish(ledger: NamingLedger, evidence: EvidenceTable, choices: readonly NamingChoice[], raw: string) {
+  const generation = parse(raw);
+  const selected = publishedNamingChoices(acceptedV40NamingChoices(choices, generation), generation.recordedNaming);
+  return recordHumanProposalChoices({ prior: ledger, ledger: applyNamingChoices(ledger, selected, evidence.throughTurn + 1),
+    choices: selected, evidence, publishedTurn: evidence.throughTurn + 1, figures: slots, adoption: generation.recordedAdoption, v38: true });
+}
+
+test('v40: exact semantic name keeps its modifiers and derives one literal span', () => {
+  const result = decode(evidenceOf(offer), emptyNamingLedger(), act(offer));
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(result.choices, [{ kind: 'adopt_human_proposal', quoteId: source.quoteId, source, mode: 'full' }]);
+  const emoji = human(1, `🗻のとなりを「${name}」と呼ぼう`);
+  const decoded = decode(evidenceOf(emoji), emptyNamingLedger(), act(emoji)).choices[0];
+  assert.ok(decoded.kind === 'adopt_human_proposal');
+  assert.equal(decoded.source?.span?.start, emoji.text.indexOf(name));
+  assert.equal(decoded.source?.span?.end, emoji.text.indexOf(name) + name.length);
+});
+
+test('v40: a construal or lookup does not become a naming offer', () => {
+  for (const kind of ['construal', 'lookup'] as const) {
+    assert.deepEqual(decode(evidenceOf(offer), emptyNamingLedger(), act(offer, { kind, handling: 'keep' })).choices, []);
+  }
+  const ambiguous = human(1, `${name}か、${name}に似た別のものか迷っている`);
+  const result = decode(evidenceOf(ambiguous), emptyNamingLedger(), act(ambiguous));
+  assert.deepEqual(result.choices, []);
+  assert.equal(result.rejected[0]?.reason, 'name_not_uniquely_cited');
+});
+
+test('v40: a short approval question reuses the original pending proposal, not a new name', () => {
+  const question = human(3, 'その呼び名でいい？');
+  const evidence = evidenceOf(offer, ai(2, '同じ形を見ていると思う。'), question);
+  const result = decode(evidence, pending, act(question, { kind: 'reconfirm', name: null, priorQuoteId: source.quoteId }));
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(result.choices, [{ kind: 'adopt_human_proposal', quoteId: source.quoteId, source, mode: 'full' }]);
+  const recorded = publish(pending, evidence, result.choices, `うん、「${name}」にしよう。\n##採用 ${source.quoteId} ${b} ${name}`);
+  assert.equal(currentNamingAgreement(recorded, b)?.proposal.name, name);
+  assert.equal(recorded.humanSources?.length, 1);
+  assert.deepEqual(recorded.unadoptedHumanProposalQuoteIds, []);
+});
+
+test('v40: correcting a clipped name and a wrong referent preserves the original identity and history', () => {
+  const clipped: HumanNameSource = { ...source, figureId: a,
+    span: { start: source.span!.end - 1, end: source.span!.end, name: '馬' } };
+  const ledger = { ...pending, humanSources: [clipped] };
+  const correction = human(3, `別の図形のほうね。呼び名は「${name}」でいい？`);
+  const evidence = evidenceOf(offer, ai(2, '馬のように見えるね。'), correction);
+  const result = decode(evidence, ledger, act(correction, { kind: 'correct', priorQuoteId: source.quoteId, correctReferent: true }));
+  assert.deepEqual(result.rejected, []);
+  const selected = result.choices[0];
+  assert.ok(selected.kind === 'adopt_human_proposal');
+  assert.equal(selected.quoteId, source.quoteId);
+  assert.deepEqual(selected.source?.span, source.span);
+  assert.equal(selected.source?.figureId, b);
+  assert.deepEqual(selected.source?.corrections, [{ quoteId: quoteId(correction), figureId: a, span: clipped.span }]);
+  const recorded = publish(ledger, evidence, result.choices, `「${name}」で決まりだね。\n##採用 ${source.quoteId} ${b} ${name}`);
+  assert.equal(recorded.humanSources?.length, 1);
+  assert.equal(currentNamingAgreement(recorded, a), undefined);
+  assert.equal(currentNamingAgreement(recorded, b)?.proposal.name, name);
+  assert.ok(validHumanSources(recorded, slots, 4, id => evidence.quotes[id]));
+  assert.ok(namingSourceIds(recorded).includes(quoteId(correction)));
+  const unsafe = decode(evidence, ledger, act(correction, { kind: 'correct', priorQuoteId: source.quoteId }));
+  assert.equal(unsafe.rejected[0]?.reason, 'referent_correction_required');
+  assert.deepEqual(unsafe.choices, []);
+});
+
+test('v40: a correction cannot replace the old proposal with an uncited different name', () => {
+  const change = human(3, 'やっぱり「猫」にしよう');
+  const result = decode(evidenceOf(offer, ai(2, '考えているところ。'), change), pending,
+    act(change, { kind: 'correct', name: '猫', priorQuoteId: source.quoteId }));
+  assert.equal(result.rejected[0]?.reason, 'name_not_cited_in_original_and_current');
+  assert.deepEqual(result.choices, []);
+});
+
+const oldAi = ai(2, 'この図形は「ナイト」にする？');
+const oldHuman = human(3, 'うん、ナイトでいいよ。');
+const oldAgreement: NamingChoice = { kind: 'agree', figureId: b, mode: 'full', evidenceQuoteId: quoteId(oldHuman),
+  proposal: { figureId: b, name: 'ナイト', quoteId: quoteId(oldAi), turn: 2, proposedBy: 'ai' } };
+const named = applyNamingChoices(emptyNamingLedger(), [oldAgreement], 4);
+const renameTurn = human(5, `この同じ図形の呼び名を「${name}」に変えよう`);
+const renameEvidence = evidenceOf(human(1, '馬のような形がある。'), oldAi, oldHuman, ai(4, '決まりだね。'), renameTurn);
+
+test('v40: an already named different target cannot silently acquire another name', () => {
+  const result = decode(renameEvidence, named, act(renameTurn));
+  assert.equal(result.rejected[0]?.reason, 'rename_required');
+  assert.equal(result.choices[0]?.kind, 'keep_human_proposal');
+  const recorded = publish(named, renameEvidence, result.choices, `「${name}」だね。\n##採用 ${quoteId(renameTurn)} ${b} ${name}`);
+  assert.equal(currentNamingAgreement(recorded, b)?.proposal.name, 'ナイト');
+});
+
+test('v40: explicit same-target renaming publishes withdrawal and adoption together', () => {
+  const result = decode(renameEvidence, named, act(renameTurn, { kind: 'rename' }));
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(result.choices.map(choice => choice.kind), ['retract', 'adopt_human_proposal']);
+  const next = applyNamingChoices(named, result.choices, 6);
+  assert.ok(availableHumanAdoptionFigures(slots, named, next).includes(b));
+  assert.ok(!availableHumanAdoptionFigures(slots, named, { ...named, agreements: [] }).includes(b));
+  const raw = `うん、「${name}」に変えよう。\n##撤回 ${quoteId(renameTurn)} ${b} ナイト\n##採用 ${quoteId(renameTurn)} ${b} ${name}`;
+  assert.deepEqual(validateV40NamingPublication(result.choices, parse(raw)), []);
+  const recorded = publish(named, renameEvidence, result.choices, raw);
+  assert.equal(currentNamingAgreement(recorded, b)?.proposal.name, name);
+  assert.deepEqual(recorded.agreements.map(row => row.proposal.name), ['ナイト', name]);
+  assert.equal(recorded.withdrawals[0]?.agreement.proposal.name, 'ナイト');
+  const withoutWithdrawal = `うん、「${name}」にしよう。\n##採用 ${quoteId(renameTurn)} ${b} ${name}`;
+  assert.ok(validateV40NamingPublication(result.choices, parse(withoutWithdrawal)).some(reason => reason.startsWith('missing_retract:')));
+  assert.equal(currentNamingAgreement(publish(named, renameEvidence, result.choices, withoutWithdrawal), b)?.proposal.name, 'ナイト');
+});
+
+test('v40: an explicit declined rename keeps the prior agreement and the offered name pending', () => {
+  const result = decode(renameEvidence, named, act(renameTurn, { kind: 'rename' }));
+  const raw = `今の呼び名の方が区別しやすいと思う。\n##見送り ${quoteId(renameTurn)}`;
+  const generation = parse(raw);
+  assert.doesNotMatch(generation.text, /見送り|q_5_/);
+  assert.deepEqual(validateV40NamingPublication(result.choices, generation), []);
+  const recorded = publish(named, renameEvidence, result.choices, raw);
+  assert.equal(currentNamingAgreement(recorded, b)?.proposal.name, 'ナイト');
+  assert.equal(recorded.withdrawals.length, 0);
+  assert.deepEqual(recorded.unadoptedHumanProposalQuoteIds, [quoteId(renameTurn)]);
+});
+
+test('v40: a pending rename can be accepted later without repeating its name', () => {
+  const proposal = decode(renameEvidence, named, act(renameTurn, { kind: 'rename', handling: 'keep' }));
+  const saved = publish(named, renameEvidence, proposal.choices, 'その見方もできるね。');
+  const question = human(7, 'じゃあ、その呼び名に変えていい？');
+  const evidence = evidenceOf(oldAi, oldHuman, ai(4, '決まり。'), renameTurn, ai(6, 'その見方もできるね。'), question);
+  const result = decode(evidence, saved, act(question, { kind: 'rename', name: null, priorQuoteId: quoteId(renameTurn) }));
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(result.choices.map(choice => choice.kind), ['retract', 'adopt_human_proposal']);
+  const raw = `うん、その名前に変えよう。\n##撤回 ${quoteId(question)} ${b} ナイト\n##採用 ${quoteId(renameTurn)} ${b} ${name}`;
+  assert.deepEqual(validateV40NamingPublication(result.choices, parse(raw)), []);
+  assert.equal(currentNamingAgreement(publish(saved, evidence, result.choices, raw), b)?.proposal.name, name);
+});
+
+test('v40: accepting an AI offer needs a current public acceptance, not a repeated literal name', () => {
+  const question = ai(1, '「帆かけ舟」はどう？'), answer = human(2, 'それでいいよ。');
+  const proposal = { figureId: a, name: '帆かけ舟', quoteId: quoteId(question), turn: 1, proposedBy: 'ai' as const };
+  const ledger = { ...emptyNamingLedger(), proposals: [proposal] };
+  const evidence = evidenceOf(question, answer);
+  const result = decode(evidence, ledger, act(answer, { kind: 'accept', name: null, figureId: a, priorQuoteId: proposal.quoteId }));
+  assert.deepEqual(result.choices, [{ kind: 'agree', figureId: a, proposal, evidenceQuoteId: quoteId(answer), mode: 'full' }]);
+  assert.deepEqual(validateV40NamingPublication(result.choices, parse(`うん、決まりだね。\n##合意 ${quoteId(answer)} ${a} 帆かけ舟`)), []);
+  assert.deepEqual(validateV40NamingPublication(result.choices, parse('うん、決まりだね。')), ['missing_agree:' + quoteId(answer)]);
+});
+
+test('v40: replacing an old name with an AI offer requires both matching publication reports', () => {
+  const proposed = ai(5, `「${name}」という呼び名に変えるのはどう？`), accepted = human(6, 'その呼び名に変えよう。');
+  const proposal = { figureId: b, name, quoteId: quoteId(proposed), turn: 5, proposedBy: 'ai' as const };
+  const ledger = { ...named, proposals: [...named.proposals, proposal] };
+  const evidence = evidenceOf(oldAi, oldHuman, ai(4, '決まり。'), proposed, accepted);
+  const result = decode(evidence, ledger, act(accepted, { kind: 'rename', name: null, priorQuoteId: proposal.quoteId }));
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(result.choices.map(choice => choice.kind), ['retract', 'agree']);
+  const good = parse(`その名前にしよう。\n##撤回 ${quoteId(accepted)} ${b} ナイト\n##合意 ${quoteId(accepted)} ${b} ${name}`);
+  assert.deepEqual(validateV40NamingPublication(result.choices, good), []);
+  const selected = publishedNamingChoices(result.choices, good.recordedNaming);
+  assert.equal(selected.length, 2);
+  assert.equal(currentNamingAgreement(applyNamingChoices(ledger, selected, 7), b)?.proposal.name, name);
+  for (const report of good.recordedNaming!) {
+    assert.deepEqual(publishedNamingChoices(result.choices, [report]), []);
+  }
+});
+
+test('v40: an omitted or contradictory naming report is detected before publication', () => {
+  const choices = decode(evidenceOf(offer), emptyNamingLedger(), act(offer)).choices;
+  assert.deepEqual(validateV40NamingPublication(choices, parse('いい名前だと思う。')), ['missing_adoption:' + source.quoteId]);
+  assert.deepEqual(validateV40NamingPublication(choices, parse(`「馬」にしよう。\n##採用 ${source.quoteId} ${b} 馬`)), ['mismatched_adoption:' + source.quoteId]);
+  assert.deepEqual(validateV40NamingPublication(choices, parse(`決まり。\n##採用 ${source.quoteId} ${b} ${name}\n##見送り ${source.quoteId}`)), ['adoption_and_decline:' + source.quoteId]);
+});
+
+test('v40: two ambiguous adoptions remain pending instead of selecting by array order', () => {
+  const second = human(2, 'もう一つは「月」でどう？');
+  const evidence = buildEvidenceTable({ publicTurns: [offer, second] });
+  // Both are current public human turns when the input is buffered before a reply.
+  const result = decode(evidence, emptyNamingLedger(), act(offer), act(second, { name: '月', figureId: a }));
+  assert.ok(result.rejected.some(row => row.reason === 'multiple_adoptions'));
+  assert.deepEqual(result.choices.map(choice => choice.kind), ['keep_human_proposal', 'keep_human_proposal']);
+});
+
+function generationContext(evidence: EvidenceTable, turns: readonly PublicTurn[], ledger: NamingLedger): GenerationContext {
+  return { task: '図形の共同命名', publicTurns: turns, agreedFixes: true, participantV40: true,
+    own: { ownImage, ownAnchors: anchors }, observationMemo,
+    comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo), naming: ledger,
+    recognition: { status: 'unavailable', evidence },
+    v38: { variant: V38_DEFAULT_VARIANT, orientation: 'same', participantV39: true },
+    visualSummary: { target: { figures: [b], center: b, comparisonFigures: [a] },
+      observations: [{ figureId: b, shapeFacts: ['尖りが二つ'], uncertain: [] }], assessmentStatus: 'ok', omittedEvidence: false } };
+}
+
+test('v40: both conditions preserve the shared effort instructions and send only the selected visual summary', () => {
+  const { choices } = decode(renameEvidence, named, act(renameTurn, { kind: 'rename' }));
+  const context = generationContext(renameEvidence, [oldAi, oldHuman, ai(4, '決まり。'), renameTurn], named);
+  const plan: TrialPlan = { root: { kind: 'stay' }, requests: noRequests, arrival: null, replies: [], confirmDirection: false,
+    waitingIssueCount: 0, revisitOpportunity: false, naming: choices, parentCoverage: [], close: 'continue', issues: [] };
+  const requests = ['repair-first', 'bypass-enabled'].map(strategy => captureGeneration(context, projectExecution(plan, strategy as 'repair-first' | 'bypass-enabled').execution));
+  assert.deepEqual(requests[0].messages, requests[1].messages);
+  assert.equal(requests[0].messages[0].content, V40_PARTICIPANT_INSTRUCTIONS);
+  assert.ok(V40_PARTICIPANT_INSTRUCTIONS.includes('そのために、できるだけ少ないやり取りで互いの見え方を伝え合い、説明する側と理解する側の双方の負担を抑えてください。'));
+  assert.ok(V40_PARTICIPANT_INSTRUCTIONS.includes('詳しく説明すれば伝わりやすくなるとは限りません。一度に多くの情報を伝えると、かえって相手の理解の負担になります。'));
+  assert.match(V40_GAP_INSTRUCTIONS, /普通の情報質問.*だけでは修復の対象にしません/);
+  const payload = JSON.parse(String(requests[0].messages.filter(message => message.role === 'user').at(-1)!.content));
+  assert.deepEqual(payload.自側の観察, context.visualSummary);
+  assert.equal(payload.自側の比較, undefined);
+  assert.equal(payload.相手の案の採用.採用できる案[0].名称範囲.name, name);
+  assert.equal(payload.相手の案の採用.採用できる案[0].名称変更.旧名称, 'ナイト');
+  assert.match(payload.相手の案の採用.申告, /必ず同じ応答に採用の私用行/);
+  const legacy = captureGeneration({ ...context, participantV40: undefined }, projectExecution(plan, 'repair-first').execution);
+  assert.notEqual(legacy.messages[0].content, V40_PARTICIPANT_INSTRUCTIONS);
+  const legacyPayload = JSON.parse(String(legacy.messages.filter(message => message.role === 'user').at(-1)!.content));
+  assert.ok(legacyPayload.自側の比較);
+});

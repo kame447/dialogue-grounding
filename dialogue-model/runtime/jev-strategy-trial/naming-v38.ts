@@ -1,5 +1,5 @@
 import type { ChoiceQuestion } from '../local-grounding/jev-local-test.ts';
-import type { FigureId } from '../v26/contract.ts';
+import type { AgreementMode, FigureId } from '../v26/contract.ts';
 import type { EvidenceTable, QuoteId, QuoteRef } from './evidence.ts';
 import { buildHumanProposalMenu, currentNamingAgreement, nameKey } from './naming.ts';
 import type { HumanProposalChoice, NamingChoice, NamingLedger } from './naming.ts';
@@ -8,15 +8,162 @@ import type { readTrialGeneration } from './generation.ts';
 import { buildParentCoverageBasis } from './memory.ts';
 import type { TrialMemory, TrialUpdates } from './memory.ts';
 
+export type HumanNameSpan = Readonly<{ start: number; end: number; name: string }>;
+/** Previous reading, retained with the later public evidence that corrected it. */
+export type HumanNameCorrection = Readonly<{
+  quoteId: QuoteId;
+  figureId: FigureId | null;
+  span: HumanNameSpan | null;
+}>;
+
 /** Absolute, half-open UTF-16 offsets in the public turn. A quote may still be a proposal without a known name or figure. */
 export type HumanNameSource = Readonly<{
   quoteId: QuoteId;
   proposedBy: 'human';
   figureId: FigureId | null;
-  span: Readonly<{ start: number; end: number; name: string }> | null;
+  span: HumanNameSpan | null;
   /** Later human citation identifying the same name. The proposal keeps its original source. */
   correctedBy?: QuoteId;
+  corrections?: readonly HumanNameCorrection[];
 }>;
+
+/** Meaning is selected by the visual model. Offsets and provenance are checked in code. */
+export type SemanticNamingAct = Readonly<{
+  kind: 'propose' | 'reconfirm' | 'correct' | 'rename' | 'withdraw' | 'accept' | 'construal' | 'lookup';
+  quoteId: QuoteId;
+  name: string | null;
+  figureId: FigureId | null;
+  priorQuoteId?: QuoteId;
+  handling: 'keep' | 'adopt';
+  mode?: AgreementMode;
+  correctReferent?: true;
+}>;
+
+export const V40_NAMING_INSTRUCTIONS = [
+  '見立ての説明（construal）、名前を尋ねること（lookup）、命名案（propose）、以前の案の再確認（reconfirm）、抽出や対象の訂正（correct）、同じ図形の名称変更（rename）、取り下げ（withdraw）、AIの案への相手の受諾（accept）を区別してください。',
+  'name は呼び名の修飾語を含む全体を公開引用からそのまま抜き出します。「首下げた馬」を「馬」に縮めません。文字位置は数えません。名前が繰り返されていない再確認・受諾では name を null にし、元の案を priorQuoteId で指定します。',
+  'priorQuoteId は再確認・訂正する保留中の人の案、または相手が受諾するAIの提案を指します。新しい命名案には付けません。新しい名称変更の案には現在の引用を使い、古い合意を priorQuoteId に入れる必要はありません。保留中の名称変更案への再確認には rename とその案の priorQuoteId を使えます。',
+  '対象を取り違えていた訂正では correctReferent を true にし、後の公開発話の根拠から対象を選び直してください。比較に出された図形と今名前を付ける図形を区別してください。既に名前がある別の図形への付け替えは名称変更とはしません。',
+  'handling が adopt の案は今回採るという判断です。名前の採否を尋ねられ、同じ対象と呼び名を共有できていれば、まだAIが返事していないことを保留の理由にしません。対象が不明なら keep にします。一回の発話で採用する人の案は一つまでです。',
+].join('\n');
+
+function literalNameSpan(quote: QuoteRef, name: string): HumanNameSpan | null {
+  if (!name.trim() || name.length > 200) return null;
+  const at = quote.text.indexOf(name);
+  if (at < 0 || at !== quote.text.lastIndexOf(name) ||
+      !textBoundary(quote.text, at) || !textBoundary(quote.text, at + name.length)) return null;
+  return { start: quote.start + at, end: quote.start + at + name.length, name };
+}
+
+/** Decode only named semantic acts, never a whole-board matrix of naming choices. */
+export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedger, figures: readonly FigureId[],
+  acts: readonly SemanticNamingAct[]): Readonly<{ choices: readonly NamingChoice[]; rejected: readonly { index: number; reason: string }[] }> {
+  const choices: NamingChoice[] = [];
+  const rejected: { index: number; reason: string }[] = [];
+  const pending = new Set(ledger.unadoptedHumanProposalQuoteIds);
+  const seen = new Set<QuoteId>();
+  const reject = (index: number, reason: string) => rejected.push({ index, reason });
+  for (const [index, act] of acts.entries()) {
+    if (!act || !['propose', 'reconfirm', 'correct', 'rename', 'withdraw', 'accept', 'construal', 'lookup'].includes(act.kind) ||
+        !['keep', 'adopt'].includes(act.handling) || act.name !== null && typeof act.name !== 'string' ||
+        act.figureId !== null && !figures.includes(act.figureId) ||
+        act.mode !== undefined && !['full', 'practical', 'elimination'].includes(act.mode) ||
+        act.correctReferent !== undefined && act.correctReferent !== true) {
+      reject(index, 'invalid_act'); continue;
+    }
+    const quote = evidence.quotes[act.quoteId];
+    if (!quote || quote.speaker !== 'human' || !evidence.currentHuman.includes(quote.id)) {
+      reject(index, 'missing_current_human_evidence'); continue;
+    }
+    if (act.kind === 'construal' || act.kind === 'lookup') continue;
+    const original = act.priorQuoteId && ledger.humanSources?.find(source => source.quoteId === act.priorQuoteId);
+    const previousQuote = original && evidence.quotes[original.quoteId];
+    const agreement = act.figureId && currentNamingAgreement(ledger, act.figureId);
+    const mode = act.mode ?? 'full';
+
+    if (act.kind === 'withdraw') {
+      if (original && pending.has(original.quoteId)) {
+        if (!previousQuote || quote.turn <= previousQuote.turn) { reject(index, 'invalid_proposal_order'); continue; }
+        choices.push({ kind: 'drop_human_proposal', quoteId: original.quoteId });
+      } else if (agreement && quote.turn > agreement.turn &&
+          (!act.priorQuoteId || act.priorQuoteId === agreement.proposal.quoteId) &&
+          (act.name === null || nameKey(act.name) === nameKey(agreement.proposal.name))) {
+        choices.push({ kind: 'retract', figureId: agreement.proposal.figureId, agreement, evidenceQuoteId: quote.id });
+      } else reject(index, 'unknown_withdrawal');
+      continue;
+    }
+
+    if (act.kind === 'accept' || act.kind === 'rename' && act.priorQuoteId && !original) {
+      const candidates = ledger.proposals.filter(proposal => proposal.proposedBy === 'ai' &&
+        (!act.priorQuoteId || proposal.quoteId === act.priorQuoteId) &&
+        (act.figureId === null || proposal.figureId === act.figureId) &&
+        (act.name === null || nameKey(proposal.name) === nameKey(act.name)));
+      const proposal = candidates.length === 1 ? candidates[0] : undefined;
+      const source = proposal && evidence.quotes[proposal.quoteId];
+      if (!proposal || !source || source.speaker !== 'ai' || source.turn >= quote.turn ||
+          !source.text.includes(proposal.name)) { reject(index, 'ambiguous_ai_proposal'); continue; }
+      if (act.handling === 'keep') continue;
+      const current = currentNamingAgreement(ledger, proposal.figureId);
+      if (current && nameKey(current.proposal.name) === nameKey(proposal.name)) continue;
+      if (current && act.kind !== 'rename') { reject(index, 'rename_required'); continue; }
+      if (current) choices.push({ kind: 'retract', figureId: proposal.figureId, agreement: current, evidenceQuoteId: quote.id });
+      choices.push({ kind: 'agree', figureId: proposal.figureId, proposal, evidenceQuoteId: quote.id, mode });
+      continue;
+    }
+
+    let source: HumanNameSource;
+    if (act.kind === 'reconfirm' || act.kind === 'correct' || act.kind === 'rename' && original) {
+      if (!original || !previousQuote || !pending.has(original.quoteId) || quote.turn <= previousQuote.turn) {
+        reject(index, 'unknown_pending_proposal'); continue;
+      }
+      const span = act.name === null ? original.span : literalNameSpan(previousQuote, act.name);
+      if (act.name !== null && (!span || !literalNameSpan(quote, act.name))) {
+        reject(index, 'name_not_cited_in_original_and_current'); continue;
+      }
+      const figureId = act.figureId ?? original.figureId;
+      const changedFigure = original.figureId !== null && figureId !== original.figureId;
+      if (changedFigure && act.correctReferent !== true) { reject(index, 'referent_correction_required'); continue; }
+      const changedSpan = JSON.stringify(span) !== JSON.stringify(original.span);
+      source = { ...original, figureId, span,
+        ...(changedSpan && act.name !== null && { correctedBy: quote.id }),
+        ...((changedSpan || figureId !== original.figureId) && { corrections: [
+          ...original.corrections ?? [], { quoteId: quote.id, figureId: original.figureId, span: original.span },
+        ] }),
+      };
+    } else {
+      if (act.priorQuoteId) { reject(index, 'unexpected_previous_proposal'); continue; }
+      const span = act.name !== null && literalNameSpan(quote, act.name);
+      if (!span) { reject(index, 'name_not_uniquely_cited'); continue; }
+      source = { quoteId: quote.id, proposedBy: 'human', figureId: act.figureId, span };
+    }
+
+    if (seen.has(source.quoteId)) { reject(index, 'duplicate_proposal_act'); continue; }
+    seen.add(source.quoteId);
+    const keep: HumanProposalChoice = { kind: 'keep_human_proposal', quoteId: source.quoteId, source };
+    if (act.handling === 'keep' || !source.figureId || !source.span) { choices.push(keep); continue; }
+    const current = currentNamingAgreement(ledger, source.figureId);
+    if (current) {
+      if (nameKey(current.proposal.name) === nameKey(source.span.name)) {
+        choices.push({ ...keep, related: { relation: 'same', basis: 'agreement', figureId: source.figureId } });
+        continue;
+      }
+      if (act.kind !== 'rename') { choices.push(keep); reject(index, 'rename_required'); continue; }
+      if (quote.turn <= current.turn) { choices.push(keep); reject(index, 'invalid_rename_order'); continue; }
+      choices.push({ kind: 'retract', figureId: source.figureId, agreement: current, evidenceQuoteId: quote.id });
+    } else if (act.kind === 'rename') { choices.push(keep); reject(index, 'missing_agreement_to_rename'); continue; }
+    choices.push({ kind: 'adopt_human_proposal', quoteId: source.quoteId, source, mode });
+  }
+  // The publication format supports one adoption. Retain all offers instead of choosing one by array order.
+  if (choices.filter(choice => choice.kind === 'adopt_human_proposal').length > 1) {
+    const renamed = new Set(choices.flatMap(choice => choice.kind === 'adopt_human_proposal' && choice.source?.figureId
+      ? [choice.source.figureId] : []));
+    rejected.push({ index: -1, reason: 'multiple_adoptions' });
+    return { choices: choices.flatMap((choice): NamingChoice[] => choice.kind === 'adopt_human_proposal'
+      ? [{ kind: 'keep_human_proposal', quoteId: choice.quoteId, source: choice.source }]
+      : choice.kind === 'retract' && renamed.has(choice.figureId) ? [] : [choice]), rejected };
+  }
+  return { choices, rejected };
+}
 
 type Take = (field: string) => string;
 const blockSize = 100;
@@ -68,6 +215,20 @@ export function validHumanSources(ledger: NamingLedger, figures: readonly string
       if (!span || typeof source.correctedBy !== 'string') return false;
       const later = resolve?.(source.correctedBy);
       if (resolve && (!quote || later?.speaker !== 'human' || later.turn <= quote.turn || !later.text.includes(span.name))) return false;
+    }
+    if (source.corrections !== undefined) {
+      if (!Array.isArray(source.corrections)) return false;
+      let previousTurn = quote?.turn ?? -1;
+      for (const correction of source.corrections) {
+        if (typeof correction?.quoteId !== 'string' || correction.figureId !== null && !figures.includes(correction.figureId)) return false;
+        const later = resolve?.(correction.quoteId), old = correction.span;
+        if (resolve && (!quote || later?.speaker !== 'human' || later.turn <= quote.turn || later.turn < previousTurn)) return false;
+        if (later) previousTurn = later.turn;
+        if (old !== null && (!Number.isInteger(old?.start) || !Number.isInteger(old?.end) || old.start < 0 || old.start >= old.end ||
+            typeof old.name !== 'string' || !old.name.trim() || quote &&
+            (old.start < quote.start || old.end > quote.end || !textBoundary(quote.text, old.start - quote.start) ||
+              !textBoundary(quote.text, old.end - quote.start) || quote.text.slice(old.start - quote.start, old.end - quote.start) !== old.name))) return false;
+      }
     }
     known.add(source.quoteId);
   }

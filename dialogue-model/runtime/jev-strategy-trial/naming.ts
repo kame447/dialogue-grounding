@@ -63,6 +63,8 @@ export function namingSourceIds(ledger: NamingLedger): readonly QuoteId[] {
     ...ledger.agreements.flatMap(({ proposal, evidenceQuoteId }) => [proposal.quoteId, evidenceQuoteId]),
     ...ledger.withdrawals.map(({ evidenceQuoteId }) => evidenceQuoteId),
     ...ledger.unadoptedHumanProposalQuoteIds ?? [],
+    ...(ledger.humanSources?.flatMap(source => [source.quoteId, ...(source.correctedBy ? [source.correctedBy] : []),
+      ...(source.corrections?.map(correction => correction.quoteId) ?? [])]) ?? []),
   ])];
 }
 
@@ -228,15 +230,25 @@ export function publishedNamingChoices(choices: readonly NamingChoice[], reports
     if (!rows.some(row => row.kind === report.kind && row.quoteId === report.quoteId && nameKey(row.name) === nameKey(report.name))) rows.push(report);
     byFigure.set(report.figure, rows);
   }
-  const committed = new Set<FigureId>();
+  const committed = new Set<string>();
   return choices.filter(choice => {
     if (choice.kind !== 'agree' && choice.kind !== 'retract') return true;
     const rows = byFigure.get(choice.figureId);
-    const report = rows?.length === 1 ? rows[0] : undefined;
+    const paired = choices.filter(other => (other.kind === 'agree' || other.kind === 'retract') && other.figureId === choice.figureId);
+    const replacing = paired.length === 2 && paired.some(other => other.kind === 'agree') && paired.some(other => other.kind === 'retract');
+    // Accepting a replacement AI proposal commits its withdrawal and agreement together.
+    const validPair = replacing && rows?.length === 2 && paired.every(other => {
+      if (other.kind !== 'agree' && other.kind !== 'retract') return false;
+      const name = other.kind === 'agree' ? other.proposal.name : other.agreement.proposal.name;
+      return rows.some(row => row.kind === other.kind && row.quoteId === other.evidenceQuoteId && nameKey(row.name) === nameKey(name));
+    });
+    const report = replacing ? validPair ? rows!.find(row => row.kind === choice.kind) : undefined
+      : rows?.length === 1 ? rows[0] : undefined;
     const name = choice.kind === 'agree' ? choice.proposal.name : choice.agreement.proposal.name;
-    if (!report || committed.has(choice.figureId) || report.kind !== choice.kind ||
+    const key = choice.figureId + ':' + choice.kind;
+    if (!report || committed.has(key) || report.kind !== choice.kind ||
         report.quoteId !== choice.evidenceQuoteId || nameKey(report.name) !== nameKey(name)) return false;
-    committed.add(choice.figureId);
+    committed.add(key);
     return true;
   });
 }
@@ -279,7 +291,12 @@ export function applyNamingChoices(ledger: NamingLedger, choices: readonly Namin
 }
 
 export function availableHumanAdoptionFigures(figures: readonly FigureId[], prior: NamingLedger, next: NamingLedger): readonly FigureId[] {
-  return figures.filter(figureId => !currentNamingAgreement(prior, figureId) && !currentNamingAgreement(next, figureId));
+  return figures.filter(figureId => {
+    if (currentNamingAgreement(next, figureId)) return false;
+    const previous = currentNamingAgreement(prior, figureId);
+    return !previous || next.withdrawals.some(({ agreement }) => agreement.turn === previous.turn &&
+      proposalKey(agreement.proposal) === proposalKey(previous.proposal));
+  });
 }
 
 export function recordHumanProposalChoices(input: Readonly<{

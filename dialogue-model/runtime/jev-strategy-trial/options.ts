@@ -127,6 +127,14 @@ export const newIssueAspectChoices = choiceSet<IssueAspect>(
 );
 
 export type GapSource = "explicit" | "suspected";
+
+/** The visual judgment stage distinguishes a missing answer from a mismatch between the participants. */
+export const V40_GAP_INSTRUCTIONS = [
+  "表象のずれは、対象・特徴・見立て・呼び名について、相手の発話系列と自分の見え方や理解に食い違いが示される、または具体的に疑われることです。",
+  "普通の情報質問、説明の続き、名前の採否の質問、単にまだ聞いていない情報、個人的な確信不足だけでは修復の対象にしません。直接答えればよい問いと、相手との理解のずれを区別してください。",
+  "明示的な否定がなくても、同じ対象と思っている候補や特徴の対応に具体的な食い違いがあれば、ずれの可能性として扱えます。自分側の画像と公開の根拠を挙げ、材料が省略されたことを不一致や解消の根拠にしないでください。",
+  "同じ図形だと共有できていれば、見立ての違いだけで別の図形の取り違えとはしません。違いが課題の進行に何を妨げるか、今調べる手掛かりがあるかを別々に判断してください。",
+].join("\n");
 /**
  * Unspoken gaps are the AI's own noticing against its own observations. A plain word search, small talk or a
  * partner's single, matching description is not a gap.
