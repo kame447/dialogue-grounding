@@ -36,12 +36,17 @@ const list = (check: Check): Check => value => {
   return true;
 };
 const ids = nullable(list(id));
-const cell = object({
-  runId: id, table: one("reference"), caseId: id, repetition: count, plannedCell: id,
-  e: one("c_v1", "c3_29812452"), n: one("next_532a5550", "next_6302ca9b"), g: one("intro_532a5550", "intro_f71e611b"),
-  profileSha256: value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value),
-  strategy: one("bypass-enabled", "repair-first"), inputId: id, boardId: id,
-} satisfies Schema<ComboCell>);
+function cellFor(table: ComboCell["table"], e: ComboCell["e"], n: ComboCell["n"], g: ComboCell["g"]) {
+  return object({
+    runId: id, table: one(table), caseId: id, repetition: count, plannedCell: id,
+    e: one("c_v1", e), n: one("next_532a5550", n), g: one("intro_532a5550", g),
+    profileSha256: value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value),
+    strategy: one("bypass-enabled", "repair-first"), inputId: id, boardId: id,
+  } satisfies Schema<ComboCell>);
+}
+const reference = cellFor("reference", "c3_29812452", "next_6302ca9b", "intro_f71e611b");
+const proposed = cellFor("proposed", "split_r1", "next_r1", "intro_r1");
+const cell: Check = value => reference(value) || proposed(value);
 const key = { cell, eventId: id, requestSeq: count, phase: one(...EXTRACTION_PHASES) };
 const extraction = object({
   ...key, turn: positive, speaker, targetLength: count, keptTurns: measured, omittedTurns: measured,

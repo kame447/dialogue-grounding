@@ -27,6 +27,21 @@ function freeze<T>(value: T): T {
 // JSON.stringify preserves the registered fragment order, including nested keys.
 const digest = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 
+function requireProposedText() {
+  // Resolve even the disabled axes before admitting any row, including 000.
+  comboSystem("split_r1");
+  const next = COMBO_NEXT_TEXT.next_r1;
+  const generation = COMBO_GENERATION_TEXT.intro_r1;
+  const fields = [next?.before, next?.after].flatMap(part =>
+    [part?.delegate, part?.humanSelects, part?.unspecified, part?.criteria]);
+  fields.push(next?.plan?.noDestination, next?.plan?.withCandidates, next?.plan?.withoutCandidates,
+    generation?.intro, generation?.repair);
+  if (next?.version !== "next_r1" || generation?.version !== "intro_r1" ||
+      fields.some(value => typeof value !== "string" || !value.trim())) {
+    throw new TypeError("invalid_combo_text");
+  }
+}
+
 export function resolveComboProfile(id: ComboId, own: CandidateTurnRuntimeOptions["own"],
   observeDecode: ComboObserveDecode): ComboProfile {
   if (!id || Object.getPrototypeOf(id) !== Object.prototype || Reflect.ownKeys(id).length !== 2 ||
@@ -34,12 +49,14 @@ export function resolveComboProfile(id: ComboId, own: CandidateTurnRuntimeOption
     throw new TypeError("invalid_combo_id");
   }
   const { table, bits } = id;
-  if (table !== "reference" || typeof bits !== "string" || !/^[01]{3}$/u.test(bits)) {
+  if ((table !== "reference" && table !== "proposed") || typeof bits !== "string" || !/^[01]{3}$/u.test(bits)) {
     throw new TypeError("unregistered_combo_id");
   }
-  const e = bits[0] === "1" ? "c3_29812452" : "c_v1";
-  const n = bits[1] === "1" ? "next_6302ca9b" : "next_532a5550";
-  const g = bits[2] === "1" ? "intro_f71e611b" : "intro_532a5550";
+  const proposed = table === "proposed";
+  if (proposed) requireProposedText();
+  const e = bits[0] === "0" ? "c_v1" : proposed ? "split_r1" : "c3_29812452";
+  const n = bits[1] === "0" ? "next_532a5550" : proposed ? "next_r1" : "next_6302ca9b";
+  const g = bits[2] === "0" ? "intro_532a5550" : proposed ? "intro_r1" : "intro_f71e611b";
   const next = COMBO_NEXT_TEXT[n], generation = COMBO_GENERATION_TEXT[g];
   if (!next || next.version !== n || !generation || generation.version !== g) throw new TypeError("invalid_combo_text");
   const text = freeze(structuredClone({ next, generation }));
