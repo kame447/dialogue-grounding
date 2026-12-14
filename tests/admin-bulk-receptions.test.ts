@@ -62,7 +62,7 @@ function fixture() {
     },
     async version() { return { version: counter.toString(16).padStart(64, '0'), newPending: null }; },
   };
-  const deps: AdminDeps = { token: TOKEN, limiter: { async limit() { return { success: allowed }; } },
+  const deps: AdminDeps = { token: TOKEN, participantDialogueProfile: 'participant_dialogue_v36_jev_strategy', limiter: { async limit() { return { success: allowed }; } },
     async listPage() { return { items: [], next: null }; }, async getSummary() { return null; }, async getRecord() { return null; },
     async deleteRecord() {}, async audit() { return []; }, summarizeLatency, receptions };
   return { deps, rows, writes, find, change() { counter++; }, setProtocol(next: ReceptionProtocolStatus) { protocol = next; counter++; },
@@ -146,7 +146,7 @@ test('the live list offers a selection box only where the row form offers the ac
   // The row cell styles its labels as grids, so the hidden rule for the boxes must be more specific than `.ops label`.
   assert.match(ADMIN_CSS, /#reception-list \.pick\{display:none\}/u);
   // Without the live list there is no script, so neither the panel nor the boxes are rendered.
-  const plain = renderReceptions(structuredClone(f.rows), null, ORDERS, null, true);
+  const plain = renderReceptions(structuredClone(f.rows), null, ORDERS, null, true, 0, f.deps.participantDialogueProfile);
   assert.doesNotMatch(plain, /reception-bulk|data-pick/u);
 });
 
@@ -173,7 +173,7 @@ test('bulk approval: explicit orders (shared and per reception), displayed revis
   assert.ok(c.row(1)!.classList.contains('picked'));
   c.click('[data-do="review"]');
   assert.equal(c.stage(), 'review');
-  assert.equal(c.text('lead'), '次の2件を、プロトコル revision 7 で許可します。');
+  assert.equal(c.text('lead'), '次の2件を、プロトコル revision 7、v36_jev_strategy（revision 0）で許可します。');
   assert.deepEqual(c.items(), ['synthetic-001選んでくださいrepair-first → bypass-enabledbypass-enabled → repair-first',
     id(3).slice(0, 8) + '選んでくださいrepair-first → bypass-enabledbypass-enabled → repair-first']);
   // No implicit order: nothing is chosen until the researcher chooses.
@@ -190,8 +190,8 @@ test('bulk approval: explicit orders (shared and per reception), displayed revis
     assert.equal(post.init.headers!.Accept, 'application/json');
     assert.equal(post.init.headers!['Content-Type'], 'application/x-www-form-urlencoded');
   }
-  assert.deepEqual(form(c.posts()[0].init.body), { expectedRevision: '1', protocolId: PROTOCOL, protocolRevision: '7', protocolSha256: SHA, order: '1', confirm: 'synthetic-001' });
-  assert.deepEqual(form(c.posts()[1].init.body), { expectedRevision: '1', protocolId: PROTOCOL, protocolRevision: '7', protocolSha256: SHA, order: '0', confirm: id(3).slice(0, 8) });
+  assert.deepEqual(form(c.posts()[0].init.body), { expectedRevision: '1', protocolId: PROTOCOL, protocolRevision: '7', protocolSha256: SHA, dialogueProfileRevision: '0', order: '1', confirm: 'synthetic-001' });
+  assert.deepEqual(form(c.posts()[1].init.body), { expectedRevision: '1', protocolId: PROTOCOL, protocolRevision: '7', protocolSha256: SHA, dialogueProfileRevision: '0', order: '0', confirm: id(3).slice(0, 8) });
   assert.deepEqual(f.writes.map(w => [w.op, w.id, (w.input as { order: number }).order]), [['approve', id(1), 1], ['approve', id(3), 0]]);
   assert.equal(f.find(id(2))!.status, 'pending', 'an unselected reception is never approved');
   assert.equal(c.text('progress'), '終了：成功 2件');
@@ -204,13 +204,27 @@ test('bulk approval: explicit orders (shared and per reception), displayed revis
   c.click('[data-do="close"]'); assert.equal(c.stage(), 'idle');
 });
 
-const v38 = { ...ORDERS, dialogueProfile: { revision: 1, value: 'participant_dialogue_v38_jev_strategy', savedAt: old } } as const;
-const reset = { ...ORDERS, dialogueProfile: { revision: 2, value: 'default', savedAt: old } } as const;
+const v39 = { ...ORDERS, dialogueProfile: { revision: 1, value: 'participant_dialogue_v39_jev_strategy', savedAt: old } } as const;
+const reset = { ...ORDERS, dialogueProfile: { revision: 2, value: 'participant_dialogue_v36_jev_strategy', savedAt: old } } as const;
+
+test('legacy settings suppress approval only and saved rows show their own version', () => {
+  const f = fixture();
+  f.rows[3].plan!.participantDialogueProfile = 'participant_dialogue_v38_jev_strategy';
+  for (const value of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy'] as const) {
+    const html = renderReceptions(f.rows, null, ORDERS, { version: SHA, since: old }, true, 0,
+      f.deps.participantDialogueProfile, { value, revision: 1, savedAt: old });
+    assert.ok(html.includes('href="/admin/reception-settings">受付の設定で v36 か v39 を選んでください'));
+    assert.doesNotMatch(html, /\/approve"|data-pick="approve"/u);
+    assert.ok(html.includes('/cancel"') && html.includes('/force-end"'));
+    assert.ok(html.includes('repair-first → bypass-enabled<br>v38_jev_strategy'));
+    assert.doesNotMatch(html, /<br>v36_jev_strategy/u);
+  }
+});
 
 test('bulk approval keeps the displayed revision across a reset to v36 between requests', async () => {
   const f = fixture();
   f.deps.participantDialogueProfile = 'participant_dialogue_v36_jev_strategy';
-  f.setProtocol(v38);
+  f.setProtocol(v39);
   const c = await client(f);
   const responses: Response[] = [];
   c.reply(async (url, init) => {
@@ -223,6 +237,7 @@ test('bulk approval keeps the displayed revision across a reset to v36 between r
   c.click('[data-start="approve"]'); c.pick(1); c.pick(2); c.click('[data-do="review"]');
   c.choose(c.panel.querySelector('[data-field="shared"]') as FakeElement, '0');
   await c.run();
+  assert.match(c.text('lead'), /v39_jev_strategy（revision 1）/u);
   assert.deepEqual(c.posts().map(r => form(r.init.body).dialogueProfileRevision), ['1', '1']);
   assert.deepEqual(responses.map(r => r.status), [200, 409]);
   assert.deepEqual(await responses[1].json(), { error: 'protocol_changed' });
@@ -233,7 +248,7 @@ test('bulk approval keeps the displayed revision across a reset to v36 between r
 
 test('live refresh keeps a checked row but rejects a mixed dialogue revision before bulk approval', async () => {
   const f = fixture();
-  f.setProtocol(v38);
+  f.setProtocol(v39);
   const c = await client(f);
   c.click('[data-start="approve"]'); c.pick(1);
   f.setProtocol(reset);
@@ -244,6 +259,10 @@ test('live refresh keeps a checked row but rejects a mixed dialogue revision bef
   c.pick(2); c.click('[data-do="review"]');
   assert.equal(c.stage(), 'select');
   assert.match(c.text('problem'), /設定の版が異なります/u);
+  assert.deepEqual(c.posts(), []);
+  c.pick(2, false); c.click('[data-do="review"]');
+  assert.equal(c.stage(), 'review');
+  assert.match(c.text('lead'), /v39_jev_strategy（revision 1）/u);
   assert.deepEqual(c.posts(), []);
 });
 

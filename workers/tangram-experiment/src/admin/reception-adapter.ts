@@ -62,6 +62,8 @@ function project(r: Reception): ReceptionAdminRow {
   return { receptionId:r.receptionId, number:r.number, createdAt:r.createdAt, status:r.status, revision:r.revision,
     ...(r.termination ? { termination: r.termination } : {}),
     plan:r.plan ? { order:[...r.plan.order], rotationMode:effectiveRotationMode(r.plan, 0), betweenTrials:effectiveBetweenTrials(r.plan),
+      ...(r.plan.schemaVersion !== 'reception_plan_v1' && r.plan.participantDialogueProfile &&
+        { participantDialogueProfile: r.plan.participantDialogueProfile }),
       figureSets:r.plan.trials.map((_, index) => effectiveFigureSelection(r.plan!, index).setId ?? '') } : null,
     trials:r.trials.map(t => ({...t})),
     ...(r.plan && r.plan.schemaVersion !== 'reception_plan_v1' && r.plan.participantRuntimeProfile === PARTICIPANT_PRODUCTION_PROFILE &&

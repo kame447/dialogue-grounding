@@ -63,7 +63,7 @@ test('dialogue profile CAS is independent, preserves history, and changes the re
   assert.equal(Object.hasOwn(before, 'dialogueProfile'), false);
   assert.equal(Object.hasOwn(await list.protocol(), 'dialogueProfile'), false);
   const version = await list.version!(null);
-  const value = 'participant_dialogue_v38_jev_strategy';
+  const value = 'participant_dialogue_v39_jev_strategy';
   const first = await Promise.all([0, 1].map(() => port.saveDialogueProfile!({ expectedRevision: 0, value })));
   assert.deepEqual(first, [{ ok: true }, { ok: false, error: 'conflict' }]);
   const saved = await port.read();
@@ -79,25 +79,29 @@ test('dialogue profile CAS is independent, preserves history, and changes the re
   assert.notDeepEqual(await list.version!(null), version);
   assert.equal(settings.withDialogueProfileOverride(env, entry).PARTICIPANT_DIALOGUE_PROFILE, value);
   const snapshot = storage.snapshot();
-  for (const bad of ['v38', 'participant_dialogue_v35_jev_strategy', 'default ', null, true, undefined]) {
+  for (const bad of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy', 'v38', 'participant_dialogue_v35_jev_strategy', 'default ', null, true, undefined]) {
     assert.deepEqual(await index.saveReceptionDialogueProfile({ expectedRevision: 1, value: bad }), { ok: false, error: 'invalid' });
   }
   for (const bad of [undefined, null, { ...entry, extra: true }, { ...entry, value: 'invalid' }, { ...entry, revision: 0 }]) {
     assert.throws(() => settings.validateReceptionSettings({ protocol: null, mode: before.mode, dialogueProfile: bad }), broken);
   }
   assert.deepEqual(storage.snapshot(), snapshot);
-  assert.deepEqual(await port.saveDialogueProfile!({ expectedRevision: 1, value: 'default' }), { ok: true });
-  assert.equal(settings.withDialogueProfileOverride(env, (await port.read()).dialogueProfile), env);
+  assert.deepEqual(await port.saveDialogueProfile!({ expectedRevision: 1, value: 'participant_dialogue_v36_jev_strategy' }), { ok: true });
+  assert.deepEqual(settings.withDialogueProfileOverride(env, (await port.read()).dialogueProfile), env);
+  assert.equal(settings.withDialogueProfileOverride(env, { ...entry, value: 'default' }), env);
   assert.deepEqual(storage.raw.get('reception-dialogue-profile:rev:0000000001'), entry);
-  assert.equal(storage.raw.get('reception-dialogue-profile:rev:0000000002').value, 'default');
+  assert.equal(storage.raw.get('reception-dialogue-profile:rev:0000000002').value, 'participant_dialogue_v36_jev_strategy');
 });
 
 test('missing or inconsistent dialogue profile records never fall back to the environment', async () => {
   const current = 'reception-dialogue-profile:current', history = 'reception-dialogue-profile:rev:0000000001';
   for (const damage of [current, history, 'mismatch', 'invalid']) {
     const { index, storage } = fresh();
-    const value = 'participant_dialogue_v37_jev_strategy';
-    assert.deepEqual(await index.saveReceptionDialogueProfile({ expectedRevision: 0, value }), { ok: true, revision: 1 });
+    const value = 'participant_dialogue_v36_jev_strategy';
+    const legacy = { revision: 1, value: 'participant_dialogue_v37_jev_strategy', savedAt: new Date(0).toISOString() };
+    storage.set(current, legacy);
+    storage.set(history, legacy);
+    assert.deepEqual((await index.readReceptionSettings()).dialogueProfile, legacy);
     if (damage === current || damage === history) storage.remove(damage);
     else storage.set(current, { ...storage.raw.get(current), value: damage === 'invalid' ? 'unknown' : 'default' });
     await assert.rejects(index.readReceptionSettings(), broken);

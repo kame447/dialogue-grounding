@@ -18,7 +18,7 @@ import { createTrialV2, participantView, ROTATION_MODES } from '../../../../dial
 import { FIGURE_BANK, FIGURE_BANK_VERSION, FIGURE_SETS, FIGURE_SET_SIZE, SUPPORTED_FIGURE_COUNTS, validateResolvedFigureSelection } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import type { FigurePreset } from './figure-presets.ts';
 import { DEFAULT_ROTATION_MODE, ROTATION_CHOICES } from './rotation-choices.ts';
-import { effectiveDialogueProfile, receptionFigureCount, SELECTABLE_DIALOGUE_PROFILES, usesSupportedFigures } from './reception-settings.ts';
+import { effectiveDialogueProfile, selectableSetting, receptionFigureCount, SELECTABLE_DIALOGUE_PROFILES, usesSupportedFigures } from './reception-settings.ts';
 import { isParticipantDialogueProfile } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { BankFigure } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { ABSOLUTE_ROTATIONS, rotationMemoryEntry, rotationMemoryPin } from '../../../../dialogue-model/runtime/stimuli/rotation-memory.ts';
@@ -392,10 +392,11 @@ export type ReceptionLive = { version: string; since: string };
 export function renderReceptions(items: ReceptionAdminRow[], next: string | null, protocol: ReceptionProtocolStatus, live: ReceptionLive | null = null,
   forceEnd = false, unavailableCount = 0, participantDialogueProfile?: string,
   setting = protocol.configured ? protocol.dialogueProfile : undefined): string {
-  const dialogueVersion = effectiveDialogueProfile(participantDialogueProfile, setting);
-  const profileRevision = setting || dialogueVersion !== undefined ? setting?.revision ?? 0 : undefined;
+  const selected = selectableSetting(setting, participantDialogueProfile);
+  const profileRevision = selected?.revision;
+  const profileLabel = selected ? dialogueVersionLabel(selected.value) : '';
   const profileField = profileRevision === undefined ? '' :
-    `<input type="hidden" name="dialogueProfileRevision" value="${escapeHtml(profileRevision)}">`;
+    `<input type="hidden" name="dialogueProfileRevision" value="${escapeHtml(profileRevision)}" data-profile-label="${escapeHtml(profileLabel)}">`;
   const form = (entry: ReceptionAdminRow, action: 'approve' | 'cancel' | 'force-end') => {
     // No preselected order: the researcher chooses one, and the form carries the protocol version it was shown with.
     const choices = action === 'approve' && protocol.configured
@@ -419,7 +420,7 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
     ? `${protocol.mode}:${protocol.protocolId}:${protocol.revision}:${protocol.sha256}${profileRevision === undefined ? '' : ':' + profileRevision}`
     : `${protocol.mode}:none`;
   // A legacy implicit setting cannot make new receptions; approved receptions are unaffected.
-  const approvable = protocol.configured && protocol.mode !== 'off' && !protocol.legacyFigures;
+  const approvable = protocol.configured && protocol.mode !== 'off' && !protocol.legacyFigures && selected !== null;
   const td = (label: string, content: string, extra = '') => `<td data-label="${escapeHtml(label)}"${extra}>${content}</td>`;
   const rows = [...items].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending')).map(entry => {
     const unstarted = !entry.trials.some(trial => trial.recordId !== null || trial.recordDeleted);
@@ -443,9 +444,11 @@ export function renderReceptions(items: ReceptionAdminRow[], next: string | null
 ${participantRoleForm(`/admin/reception/${entry.receptionId}/participant-role`, recordIds)}</details>` : '';
     const bundle = recordIds.length && RECORD_ID.test(entry.receptionId)
       ? `<p><a href="/admin/reception/${entry.receptionId}/records.json">参加者の全試行をJSONで保存</a></p>` : '';
-    const rowKey = JSON.stringify([entry.revision, protocolKey, trials]);
+    const savedProfile = entry.plan?.participantDialogueProfile;
+    const savedLabel = savedProfile ? '<br>' + escapeHtml(dialogueVersionLabel(savedProfile)) : '';
+    const rowKey = JSON.stringify([entry.revision, protocolKey, profileLabel, savedProfile, trials]);
     return `<tr data-id="${escapeHtml(entry.receptionId)}" data-status="${escapeHtml(entry.status)}" data-created="${escapeHtml(entry.createdAt)}" data-key="${escapeHtml(rowKey)}">${td('受付番号', escapeHtml(entry.number ?? '未割当'))}${td('受付時刻', timeTag(entry.createdAt))}
-${td('状態', receptionBadge(entry.status) + (entry.termination ? ' ' + timeTag(entry.termination.at) : ''))}${td('条件順序', escapeHtml(entry.plan?.order.join(' → ') ?? ''))}
+${td('状態', receptionBadge(entry.status) + (entry.termination ? ' ' + timeTag(entry.termination.at) : ''))}${td('条件順序', escapeHtml(entry.plan?.order.join(' → ') ?? '') + savedLabel)}
 ${td('図形セット', escapeHtml(figureSetSummary(entry.plan?.figureSets ?? [])))}${td('回転', escapeHtml(entry.plan ? ROTATION_LABELS[entry.plan.rotationMode] ?? '' : ''))}${td('試行の間', escapeHtml(entry.plan ? BETWEEN_LABELS[entry.plan.betweenTrials] ?? '' : ''))}
 ${td('試行記録', trialLinks ? `<div class="reception-trials">${trialLinks}</div>${bundle}${bulk}` : '')}
 ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(entry, 'approve') : ''}${cancel ? form(entry, 'cancel') : ''}${end}${open}${usage}`, ' class="ops"')}</tr>`;
@@ -455,7 +458,8 @@ ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(e
 <div data-part="status">${protocol.configured ? `<p>プロトコル設定済み: ${escapeHtml(protocol.protocolId)} / revision ${escapeHtml(protocol.revision)}</p>`
     : '<p class="bad">プロトコルが未設定のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>'}
 ${protocol.configured && protocol.legacyFigures ? '<p class="bad">現在の設定は旧方式のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>' : ''}
-${profileRevision !== undefined ? `<p>新規受付の対話バージョン：${escapeHtml(dialogueVersionLabel(dialogueVersion))}</p>` : ''}
+${selected ? `<p>新規受付の対話バージョン：${escapeHtml(profileLabel)}</p>`
+    : '<p><a href="/admin/reception-settings">受付の設定で v36 か v39 を選んでください</a></p>'}
 ${protocol.mode === 'off' ? '<p>受付を使わない設定です。許可済みの受付は、計画どおり続けられます。</p>' : ''}</div>
 ${unavailableCount ? `<p data-part="incomplete" class="bad" role="status">受付 ${escapeHtml(unavailableCount)} 件の情報を取得できませんでした。${live ? '自動で再確認します。' : ''}</p>` : ''}
 ${items.length ? `<div class="wrap cards" data-part="table"><table><thead>${head(names)}</thead><tbody>${rows}</tbody></table></div>` : unavailableCount ? '' : '<p data-part="empty">受付はありません</p>'}
@@ -525,7 +529,9 @@ function renderPreparedObservations(view: SettingsView, status: PreparedObservat
 
 /** Researcher settings form. Unsaved settings preselect only the default rotation; saved settings preselect the current values. */
 export function renderSettings(view: SettingsView, observations?: PreparedObservationPoolStatus | null, presets?: readonly FigurePreset[], participantDialogueProfile?: string): string {
+  const selected = selectableSetting(view.dialogueProfile, participantDialogueProfile);
   const dialogueVersion = dialogueVersionLabel(effectiveDialogueProfile(participantDialogueProfile, view.dialogueProfile));
+  const selectionStatus = selected ? '' : view.dialogueProfile?.value === 'default' ? '（既定・要選択）' : '（要選択）';
   const p = view.protocol?.protocol;
   const current: Record<string, string> = p ? { seedPolicy: p.seedPolicy, referenceMemory: p.referenceMemory ? 'on' : 'off', betweenTrials: p.betweenTrials,
     rotationMode: p.rotationMode, receptionNumberFormat: p.receptionNumberFormat } : { rotationMode: DEFAULT_ROTATION_MODE };
@@ -563,9 +569,9 @@ ${presets === undefined ? '' : '<p><a href="/admin/figure-presets">図形プリ�
     `<label><input type="radio" name="${name}" value="${escapeHtml(value)}" required${mark(current[name] === value)}> ${escapeHtml(label)}</label>`).join('')}</fieldset>`;
   const status = view.protocol ? `<p class="state">revision ${escapeHtml(view.protocol.revision)}（${escapeHtml(view.protocol.savedAt)} に保存）</p>` : '<p class="bad">未設定のため、受付を許可できません</p>';
   return page('受付の設定', `${adminNav('/admin/reception-settings')}<h1>受付の設定</h1>
-<p class="muted">新規受付の対話バージョン：${escapeHtml(dialogueVersion)}</p>
+<p class="muted">新規受付の対話バージョン：${escapeHtml(dialogueVersion)}${selectionStatus}</p>
 <form method="post" action="/admin/reception-settings/dialogue-profile" class="actions"><input type="hidden" name="expectedRevision" value="${escapeHtml(view.dialogueProfile?.revision ?? 0)}">
-${SELECTABLE_DIALOGUE_PROFILES.map(value => `<button name="value" value="${escapeHtml(value)}">${value === 'default' ? '既定（環境変数）' : escapeHtml(dialogueVersionLabel(value))}</button>`).join(' ')}</form>
+${SELECTABLE_DIALOGUE_PROFILES.map(value => `<button name="value" value="${escapeHtml(value)}">${escapeHtml(dialogueVersionLabel(value))}</button>`).join(' ')}</form>
 <h2>受付モード</h2><p class="state">${escapeHtml(MODE_LABELS[view.mode.value])}</p>
 <p>受付は既定で使います。試行の開始には、プロトコルの保存と研究者の許可が必要です。</p>
 <form method="post" action="/admin/reception-settings/mode" class="actions"><input type="hidden" name="expectedRevision" value="${escapeHtml(view.mode.revision)}">

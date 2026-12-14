@@ -39,7 +39,7 @@ function fixture() {
     async approve(id: string, input: ReceptionApprovalInput): Promise<Result> { calls.push({ op: 'approve', args: [id, input] }); if (failure) throw failure; return result; },
     async cancel(id: string, input: { expectedRevision: number }): Promise<Result> { calls.push({ op: 'cancel', args: [id, input] }); if (failure) throw failure; return result; },
   };
-  const deps: AdminDeps & { receptions: typeof receptions } = { token: TOKEN, limiter: { async limit() { return { success: true }; } },
+  const deps: AdminDeps & { receptions: typeof receptions } = { token: TOKEN, participantDialogueProfile: 'participant_dialogue_v36_jev_strategy', limiter: { async limit() { return { success: true }; } },
     async listPage() { return { items: [], next: null }; }, async getSummary() { return null; }, async getRecord() { return null; },
     async deleteRecord() { calls.push({ op: 'deleteRecord', args: [] }); }, async audit() { return []; }, summarizeLatency, receptions };
   return { deps, calls, row, setProtocol(value: Protocol) { protocol = value; }, setResult(value: Result) { result = value; }, fail() { failure = new Error('PRIVATE upstream token and prompt'); } };
@@ -98,6 +98,17 @@ test('wrong Bearer/Basic are limited without port reads, and correct Basic reach
 test('approve and cancel require same origin before reading or mutating receptions', async () => {
   for (const action of ['approve', 'cancel']) for (const headers of [{ Origin: 'https://evil.test' }, { Origin: '' }, { Origin: ORIGIN, 'Sec-Fetch-Site': 'cross-site' }, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }] as Record<string,string>[]) {
     const f = fixture(); assert.equal((await handleAdmin(post(action, {}, headers), f.deps)).status, 403); assert.equal(f.calls.length, 0);
+  }
+});
+test('no saved selection and no v36 default keeps cancellation and links to settings instead of approval', async () => {
+  for (const profile of [undefined, 'participant_dialogue_v39_jev_strategy']) {
+    const f = fixture();
+    f.deps.participantDialogueProfile = profile;
+    const html = await (await handleAdmin(get(), f.deps)).text();
+    assert.ok(html.includes('href="/admin/reception-settings">受付の設定で v36 か v39 を選んでください</a>'));
+    assert.ok(!html.includes('/approve"'));
+    assert.ok(html.includes('/cancel"'));
+    assert.equal(mutations(f).length, 0);
   }
 });
 test('list has pending first, escaped values/cursors, configured order choices and record links', async () => {

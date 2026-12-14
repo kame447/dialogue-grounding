@@ -94,13 +94,28 @@ test('settings show the deployment dialogue version for new approvals without sa
   }
 });
 
+test('old settings remain visible and require an explicit choice even when default resolves to v36', async () => {
+  for (const value of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy'] as const) {
+    const f = fixture();
+    f.deps.participantDialogueProfile = 'participant_dialogue_v36_jev_strategy';
+    const port = f.deps.receptionSettings!;
+    const snapshot = await port.read();
+    port.read = async () => ({ ...snapshot, dialogueProfile: { value, revision: 7, savedAt: saved.savedAt } });
+    const html = await (await handleAdmin(get(), f.deps)).text();
+    const label = value === 'default' ? 'v36_jev_strategy（既定・要選択）' : value.slice('participant_dialogue_'.length) + '（要選択）';
+    assert.ok(html.includes('新規受付の対話バージョン：' + label));
+    assert.match(html, /dialogue-profile" class="actions"><input type="hidden" name="expectedRevision" value="7"/u);
+    assert.equal(writes(f).length, 0);
+  }
+});
+
 test('dialogue version buttons only submit an allowed profile and a single revision', async () => {
   const f = fixture('unsaved');
   const html = await (await handleAdmin(get(), f.deps)).text();
   const form = html.split('<form method="post" action="/admin/reception-settings/dialogue-profile" class="actions">')[1].split('</form>')[0];
   assert.match(form, /name="expectedRevision" value="0"/u);
   assert.doesNotMatch(form, /<select|checked|selected|<script/u);
-  const values = ['v36_jev_strategy', 'v37_jev_strategy', 'v38_jev_strategy'].map(label => 'participant_dialogue_' + label).concat('default');
+  const values = ['participant_dialogue_v36_jev_strategy', 'participant_dialogue_v39_jev_strategy'];
   assert.deepEqual([...form.matchAll(/<button name="value" value="([^"]+)">/gu)].map(m => m[1]), values);
   for (const value of values) {
     const response = await handleAdmin(post('dialogue-profile', 'expectedRevision=2&value=' + value), f.deps);
@@ -108,12 +123,15 @@ test('dialogue version buttons only submit an allowed profile and a single revis
     assert.equal(response.headers.get('Location'), '/admin/reception-settings');
     assert.deepEqual(writes(f).at(-1), { op: 'saveDialogueProfile', args: [{ expectedRevision: 2, value }] });
   }
-  const valid = 'expectedRevision=2&value=default';
-  for (const body of ['value=default', 'expectedRevision=-1&value=default', 'expectedRevision=0&value=on',
-    'expectedRevision=0&value=v38', valid + '&value=default', valid + '&expectedRevision=2', valid + '&x=1', valid + 'x'.repeat(4096)]) {
+  for (const value of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy']) {
+    assert.equal((await handleAdmin(post('dialogue-profile', 'expectedRevision=2&value=' + value), f.deps)).status, 400);
+  }
+  const valid = 'expectedRevision=2&value=' + values[1];
+  for (const body of ['value=' + values[1], 'expectedRevision=-1&value=' + values[1], 'expectedRevision=0&value=on',
+    'expectedRevision=0&value=v38', valid + '&value=' + values[0], valid + '&expectedRevision=2', valid + '&x=1', valid + 'x'.repeat(4096)]) {
     assert.equal((await handleAdmin(post('dialogue-profile', body), f.deps)).status, 400);
   }
-  assert.equal(writes(f).length, 4);
+  assert.equal(writes(f).length, 2);
   f.setResult({ ok: false, error: 'conflict' });
   assert.equal((await handleAdmin(post('dialogue-profile', valid), f.deps)).status, 409);
   f.fail();

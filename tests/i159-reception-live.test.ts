@@ -39,7 +39,7 @@ function fixture(options: { version?: boolean } = {}) {
     return { version: counter.toString(16).padStart(64, '0'), newPending: since === null ? null : rows.filter(r => r.status === 'pending' && r.createdAt >= since).length };
   };
   let allowed = true;
-  const deps: AdminDeps = { token: TOKEN, limiter: { async limit() { return { success: allowed }; } },
+  const deps: AdminDeps = { token: TOKEN, participantDialogueProfile: 'participant_dialogue_v36_jev_strategy', limiter: { async limit() { return { success: allowed }; } },
     async listPage() { return { items: [], next: null }; }, async getSummary() { return null; }, async getRecord() { return null; },
     async deleteRecord() {}, async audit() { return []; }, summarizeLatency, receptions };
   return { deps, rows, calls, change() { counter++; }, setProtocol(p: ReceptionProtocolStatus) { protocol = p; counter++; },

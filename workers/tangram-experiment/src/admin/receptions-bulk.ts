@@ -127,10 +127,14 @@ export const RECEPTIONS_BULK_JS = `(function () {
       });
       if (mode === 'approve') {
         var profile = form.querySelector('input[name="dialogueProfileRevision"]');
-        if (profile) item.fields.dialogueProfileRevision = profile.getAttribute('value') || '';
+        item.profileLabel = profile && profile.getAttribute('data-profile-label');
+        if (!item.profileLabel || !profile.getAttribute('value')) {
+          problem = '選んだ受付の表示を確認できません。選択を解除して選び直してください。'; return;
+        }
+        item.fields.dialogueProfileRevision = profile.getAttribute('value');
         var own = Array.prototype.slice.call(form.querySelectorAll('option')).filter(function (node) { return node.getAttribute('value') !== ''; })
           .map(function (node) { return [node.getAttribute('value'), node.textContent]; });
-        var key = JSON.stringify([item.fields.protocolId, item.fields.protocolRevision, item.fields.protocolSha256, item.fields.dialogueProfileRevision, own]);
+        var key = JSON.stringify([item.fields.protocolId, item.fields.protocolRevision, item.fields.protocolSha256, item.fields.dialogueProfileRevision, item.profileLabel, own]);
         // All selected rows must share the displayed protocol and dialogue settings.
         if (identity === null) { identity = key; orders = own; }
         else if (identity !== key) problem = '選んだ受付の設定の版が異なります。選択を解除し、一覧の更新を待ってから選び直してください。';
@@ -160,7 +164,8 @@ export const RECEPTIONS_BULK_JS = `(function () {
       shared.appendChild(option('', '選んでください'));
       orders.forEach(function (order) { shared.appendChild(option(order[0], order[1])); });
       shared.value = '';
-      text('lead').textContent = '次の' + items.length + '件を、プロトコル revision ' + items[0].fields.protocolRevision + ' で許可します。';
+      text('lead').textContent = '次の' + items.length + '件を、プロトコル revision ' + items[0].fields.protocolRevision +
+        '、' + items[0].profileLabel + '（revision ' + items[0].fields.dialogueProfileRevision + '）で許可します。';
     } else {
       text('lead').textContent = '次の' + items.length + '件を強制終了します。進行中の試行を終了し、残りの開始を止めます。';
       text('expected').textContent = String(items.length);
