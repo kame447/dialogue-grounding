@@ -337,7 +337,8 @@ export function captureGeneration(
   const newAgreement = execution.naming.some(action => action.kind === "agree" &&
     !currentNamingAgreement(naming, action.figureId) && currentNamingAgreement(nextNaming, action.figureId));
   const remaining = availableNames.filter(({ figure }) => !currentNamingAgreement(nextNaming, figure)).length;
-  const afterNaming = participantV39 && root.kind === "stay" && execution.close === "continue" && !execution.confirmDirection &&
+  const namingRevision = context.participantV40 === true && execution.naming.some(action => action.kind === "retract");
+  const afterNaming = participantV39 && !namingRevision && root.kind === "stay" && execution.close === "continue" && !execution.confirmDirection &&
     execution.requestDirection.kind !== "close" &&
     (newAgreement || adoptionFigures.length > 0) && remaining > (adoptionFigures.length > 0 ? 1 : 0)
     ? "この発話で合意が成立し、今扱うべき未決がなければ、合意に続けて次の図形へ自然に進んでください。直前の図形を相手が話題に出したなら、選択を相手に尋ねるだけでなく、なるべく自分から次の未命名図形の見立てを一つ提示してください。自分が話題に出したなら、相手に次を選んでもらっても構いません。相手が次の話題を出している場合はそれを優先してください。"

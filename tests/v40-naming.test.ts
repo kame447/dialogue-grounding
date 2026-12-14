@@ -286,6 +286,35 @@ test('v40: both conditions preserve the shared effort instructions and send only
   assert.ok(legacyPayload.自側の比較);
 });
 
+
+test('v40: automatic next-figure guidance remains for a new name, not renaming or adopted-target correction', () => {
+  const payload = (ledger: NamingLedger, evidence: EvidenceTable, turns: readonly PublicTurn[], choices: readonly NamingChoice[], visual = true) => {
+    const context = generationContext(evidence, turns, ledger);
+    const plan: TrialPlan = { root: { kind: 'stay' }, requests: noRequests, arrival: null, replies: [], confirmDirection: false,
+      waitingIssueCount: 0, revisitOpportunity: false, naming: choices, parentCoverage: [], close: 'continue', issues: [] };
+    const request = captureGeneration({ ...context, participantV40: visual ? true : undefined }, projectExecution(plan, 'repair-first').execution);
+    return JSON.parse(String(request.messages.filter(message => message.role === 'user').at(-1)!.content));
+  };
+  const firstEvidence = evidenceOf(offer);
+  const first = decode(firstEvidence, emptyNamingLedger(), act(offer));
+  assert.match(payload(emptyNamingLedger(), firstEvidence, [offer], first.choices).命名合意後, /次の図形へ自然に進んでください/);
+  const rename = decode(renameEvidence, named, act(renameTurn, { kind: 'rename' }));
+  const renameTurns = [oldAi, oldHuman, ai(4, '決まりだね。'), renameTurn];
+  assert.deepEqual(rename.choices.map(choice => choice.kind), ['retract', 'adopt_human_proposal']);
+  assert.equal(payload(named, renameEvidence, renameTurns, rename.choices).命名合意後, undefined);
+  assert.match(payload(named, renameEvidence, renameTurns, rename.choices, false).命名合意後, /次の図形へ自然に進んでください/);
+  const accepted = ai(2, `うん、「${name}」にしよう。`);
+  const saved = publish(emptyNamingLedger(), firstEvidence, first.choices,
+    `${accepted.text}\n##採用 ${source.quoteId} ${b} ${name}`);
+  const correction = human(3, '前の説明ではもう一方の図形を指していたよ。');
+  const turns = [offer, accepted, correction], evidence = evidenceOf(...turns);
+  const corrected = decode(evidence, saved, act(correction,
+    { kind: 'correct', name: null, figureId: a, priorQuoteId: source.quoteId, correctReferent: true }));
+  assert.deepEqual(corrected.choices.map(choice => choice.kind), ['retract', 'adopt_human_proposal']);
+  assert.equal(payload(saved, evidence, turns, corrected.choices).命名合意後, undefined);
+  assert.match(payload(saved, evidence, turns, corrected.choices, false).命名合意後, /次の図形へ自然に進んでください/);
+});
+
 test('v40: a large old naming quotation cannot bypass the generation input budget', () => {
   const longOffer = human(1, '形の説明' + '◇'.repeat(65_000) + `呼び名は「${name}」でどう？`);
   const latest = human(3, 'その呼び名でいい？');
