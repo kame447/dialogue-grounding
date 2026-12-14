@@ -23,7 +23,9 @@ export type V38Variant = Readonly<{
   noProgressBasis: V38NoProgressBasis;
 }>;
 
-export type V38Context = Readonly<{ variant: V38Variant; orientation: V38Orientation }>;
+export type V38Context = Readonly<{
+  variant: V38Variant; orientation: V38Orientation; combo?: import("./v38-combo-contract.ts").ComboText;
+}>;
 
 export const V38_DEFAULT_VARIANT: V38Variant = Object.freeze({
   info: "with_actual", severity: "emphasis_only", selection: "prospect", expression: "provisional", noProgressBasis: "readme152",
