@@ -363,7 +363,7 @@ export class Participant {
     stage = 'reception';
     if (this.page) {
       await this.page.tab.call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-      await this.page.click('#new-session');
+      // A fresh browser context enters automatically as soon as its empty session history loads.
       await this.page.wait('number', 'document.querySelector("#reception-number:not([hidden])")?.textContent.length');
     } else {
       const home = await this.lab.request('/');
@@ -403,6 +403,10 @@ export class Participant {
     const previous = this.record;
     if (this.page) {
       await this.page.tab.call('Page.bringToFront');
+      // Headless Chrome can leave a separate context hidden after bringToFront.
+      // The participant UI polls for approval only while the document is visible.
+      await this.page.tab.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await this.page.wait('visible participant', 'document.visibilityState === "visible"');
       await this.page.click('#start-trial');
     } else {
       const { reception } = await this.state();
