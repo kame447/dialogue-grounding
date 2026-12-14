@@ -58,6 +58,7 @@ export function evaluateCase(scene: ValidationScene, prepared: Prepared, result:
     const beforeChars = JSON.stringify(scene.prior).length;
     checks.push({ key: 'stress_precondition', pass: beforeChars > expected.minMemoryChars, actual: beforeChars, expected: expected.minMemoryChars });
     checks.push({ key: 'input_reduction_recorded', pass: !!visual?.trace.inputBudget, actual: visual?.trace.inputBudget ?? null });
+    checks.push({ key: 'generation_reduction_recorded', pass: !!result.generationInputBudget || !!result.historyWindow?.omitted.length });
     checks.push({ key: 'old_memory_kept', pass: scene.prior.issues.every(i => result.state.memory.issues.some(next => next.id === i.id)) });
   }
   if (scene.id === 'comparison-reference') checks.push({ key: 'comparison_separate', pass:
@@ -102,6 +103,11 @@ export async function runCasePair(scene: ValidationScene, api: Api, model: strin
         return reply.text;
       },
       async generate(request, options) {
+        if (scene.expected.minMemoryChars) {
+          const chars = request.messages.reduce((total, message) => total + (typeof message.content === 'string' ? message.content.length :
+            message.content.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0)), 0);
+          requestChecks.push({ key: 'generation_input_bounded', pass: chars <= 40_000, actual: chars, expected: 40_000 });
+        }
         return (await api.complete(request, { ...options, phase: 'generation' })).text;
       },
     }, { agreedFixes: true, v38: { variant: V38_DEFAULT_VARIANT, orientation: 'differs', participantV39: true, combo: binding.text } });
@@ -117,6 +123,7 @@ export async function runCasePair(scene: ValidationScene, api: Api, model: strin
         pass: checks.every(c => c.pass), manualReview: scene.expected.naturalness, public: generated.published.text,
         publicChars: Array.from(generated.published.text).length, visual: prepared.visualDecision,
         projection: generated.projection, naming: generated.state.memory.naming,
+        generationInputBudget: generated.generationInputBudget ?? null, generationHistoryWindow: generated.historyWindow ?? null,
         retainedIssueCount: generated.state.memory.issues.length,
         decisionReplayed: strategy === 'repair-first',
       });
@@ -126,7 +133,7 @@ export async function runCasePair(scene: ValidationScene, api: Api, model: strin
     }
   }
   return { caseId: scene.id, provenance: scene.provenance, calls: api.calls - callStart,
-    generatedDecisions: captured.length, conditions, pass: conditions.every(c => c.pass) };
+    generatedDecisions: captured.length, decisionOutputs: captured.map(call => call.raw), conditions, pass: conditions.every(c => c.pass) };
 }
 
 function cli() {
