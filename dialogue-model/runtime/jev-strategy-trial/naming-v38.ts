@@ -2,7 +2,7 @@ import type { ChoiceQuestion } from '../local-grounding/jev-local-test.ts';
 import type { AgreementMode, FigureId } from '../v26/contract.ts';
 import type { EvidenceTable, QuoteId, QuoteRef } from './evidence.ts';
 import { buildHumanProposalMenu, currentNamingAgreement, nameKey } from './naming.ts';
-import type { HumanProposalChoice, NamingChoice, NamingLedger } from './naming.ts';
+import type { HumanProposalChoice, NamingAgreement, NamingChoice, NamingLedger } from './naming.ts';
 import { textBoundary } from './terra-history-window.ts';
 import type { readTrialGeneration } from './generation.ts';
 import { buildParentCoverageBasis } from './memory.ts';
@@ -72,7 +72,7 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
       reject(index, 'invalid_act'); continue;
     }
     const quote = evidence.quotes[act.quoteId];
-    if (!quote || quote.speaker !== 'human' || !evidence.currentHuman.includes(quote.id)) {
+    if (!quote || quote.speaker !== 'human' || !evidence.currentHuman.some(id => evidence.quotes[id]?.turn === quote.turn)) {
       reject(index, 'missing_current_human_evidence'); continue;
     }
     if (act.kind === 'construal' || act.kind === 'lookup') continue;
@@ -112,8 +112,12 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
     }
 
     let source: HumanNameSource;
+    let displacedAgreement: NamingAgreement | undefined;
     if (act.kind === 'reconfirm' || act.kind === 'correct' || act.kind === 'rename' && original) {
-      if (!original || !previousQuote || !pending.has(original.quoteId) || quote.turn <= previousQuote.turn) {
+      const recorded = original?.figureId ? currentNamingAgreement(ledger, original.figureId) : undefined;
+      const correctingAdoptedTarget = act.kind === 'correct' && act.correctReferent === true && act.handling === 'adopt' &&
+        recorded?.proposal.quoteId === original?.quoteId;
+      if (!original || !previousQuote || !pending.has(original.quoteId) && !correctingAdoptedTarget || quote.turn <= previousQuote.turn) {
         reject(index, 'unknown_pending_proposal'); continue;
       }
       const span = act.name === null ? original.span : literalNameSpan(previousQuote, act.name);
@@ -130,6 +134,12 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
           ...original.corrections ?? [], { quoteId: quote.id, figureId: original.figureId, span: original.span },
         ] }),
       };
+      if (correctingAdoptedTarget) {
+        if (!changedFigure || !span || !figureId || currentNamingAgreement(ledger, figureId)) {
+          reject(index, 'ambiguous_adopted_target_correction'); continue;
+        }
+        displacedAgreement = recorded;
+      }
     } else {
       if (act.priorQuoteId) { reject(index, 'unexpected_previous_proposal'); continue; }
       const span = act.name !== null && literalNameSpan(quote, act.name);
@@ -151,16 +161,21 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
       if (quote.turn <= current.turn) { choices.push(keep); reject(index, 'invalid_rename_order'); continue; }
       choices.push({ kind: 'retract', figureId: source.figureId, agreement: current, evidenceQuoteId: quote.id });
     } else if (act.kind === 'rename') { choices.push(keep); reject(index, 'missing_agreement_to_rename'); continue; }
+    if (displacedAgreement) choices.push({ kind: 'retract', figureId: displacedAgreement.proposal.figureId,
+      agreement: displacedAgreement, evidenceQuoteId: quote.id });
     choices.push({ kind: 'adopt_human_proposal', quoteId: source.quoteId, source, mode });
   }
   // The publication format supports one adoption. Retain all offers instead of choosing one by array order.
   if (choices.filter(choice => choice.kind === 'adopt_human_proposal').length > 1) {
     const renamed = new Set(choices.flatMap(choice => choice.kind === 'adopt_human_proposal' && choice.source?.figureId
       ? [choice.source.figureId] : []));
+    const sources = new Set(choices.flatMap(choice => choice.kind === 'adopt_human_proposal' ? [choice.quoteId] : []));
+    const rebound = new Set(choices.flatMap(choice => choice.kind === 'retract' && sources.has(choice.agreement.proposal.quoteId)
+      ? [choice.agreement.proposal.quoteId] : []));
     rejected.push({ index: -1, reason: 'multiple_adoptions' });
     return { choices: choices.flatMap((choice): NamingChoice[] => choice.kind === 'adopt_human_proposal'
-      ? [{ kind: 'keep_human_proposal', quoteId: choice.quoteId, source: choice.source }]
-      : choice.kind === 'retract' && renamed.has(choice.figureId) ? [] : [choice]), rejected };
+      ? rebound.has(choice.quoteId) ? [] : [{ kind: 'keep_human_proposal', quoteId: choice.quoteId, source: choice.source }]
+      : choice.kind === 'retract' && (renamed.has(choice.figureId) || rebound.has(choice.agreement.proposal.quoteId)) ? [] : [choice]), rejected };
   }
   return { choices, rejected };
 }

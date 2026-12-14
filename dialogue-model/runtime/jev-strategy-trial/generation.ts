@@ -599,7 +599,7 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
 /** Validate private naming declarations against the chosen acts, without inferring meaning from public wording. */
 export function validateV40NamingPublication(choices: readonly NamingChoice[], generation: TrialGenerationOutput): readonly string[] {
   const failures: string[] = [];
-  const declines = new Set(generation.declinedNaming);
+  const declines = declinedV40NamingOperations(choices, generation);
   const known = new Set(choices.flatMap(choice => choice.kind === 'adopt_human_proposal' ? [choice.quoteId]
     : choice.kind === 'agree' || choice.kind === 'retract' ? [choice.evidenceQuoteId] : []));
   for (const quoteId of declines) if (!known.has(quoteId)) failures.push('unexpected_decline:' + quoteId);
@@ -639,11 +639,33 @@ export function validateV40NamingPublication(choices: readonly NamingChoice[], g
   return [...new Set(failures)];
 }
 
+/** A replacement or target correction has one outcome even when its source and current evidence are different quotes. */
+function declinedV40NamingOperations(choices: readonly NamingChoice[], generation: TrialGenerationOutput): ReadonlySet<QuoteId> {
+  const declined = new Set(generation.declinedNaming);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const choice of choices) {
+      if (choice.kind !== 'adopt_human_proposal' && choice.kind !== 'agree') continue;
+      const id = choice.kind === 'agree' ? choice.evidenceQuoteId : choice.quoteId;
+      const figure = choice.kind === 'agree' ? choice.figureId : choice.source?.figureId;
+      const sourceId = choice.kind === 'agree' ? choice.proposal.quoteId : choice.quoteId;
+      const group = [id, ...choices.flatMap(other => other.kind === 'retract' &&
+        (other.figureId === figure || other.agreement.proposal.quoteId === sourceId) ? [other.evidenceQuoteId] : [])];
+      if (!group.some(quoteId => declined.has(quoteId))) continue;
+      for (const quoteId of group) if (!declined.has(quoteId)) { declined.add(quoteId); changed = true; }
+    }
+  }
+  return declined;
+}
+
 /** Suppress an explicitly declined operation while leaving non-naming actions intact. */
 export function acceptedV40NamingChoices(choices: readonly NamingChoice[], generation: TrialGenerationOutput): readonly NamingChoice[] {
-  const declined = new Set(generation.declinedNaming);
+  const declined = declinedV40NamingOperations(choices, generation);
   return choices.flatMap((choice): NamingChoice[] => {
     if (choice.kind === 'adopt_human_proposal' && declined.has(choice.quoteId)) {
+      // The old agreement remains valid when its proposed target correction is declined.
+      if (choices.some(other => other.kind === 'retract' && other.agreement.proposal.quoteId === choice.quoteId)) return [];
       return [{ kind: 'keep_human_proposal', quoteId: choice.quoteId, source: choice.source }];
     }
     if ((choice.kind === 'agree' || choice.kind === 'retract') && declined.has(choice.evidenceQuoteId)) return [];
