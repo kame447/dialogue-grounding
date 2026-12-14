@@ -41,7 +41,7 @@ import { buildProgressFacts } from "./progress.ts";
 import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./progress.ts";
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
-import { prepareVisualDecision } from "./visual-decision.ts";
+import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
 import type { VisualDecision, VisualDecisionPort } from "./visual-contract.ts";
 
 export type TrialPublicEvidence = Pick<EvidenceInput, "quotes" | "mentions" | "extractions" | "qa" | "namingGrounds">;
@@ -515,17 +515,19 @@ export function createTrialTurns(
         previousDestination: input.priorState?.destinationFigure });
       let visualDecision: VisualDecision | undefined;
       let failure: "request_failed" | "invalid_response" = "request_failed";
+      let repairHint: string | null = null;
       // One bounded format repair; a failed visual assessment is recorded as unassessed, never as no discrepancy.
       for (let attempt = 0; attempt < 2 && !visualDecision; attempt++) {
         signal?.throwIfAborted();
         try {
           const sent = attempt ? { ...request.request, messages: [...request.request.messages,
-            { role: "system" as const, content: "直前の出力はJSON形式か参照IDの検証を通りませんでした。指定された形と与えられた引用ID・図形IDだけを使い、JSONを作り直してください。" }] } : request.request;
+            { role: "system" as const, content: "直前の出力はJSON形式か参照IDの検証を通りませんでした。指定された形と与えられた引用ID・図形IDだけを使い、JSONを作り直してください。" + (repairHint ? `\n${repairHint}` : "") }] } : request.request;
           const raw = await ports.decideVisual(sent, { timeoutMs: approval.timeouts.localMs, signal });
           failure = "invalid_response";
           visualDecision = request.decode(raw);
-        } catch {
+        } catch (error) {
           signal?.throwIfAborted();
+          repairHint = visualDecisionRepairHint(error);
           // A transport outage is handled by the ordinary turn recovery; do not fan out retries here.
           if (failure === "request_failed") break;
         }

@@ -23,7 +23,7 @@ export const VISUAL_DECISION_SHAPE = {
   target: { figures: ['own figure ID'], center: null, comparisonFigures: [] },
   references: [{ quoteId: 'public quote ID', role: 'target|comparison|other', figures: ['own figure ID'] }],
   observations: [{ figureId: 'own figure ID', shapeFacts: ['visible feature'], uncertain: [] }],
-  replies: [{ quoteId: 'public quote ID', kind: 'answer|clarify|uncertain' }],
+  replies: [{ quoteId: 'currentHuman quote ID', kind: 'answer|clarify|uncertain' }],
   naming: [{ kind: 'propose|reconfirm|correct|rename|withdraw|accept', quoteId: 'current human quote ID',
     name: null, figureId: null, priorQuoteId: null, handling: 'keep|adopt', mode: 'full|practical|elimination', correctReferent: false }],
   proposeNamesFor: [],
@@ -50,6 +50,7 @@ export const V40_VISUAL_INSTRUCTIONS = [
   'gaps には参加者間の具体的な捉え方の差か、その可能性の根拠を記す。単に質問を受けた・情報が足りない・見立てがまだ浮かばないだけなら []。ownView、partnerView、discrepancy は観察できる内容を短く記し、思考過程は書かない。既存の同じ論点は existingIssueId を用いて重複作成しない。解消は公開の証拠がある時だけ resolve。省略された材料は、ずれがない／解消した証拠にならない。',
   '以前の論点を誤った図形に結び付けていたと分かった時だけ gaps.correctReferent=true として、以前の引用と今回の訂正根拠を evidence に含める。単に今回別の図形に話が移っただけでは古い論点の対象を書き換えない。',
   '普通の問いには replies=answer。複数の問いにも必要な答えを残す。ずれへの repair_now は自分の見え方の説明・必要な訂正・一つの確認等で調整することを表し、質問や謝罪を必須にしない。',
+  'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、naming.kind=correct、name=null、correctReferent=true とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
   'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。人が主導した保留・移行は origin=human とその公開引用を付ける。',
   'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪、human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
   '下のJSON形だけを返す。例の選択肢の縦棒は使わず一つ選ぶ。該当しない配列は[]、不明なIDはnull。IDは与えられたものだけ。説明文、Markdown、公開発話を付けない。',
@@ -58,6 +59,13 @@ export const V40_VISUAL_INSTRUCTIONS = [
 
 type Row = Record<string, unknown>;
 function fail(): never { throw new TypeError('invalid_v40_visual_decision'); }
+const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_human';
+/** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
+export function visualDecisionRepairHint(error: unknown): string | null {
+  return error instanceof TypeError && error.message === staleReplyQuote
+    ? 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'
+    : null;
+}
 const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : fail();
 const array = (value: unknown): unknown[] => Array.isArray(value) && value.length <= 256 ? value : fail();
 const text = (value: unknown): string => typeof value === 'string' && value.length <= 8000 ? value : fail();
@@ -128,9 +136,11 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     if (!found || human && found.speaker !== 'human') return fail();
     return value as QuoteId;
   }
-  function currentQuote(value: unknown): QuoteId {
+  function currentQuote(value: unknown, source?: 'replies'): QuoteId {
     const id = quote(value, true);
-    return evidence.currentHuman.some(q => evidence.quotes[q]?.turn === evidence.quotes[id]?.turn) ? id : fail();
+    if (evidence.currentHuman.some(q => evidence.quotes[q]?.turn === evidence.quotes[id]?.turn)) return id;
+    if (source === 'replies') throw new TypeError(staleReplyQuote);
+    return fail();
   }
   function empty(summary: VisualSummary, status: 'ok' | 'unavailable'): VisualDecision {
     const recognition: RecognizedPrestage = { status: 'ok', evidence, relations: { status: 'ok', assessed: [], quoteLinks: [] },
@@ -165,7 +175,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       return { quoteId: quote(r.quoteId), role: one(r.role, ['target', 'comparison', 'other']), figures: figureList(r.figures) };
     });
     const replies: ReplyDuty[] = array(value.replies).map(item => {
-      const r = row(item); return { quoteId: currentQuote(r.quoteId), kind: one(r.kind, ['answer', 'clarify', 'uncertain']) };
+      const r = row(item); return { quoteId: currentQuote(r.quoteId, 'replies'), kind: one(r.kind, ['answer', 'clarify', 'uncertain']) };
     });
     const acts: SemanticNamingAct[] = array(value.naming).map(item => {
       const a = row(item);

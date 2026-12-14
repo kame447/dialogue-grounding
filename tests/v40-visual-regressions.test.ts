@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
+import { prepareVisualDecision, visualDecisionRepairHint, VISUAL_DECISION_SHAPE } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { VisualDecisionInput, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
 import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
-import { emptyNamingLedger } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
+import { currentNamingAgreement, emptyNamingLedger } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { createTrialTurns, type TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
@@ -16,7 +16,7 @@ const [a, b, c] = slots;
 const human = (turn: number, text: string): PublicTurn => ({ turn, speaker: 'human', text });
 const ai = (turn: number, text: string): PublicTurn => ({ turn, speaker: 'ai', text });
 const quoteId = (turn: PublicTurn): QuoteId => `q_${turn.turn}_0_${turn.text.length}`;
-const base = (overrides: Record<string, unknown> = {}) => ({
+const base = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   target: { figures: [], center: null, comparisonFigures: [] }, references: [], observations: [], replies: [],
   naming: [], proposeNamesFor: [], gaps: [],
   movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null },
@@ -171,10 +171,10 @@ const trial = {
     planStateMode: 'compact_with_evidence', timeouts: manifest.transport },
   own: { ownAnchors: anchors, ownImage }, observationMemo, comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo),
 } as const;
-function runtime(output: ReturnType<typeof base>, response: string) {
+function runtime(output: ReturnType<typeof base> | ((request: VisualDecisionRequest) => ReturnType<typeof base>), response: string) {
   return createTrialTurns(trial, {
     async jev() { assert.fail('a visual turn must not invoke legacy JEV'); },
-    async decideVisual() { return JSON.stringify(output); },
+    async decideVisual(request) { return JSON.stringify(typeof output === 'function' ? output(request) : output); },
     async generate() { return response; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
@@ -217,4 +217,66 @@ test('explicit issue target correction survives publication and a fresh runtime 
   assert.deepEqual(retained.targetCorrections, corrected.targetCorrections);
   assert.deepEqual(retained.attempts, corrected.attempts, 'an unrelated question must not operate the old issue');
   assert.equal(retained.resolution, null);
+});
+
+function pendingCorrectionScene() {
+  const name = '首下げた馬';
+  const proposal = human(1, `この図形は「${name}」でどう？`);
+  const question = human(3, '別の図形のほう。その呼び名でいい？');
+  const source = { quoteId: quoteId(proposal), proposedBy: 'human' as const, figureId: a,
+    span: { start: proposal.text.indexOf(name), end: proposal.text.indexOf(name) + name.length, name } };
+  const prior = { ...createTrialMemory(), naming: { ...emptyNamingLedger(), humanSources: [source], unadoptedHumanProposalQuoteIds: [source.quoteId] } };
+  const input = { task: '見え方をすり合わせて呼び名を決めよう。', prior,
+    publicTurns: [proposal, ai(2, '今の図形のことかな。'), question] };
+  const output = base({ target: { figures: [b], center: b, comparisonFigures: [a] },
+    replies: [{ quoteId: quoteId(question), kind: 'answer' }],
+    naming: [{ kind: 'correct', quoteId: quoteId(question), name: null, figureId: b,
+      priorQuoteId: source.quoteId, handling: 'adopt', mode: 'full', correctReferent: true }] });
+  const stale = { ...output, replies: [{ quoteId: source.quoteId, kind: 'answer' }] };
+  return { input, output, stale, source, question, name };
+}
+
+test('a correct target correction with a stale reply quote receives one specific contract repair without remapping evidence', async () => {
+  const { input, output, stale, source, question, name } = pendingCorrectionScene();
+  assert.equal(VISUAL_DECISION_SHAPE.replies[0].quoteId, 'currentHuman quote ID');
+  const prepared = prepare(input.publicTurns, { prior: input.prior });
+  let hint: string | null = null;
+  assert.throws(() => decode(prepared, stale), (error: unknown) => {
+    hint = visualDecisionRepairHint(error);
+    return error instanceof TypeError && error.message === 'invalid_v40_visual_decision:replies_quote_not_current_human';
+  });
+  assert.ok(hint);
+  const sent: VisualDecisionRequest[] = [];
+  const result = await runtime(request => {
+    sent.push(request);
+    return sent.length === 1 ? stale : output;
+  }, `うん、「${name}」にしよう。\n##採用 ${source.quoteId} ${b} ${name}`).runTurn(input, 'bypass-enabled');
+  assert.equal(sent.length, 2, 'a stale reply cannot be silently converted to the current question');
+  assert.equal(sent[1].messages.length, sent[0].messages.length + 1);
+  assert.ok(String(sent[1].messages.at(-1)!.content).includes(hint!));
+  assert.equal(result.status, 'published');
+  if (result.status !== 'published') return;
+  assert.deepEqual(result.selected.plan.replies, [{ quoteId: quoteId(question), kind: 'answer' }]);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, a), undefined);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.name, name);
+  assert.equal(result.state.memory.naming.humanSources?.[0].quoteId, source.quoteId);
+  assert.equal(result.state.memory.naming.humanSources?.[0].figureId, b);
+});
+
+test('repeated stale reply quotes remain unassessed after the single retry and arbitrary errors never become repair hints', async () => {
+  const { input, stale } = pendingCorrectionScene();
+  let attempts = 0;
+  const result = await runtime(() => { attempts++; return stale; }, '別の図形の方だね。').runTurn(input, 'bypass-enabled');
+  assert.equal(attempts, 2);
+  assert.equal(result.status, 'published');
+  if (result.status !== 'published') return;
+  assert.equal(result.selected.branch, 'unassessed');
+  assert.equal(result.prepared.visualDecision?.trace.fallbackReason, 'invalid_response');
+  assert.equal(currentNamingAgreement(result.state.memory.naming, a), undefined);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, b), undefined);
+  assert.deepEqual(result.state.memory.naming.humanSources, input.prior.naming.humanSources);
+  for (const error of [new Error('provider private diagnostic'), new TypeError('invalid_v40_visual_decision'),
+    new SyntaxError('unexpected token with private response'), 'invalid_v40_visual_decision:replies_quote_not_current_human']) {
+    assert.equal(visualDecisionRepairHint(error), null);
+  }
 });
