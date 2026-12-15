@@ -18,6 +18,56 @@ const pin = { schemaVersion: 'participant_model_pin_v3', terraModelId: 'gpt-6.1-
 const rotationMode = 'relative_90_180_270';
 const named = '首下げた馬';
 
+test('v40 recognizes a gap, selects a strategy and generates once across cold restore', { timeout: 15000 }, async t => {
+  const f = await setup(), { h, cookie } = f;
+  t.after(() => h.object(cookie).trial?.stopForAdmin());
+  const proxy = f.env.PARTICIPANT_AI_PROXY;
+  const generate = proxy.participantUsageGeneration.bind(proxy);
+  const phases: string[] = [];
+  proxy.participantUsageGeneration = async (payload: any, expected: string, service: any) => {
+    phases.push(service.phase);
+    if (service.phase !== 'visual_decision') return generate(payload, expected, service);
+    const parts = payload.messages.filter((m: any) => typeof m.content === 'string' && m.content.startsWith('{'))
+      .map((m: any) => JSON.parse(m.content));
+    const selection = parts.find((part: any) => Array.isArray(part.decide));
+    if (selection) {
+      assert.equal(selection.decide.length, 1);
+      const content = JSON.stringify({ handling: [{ id: selection.decide[0], action: 'repair_now',
+        actual: 'unknown', transition: 'unknown', continueHere: 'partner_detail', benefitElsewhere: 'unknown' }],
+        movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none' } });
+      return { status: 200, data: { model: expected, service_tier: 'priority', usage: { prompt_tokens: 30, completion_tokens: 10 },
+        choices: [{ message: { content }, finish_reason: 'stop' }] } };
+    }
+    const result = await generate(payload, expected, service);
+    const message = result.data.choices[0].message;
+    const recognition = JSON.parse(message.content);
+    const { quoteId, figures } = recognition.references[0];
+    recognition.gaps = [{ existingIssueId: null, quoteId, figures, aspect: 'whole', gap: 'explicit',
+      ownView: '先端が下向き', partnerView: '先端が上向き', discrepancy: '先端の向きが違う',
+      evidence: [quoteId], status: 'open', humanLed: 'none', humanLedQuoteId: null }];
+    message.content = JSON.stringify(recognition);
+    return result;
+  };
+  await f.approve();
+  const { trial } = await (await start(h, cookie)).json() as any;
+  const response = await h.object(cookie).fetch(new Request('https://session.invalid/api/message', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRecordId: trial.sessionId,
+      clientId: crypto.randomUUID(), text: 'そちらと違って、こちらでは先端が上向きに見えるよ。' }) }));
+  assert.ok([200, 202].includes(response.status), await response.text());
+  await h.object(cookie).trial.whenIdle({ signal: t.signal });
+  const expected = ['visual_decision', 'visual_decision', 'generation'];
+  assert.deepEqual(phases, expected);
+  const trace = h.snapshot(cookie)['record:' + trial.sessionId].jevTraces.at(-1).research.visualDecision;
+  assert.equal(trace.selection.status, 'ok');
+  assert.deepEqual(trace.selection.reasons, ['gap']);
+  h.object(cookie).trial.stopForAdmin();
+  h.evict();
+  const restored = await h.get('/api/state', cookie);
+  assert.equal(restored.status, 200, await restored.clone().text());
+  await h.object(cookie).trial.whenIdle({ signal: t.signal });
+  assert.deepEqual(phases, expected);
+});
+
 async function setup(order = 0, explicit = true) {
   const h = harness();
   await savePreviousProtocol(h, { allowedOrders: [[RF, BE], [BE, RF]], rotationMode, referenceMemory: true });
