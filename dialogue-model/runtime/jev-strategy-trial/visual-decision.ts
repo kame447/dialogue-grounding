@@ -5,7 +5,7 @@ import { splitTerraFixedMaterial, V40_PARTICIPANT_INSTRUCTIONS } from './generat
 import { noRequests, issuePlanId } from './human-requests.ts';
 import type { RecognizedRequests } from './human-requests.ts';
 import { fitStructuredInput } from './input-budget.ts';
-import { aiHoldUsed, issueStatus } from './memory.ts';
+import { aiHoldUsed, buildParentCoverageBasis, issueStatus } from './memory.ts';
 import type { IssueAspect } from './memory.ts';
 import { applyNamingChoices, currentNamingAgreement, namingSourceIds } from './naming.ts';
 import type { NamingChoice } from './naming.ts';
@@ -27,6 +27,7 @@ export const VISUAL_DECISION_SHAPE = {
   naming: [{ kind: 'propose|reconfirm|correct|rename|withdraw|accept', quoteId: 'current human quote ID',
     name: null, figureId: null, priorQuoteId: null, handling: 'keep|adopt', mode: 'full|practical|elimination', correctReferent: false }],
   proposeNamesFor: [],
+  parentCoverage: [{ issueId: 'existing issue ID', decision: 'covered|keep_open' }],
   gaps: [{ existingIssueId: null, quoteId: 'current human quote ID', figures: ['own figure ID'],
     correctReferent: false,
     aspect: 'whole|contrast|orientation|naming|other', gap: 'explicit|suspected',
@@ -48,7 +49,9 @@ export const V40_VISUAL_INSTRUCTIONS = [
   'references は今回必要な言及だけ。全図形・全保留問題を毎回採点しない。関係のない以前の問題は配列に含めず保存したままとする。未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
   'naming は見立ての説明と名前の提案・採否を区別する。name は原文の名前全体をそのままコピーし、形容部分を切らない。例えば「横を向いたふくろう」を「ふくろう」だけにしない。字の開始・終了位置は計算しない。quoteId は根拠の引用、priorQuoteId は既存提案の識別子。短い再確認では name=null と priorQuoteId を用い、前の案を再利用する。',
   'references で未採用の旧提案の引用を今回の対象に結び付け、その原文に今回と同じ名前全体があるなら、同じ案の継続・訂正として元の priorQuoteId を使う。旧記録の名前が短すぎたり対象が誤っていたりしても、新しい propose で重複登録して済ませない。別図形への意図的な同名提案なら、旧提案の引用はその旧対象に結び付け、新しい提案とは区別する。',
-  '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えだけを直すなら correct と correctReferent=true。未採用の案の対象訂正と、訂正先の既存名の明示的な変更が重なるなら rename と correctReferent=true を併用し、元の priorQuoteId を保つ。対象の訂正を理由に既存名を自動で置き換えない。accept は過去のAI命名提案への人の同意。handling=adopt は採用すると決めた時だけで、この後の発話で明確に返答して記録する。一発話で adopt は最大一件。他の案は keep で残す。',
+  '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えだけを直すなら correct と correctReferent=true。未採用の案の対象訂正と、訂正先の既存名の明示的な変更が重なるなら rename と correctReferent=true を併用し、元の priorQuoteId を保つ。対象の訂正を理由に既存名を自動で置き換えない。accept は過去のAI命名提案への人の同意。handling=adopt は対象を十分共有でき採用可能な時だけ。proposeNamesFor は公開対話から同じ図形を指すと互いに分かり、共同命名に十分な対象共有が成立した図形。名前を求められたことだけでは対象共有の根拠にならない。提案・採用するかやその時機は発話生成に委ね、practical でも即時命名を求めない。一発話で adopt は最大一件。他の案は keep で残す。',
+  'parentCoverage は上位の合意によって下位の論点をこれ以上追及する必要がなくなったと個別に判断できる場合だけ covered。名前が決まっただけで全論点を覆わない。なお必要なら keep_open、未評価なら省略。ずれ自体が公開根拠で解消した resolve と区別する。',
+  '今対応すべきずれと背景に残るずれを区別し、背景のずれを理由に介入しない。再訪は未解決で、一度離れ、今の対象共有や命名に必要になった論点に限り、issueId を指定する。',
   'gaps には参加者間の具体的な捉え方の差か、その可能性の根拠を記す。単に質問を受けた・情報が足りない・見立てがまだ浮かばないだけなら []。ownView、partnerView、discrepancy は観察できる内容を短く記し、思考過程は書かない。既存の同じ論点は existingIssueId を用いて重複作成しない。省略された材料は、ずれがない／解消した証拠にならない。',
   'resolve は入力の issues にある既存論点の解消にだけ使い、existingIssueId にそのIDを指定する。この操作には quoteId と evidence を合わせて、解消を支える異なる公開引用IDが二つ以上必要。existingIssueId=null の新規論点に resolve は使わない。過去に既に解消したずれや、今回の訂正で解消し現在の相違が残っていない取り違えを、新しい修復の論点として作り直さない。必要な現在の対象・名前の訂正は references と naming に記録する。現在も具体的なずれが残り、対応する既存論点がなければ、新規論点として repair_now 等の必要な対応を選べる。',
   '以前の論点を誤った図形に結び付けていたと分かった時だけ gaps.correctReferent=true として、以前の引用と今回の訂正根拠を evidence に含める。単に今回別の図形に話が移っただけでは古い論点の対象を書き換えない。',
@@ -56,7 +59,7 @@ export const V40_VISUAL_INSTRUCTIONS = [
   'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、name=null、correctReferent=true とし、訂正先が未命名なら naming.kind=correct、訂正先の既存名も明示的に変えるなら naming.kind=rename とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
   'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。人が主導した保留・移行は origin=human とその公開引用を付ける。',
   'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪、human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
-  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。次の図形を選んだら figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは gaps.existingIssueId に残す。stay は移動先なしでよい。',
+  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。持ち越して新図形へ進む場合は choose=ai、figureId=null。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは gaps.existingIssueId に残す。stay は移動先なしでよい。',
   '下のJSON形だけを返す。例の選択肢の縦棒は使わず一つ選ぶ。該当しない配列は[]、不明なIDはnull。IDは与えられたものだけ。説明文、Markdown、公開発話を付けない。',
   JSON.stringify(VISUAL_DECISION_SHAPE),
 ].join('\n');
@@ -78,7 +81,7 @@ const repairHints = new Map([
   ...[...namingContractHints].map(([reason, hint]) => [`invalid_v40_visual_decision:naming_${reason}`, hint + namingRepairCaution] as const),
   [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
   [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
-  [conflictingMovementDestination, 'movement の移動先指定が重複しています。具体的な図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
+  [conflictingMovementDestination, 'movement の移動先指定が重複しています。通常の新図形なら choose=ai のみ、相手が明示した図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
   [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
 ]);
 /** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
@@ -341,6 +344,20 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         : next.kind === 'issue' ? subject.id === next.issueId
         : next.kind === 'aspect' ? subject.figures.includes(next.figureId) && subject.gap?.aspect === next.aspect : false)) fail();
     }
+    const destinationSubject = destination?.kind === 'issue' ? prior.issues.find(i => i.id === destination.issueId) : null;
+    // Whether the conversation moved away and needs to return is a semantic judgment.
+    // An unavailable or closed issue cannot be the target of that return.
+    const invalidReturn = root.kind === 'revisit' && (!destinationSubject ||
+      issueStatus(destinationSubject, prior.naming) !== 'open' || resolutions.some(r => r.issueId === destinationSubject.id) ||
+      !offered.includes(JSON.stringify(destinationSubject.id)));
+    if (invalidReturn && !carries.length) root = { kind: 'stay' };
+    const newFigure = destination?.kind === 'figure' || destination?.kind === 'aspect' &&
+      carries.every(s => !s.subject.figures.includes(destination.figureId));
+    if ((root.kind === 'advance' && newFigure) || (invalidReturn && carries.length)) {
+      const candidates = figures.filter(f => !currentNamingAgreement(prior.naming, f) &&
+        carries.every(s => !s.subject.figures.includes(f)));
+      if (candidates.length) root = { kind: 'advance', destination: { kind: 'ai_choice', figures: candidates } };
+    }
     const allFocus = unique([...targetFigures, ...comparisonFigures]);
     const attention: RecognizedPrestage['attention'] = allFocus.length > 1
       ? { mode: 'compare', figures: allFocus as [FigureId, FigureId, ...FigureId[]], center }
@@ -352,15 +369,36 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const id = `m_${reference.quoteId.slice(2)}`;
       referenceValues[id] = unique([...(referenceValues[id] ?? []), ...reference.figures]);
     }
+    const namingLedger = applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1);
+    const parentCoverage: RecognizedPrestage['parentCoverage'][number][] = [];
+    const assessed = new Set<string>();
+    for (const item of Array.isArray(value.parentCoverage) ? value.parentCoverage : []) {
+      const issue = prior.issues.find(i => i.id === item?.issueId);
+      if (!issue || issue.resolution || assessed.has(issue.id) || !offered.includes(JSON.stringify(issue.id)) ||
+          resolutions.some(r => r.issueId === issue.id) || targetCorrections.some(c => c.issueId === issue.id) ||
+          (item.decision !== 'covered' && item.decision !== 'keep_open')) continue;
+      assessed.add(issue.id);
+      // Bind a provisional adoption to the actual published agreement in applyRelatedNaming.
+      const index = naming.findIndex(c => c.kind === 'adopt_human_proposal' && c.source?.figureId &&
+        issue.figures.includes(c.source.figureId));
+      const adoption = naming[index];
+      if (adoption?.kind === 'adopt_human_proposal' && adoption.source?.figureId && item.decision === 'covered') {
+        naming[index] = { ...adoption, coverIfAdopted: [...adoption.coverIfAdopted ?? [],
+          { issueId: issue.id, figureId: adoption.source.figureId }] };
+        continue;
+      }
+      const parents = buildParentCoverageBasis(namingLedger, issue.figures);
+      if (parents) parentCoverage.push({ issueId: issue.id, coverage: {
+        turn: evidence.throughTurn, parents, decision: item.decision } });
+    }
     const recognition: RecognizedPrestage = { status: 'ok', evidence: nextEvidence,
       relations: { status: 'ok', assessed: links.map(({ issue, quoteId }) => ({ issue, quoteId })), quoteLinks: links },
       attention, referents: { status: 'recorded', throughTurn: evidence.throughTurn, unknown: [], values: referenceValues },
       newIssues, requests, replies, judgments, reobserve: null,
-      resolutions, naming, namingLedger: applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1), parentCoverage: [] };
-    const destinationSubject = destination?.kind === 'issue' ? prior.issues.find(i => i.id === destination.issueId) : null;
+      resolutions, naming, namingLedger, parentCoverage };
     const plan: TrialPlan = { root, requests, issues: subjects, arrival: root.kind !== 'stay' && destination ? { kind: 'work' } : null,
-      ...(destinationSubject && { destinationSubject: { ...destinationSubject, ref: { kind: 'existing', id: destinationSubject.id } } }),
-      confirmDirection: false, replies, naming, parentCoverage: [], close: one(value.close, ['continue', 'consult', 'acknowledge_human']),
+      ...(root.kind !== 'stay' && root.destination?.kind === 'issue' && destinationSubject && { destinationSubject: { ...destinationSubject, ref: { kind: 'existing', id: destinationSubject.id } } }),
+      confirmDirection: false, replies, naming, parentCoverage, close: one(value.close, ['continue', 'consult', 'acknowledge_human']),
       waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length,
       revisitOpportunity: root.kind === 'revisit' };
     return { targetCorrections, recognition, selected: { plan, frame: 'visual', branch: subjects.length ? 'gap' : 'ordinary', inactive: [] },
