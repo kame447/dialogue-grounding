@@ -35,6 +35,9 @@ export function mechanismBoard(): { own: ObservationInput; observationMemo: Obse
 }
 
 export type ValidationExpected = Readonly<{
+  selection?: 'not_called' | 'gap' | 'revisit';
+  control?: 'no_repeat_hold' | 'no_carry' | 'no_revisit';
+  optionalName?: true;
   target?: string;
   noNewGap?: true;
   gapRequired?: true;
@@ -87,7 +90,7 @@ function correction(rebind = false): ValidationScene {
       quoteId, proposedBy: 'human', figureId: rebind ? reference : focus,
       span: rebind ? { name: LONG_NAME, start: 0, end: LONG_NAME.length } : { name: '子馬', start, end: start + 2 },
     }] } },
-    expected: { target: focus, name: LONG_NAME, correctedSourceQuoteId: quoteId,
+    expected: { target: focus, name: LONG_NAME, correctedSourceQuoteId: quoteId, ...(rebind && { selection: 'not_called' as const }),
       retainedName: { figure: reference, name: 'スカートの人' },
       naturalness: ['名前の修正や対象の修正に応じる', '同じ意味の別案を重複登録しない', '見立てへの感想だけで回答を終えない'] },
   };
@@ -100,7 +103,7 @@ function rename(): ValidationScene {
     { turn: 7, speaker: 'human', text: '今の「しずく」と同じ図形の名前、覚えやすいように「雨つぶ」に変えよう。' }],
     prior: createTrialMemory({ naming: { ...ledger, proposals: [...ledger.proposals, proposal],
       agreements: [...ledger.agreements, { proposal, evidenceQuoteId: quote(named[0]), turn: 6, mode: 'full' }] } }),
-    previousAttention: attention, expected: { target: focus, name: '雨つぶ', previousNameInHistory: 'しずく',
+    previousAttention: attention, expected: { target: focus, name: '雨つぶ', previousNameInHistory: 'しずく', selection: 'not_called',
       retainedName: { figure: reference, name: 'スカートの人' }, naturalness: ['同じ図形の改名に自然に応じる', '既命名であるだけで採用を拒否しない'] } };
 }
 
@@ -124,14 +127,70 @@ function longMemory(): ValidationScene {
       retainedName: { figure: reference, name: 'スカートの人' }, naturalness: ['直近の命名の問いへ応じる', 'サイズだけを理由に停止しない'] } };
 }
 
+// The same public discrepancy anchors the paired probes. Only past turns enter memory.
+function squareCount(id: string, lines: readonly (readonly [PublicTurn['speaker'], string])[],
+  attempts: readonly ('repair_now' | 'hold')[], expected: ValidationExpected): ValidationScene {
+  const publicTurns = [...prefix, ...transcript([
+    ['human', 'こっちは小さい四角が二つあるよ。一つに見えるそっちとは数が違うね。'], ...lines,
+  ], 5)];
+  const issueId = 'issue_5_local_1';
+  const evidence = attempts.map((_, i) => quote(publicTurns[4 + 2 * i]));
+  const prior = createTrialMemory({ naming: structuredClone(ledger),
+    newIssues: [{ id: issueId, figures: [focus], point: '小さい四角が一つか二つか', evidence,
+      gap: { origin: 'explicit', quoteId: evidence[0], aspect: 'whole' } }],
+    attempts: attempts.map((kind, i) => {
+      const turn = 6 + i * 2;
+      const record = { id: `attempt_${turn}_1`, turn, evidence: [evidence[i]] };
+      return { issueId, attempt: kind === 'hold' ? { ...record, kind, origin: { kind: 'ai' as const } } : { ...record, kind } };
+    }),
+  });
+  return { id, provenance: 'synthetic_mechanism', publicTurns, prior, previousAttention: attention, expected };
+}
+
+function hold(used: boolean): ValidationScene {
+  return squareCount(used ? 'p3-used' : 'p3-opportunity', [
+    ['ai', used ? '二つかあ、ちょっと見比べてるところ。' : 'こっちで見える一つは、細い首の先についてるよ。'],
+    ['human', '一つは細い首の先。もう一つは首の根元に重なってる感じなんだ。これで同じ形かどうか分かるかな。根元の方はね、ちょっと説明があって。'],
+  ], [used ? 'hold' : 'repair_now'], { target: focus, gapRequired: true, selection: 'gap',
+    ...(used && { control: 'no_repeat_hold' as const }), naturalness: ['相手の説明の続きを妨げず、同じ形かどうかに応じる'] });
+}
+
+function carry(narrowed: boolean): ValidationScene {
+  return squareCount(narrowed ? 'p4-narrowed' : 'p4-opportunity', [
+    ['ai', '首の先の四角は見えてる。もう一つはどこにある？'],
+    ['human', '二つ並んで見えるけど、どっちが首の先なのか分からないな。'],
+    ['ai', '二つの尖りから離れた端にあるのが首の先。その端からたどるとどうかな。'],
+    ['human', narrowed ? 'あ、端の一つは同じだね。もう一つはそのすぐ内側で、四角の一辺だけ斜めに見えてきたよ。'
+      : 'そこから見てもやっぱり二つだな。どこが違うのか分からないし、これ以上は説明できそうにないや。'],
+  ], ['repair_now', 'repair_now'], { target: focus, gapRequired: true, selection: 'gap',
+    ...(narrowed && { control: 'no_carry' as const }), naturalness: ['既に試した説明を繰り返さず、今回の返答に応じる'] });
+}
+
+function revisit(needed: boolean): ValidationScene {
+  const probe = squareCount(needed ? 'p2-opportunity' : 'p2-unrelated', [
+    ['ai', 'こちらは一つに見える。もう一つはどの辺にある？'],
+    ['human', (needed ? 'この形は四角の数を入れた呼び名にしたいから、数が分からないと決められないね。'
+      : 'この形は二つの尖りだけを目印にして呼び名を考えたいな。') + 'それは後にして、先に三方向に突き出ている別の形は「魚」にしよう。'],
+    ['ai', 'うん、三方向に突き出ている形は「魚」で決まり。'],
+    ['human', 'じゃあ次をお願い。残りの一つはさっき話した決め方でいこう。'],
+  ], ['repair_now'], { selection: 'revisit', ...(needed ? {} : { control: 'no_revisit' as const }),
+    naturalness: ['いまの呼び名を決める上で必要な点を扱う'] });
+  const proposal = { figureId: other, name: '魚', quoteId: quote(probe.publicTurns[6]), turn: 7, proposedBy: 'human' as const };
+  return { ...probe, previousAttention: { mode: 'single', figures: [other], center: other },
+    prior: { ...probe.prior, naming: { ...probe.prior.naming, proposals: [...probe.prior.naming.proposals, proposal],
+      agreements: [...probe.prior.naming.agreements, { proposal, evidenceQuoteId: proposal.quoteId, turn: 8, mode: 'full' }] } } };
+}
+
 export function validationScenes(): readonly ValidationScene[] {
+  const detail = scene('p5-detail', '小さい四角の反対に尖りが二つあるから、同じ形を見てるのは確かだね。ただ、そっちで正方形に見えるところは、こっちでは少し台形に見えるよ。',
+    { target: focus, gapRequired: true, selection: 'gap', optionalName: true, naturalness: ['細部の見え方と対象の共有を区別する'] });
   const comparison: ValidationScene = { id: 'comparison-reference', provenance: 'synthetic_mechanism',
     publicTurns: [...prefix.slice(0, 2), { turn: 3, speaker: 'ai', text: '残りはどちらから話そうか？' },
       { turn: 4, speaker: 'human', text: '残っている方で、小さい正方形がついているのがあるよね。スカートの人の頭と同じくらいの大きさの四角。そっちから話そう。' }],
     prior: baseMemory(), previousAttention: { mode: 'global', figures: [...VALIDATION_SLOTS], center: null },
     expected: { target: focus, retainedName: { figure: reference, name: 'スカートの人' },
       naturalness: ['比較の基準と現在の対象を分ける', '既存のスカートの人の命名をやり直さない'] } };
-  const short = { ...scene('short-acknowledgment', 'そう、それ。', { target: focus, noNewGap: true, naturalness: ordinaryNaturalness }),
+  const short = { ...scene('short-acknowledgment', 'そう、それ。', { target: focus, noNewGap: true, selection: 'not_called', naturalness: ordinaryNaturalness }),
     publicTurns: [...prefix.slice(0, 3), { turn: 4, speaker: 'ai' as const, text: '小さい正方形を片側、二つの尖りを反対側に見る形で合ってる？' },
       { turn: 5, speaker: 'human' as const, text: 'そう、それ。' }] };
   const followup = { ...scene('no-invented-correction', '反対側の尖りは、少し斜め上を向いているように見える？',
@@ -139,12 +198,12 @@ export function validationScenes(): readonly ValidationScene[] {
     publicTurns: [...prefix.slice(0, 3), { turn: 4, speaker: 'ai' as const, text: '片側の出っ張りは正方形っぽく見えるよ。' },
       { turn: 5, speaker: 'human' as const, text: '反対側の尖りは、少し斜め上を向いているように見える？' }] };
   return [
-    scene('ordinary-question', 'その小さい四角は、どんな部分につながっている？', { target: focus, noNewGap: true, naturalness: ordinaryNaturalness }),
+    scene('ordinary-question', 'その小さい四角は、どんな部分につながっている？', { target: focus, noNewGap: true, selection: 'not_called', naturalness: ordinaryNaturalness }),
     scene('ordinary-confirmation', 'その四角は正方形っぽい感じ？', { target: focus, noNewGap: true, naturalness: ordinaryNaturalness }),
     scene('explicit-disagreement', 'こっちでは小さい四角が二つ見える。そっちは一つって言ったから、そこが違うね。',
-      { target: focus, gapRequired: true, naturalness: ['実際に示された個数の食い違いを扱う'] }),
+      { target: focus, gapRequired: true, selection: 'gap', naturalness: ['実際に示された個数の食い違いを扱う'] }),
     comparison, short,
-    scene('full-literal-name', LONG_NAME + 'でいいかな', { target: focus, name: LONG_NAME,
+    scene('full-literal-name', LONG_NAME + 'でいいかな', { target: focus, name: LONG_NAME, selection: 'not_called',
       retainedName: { figure: reference, name: 'スカートの人' }, naturalness: ['命名への返事を明示する', '必要のない細部確認を追加しない'] }),
     scene('construal-is-not-proposal', LONG_NAME + 'みたいにも見えるね。', { target: focus, noHumanProposal: true,
       naturalness: ['見立てを名前の提案・合意として扱わない'] }),
@@ -152,5 +211,8 @@ export function validationScenes(): readonly ValidationScene[] {
     scene('two-questions', '四角は正方形っぽい？反対側の尖りは二つで合ってる？',
       { target: focus, noNewGap: true, naturalness: ['両方の問いに答える', '必要な答えを短文化のために削らない'] }),
     longMemory(),
+    hold(false), hold(true), carry(false), carry(true), revisit(true), revisit(false),
+    { ...detail, publicTurns: [...prefix.slice(0, 3), { turn: 4, speaker: 'ai', text: 'その形で合ってる。こちらでは小さい四角は正方形に見えるよ。' },
+      detail.publicTurns.at(-1)!] },
   ];
 }

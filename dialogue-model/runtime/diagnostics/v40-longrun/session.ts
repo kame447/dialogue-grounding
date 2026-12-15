@@ -19,7 +19,7 @@ import { createWorkerParticipantRuntime, resolveWorkerV40, type ParticipantServi
 import { projectOwnFigures, rotationMemorySource } from '../../../../workers/tangram-experiment/src/rotation-memory-source.ts';
 import type { ParticipantModelPin } from '../../v2/participant-model-pin.ts';
 import type { Strategy } from '../../v26/contract.ts';
-import type { ValidationCallOptions, ValidationChatReply, ValidationChatRequest } from '../v40-vision-validation/transport.ts';
+import { visualStage, type ValidationCallOptions, type ValidationChatReply, type ValidationChatRequest } from '../v40-vision-validation/transport.ts';
 
 export type LongrunSpec = Readonly<{ caseLabel: string; seed: number; strategy: Strategy }>;
 export type PublicView = Readonly<{
@@ -102,6 +102,7 @@ export async function createInteractiveSession(spec: LongrunSpec, ports: ModelPo
   }, session, pin);
   let latest: any = null, task: Awaited<ReturnType<typeof createNamingTaskV2>>;
   let observationLoads = 0, restorationChecks = 0, requestNumber = 0;
+  const stageCounts: Record<string, number> = {};
   let busy = false, terminal: PublicView['status'] | undefined;
   const turns: { clientId: string; inputSha256: string; humanSeq: number; published: boolean; elapsedMs: number; error: string | null }[] = [];
   const tier: ParticipantTerraServiceTier = { policy: TERRA_TIER_PRE_PUBLICATION_FAST_V1, calls: [] };
@@ -119,9 +120,12 @@ export async function createInteractiveSession(spec: LongrunSpec, ports: ModelPo
           throw new LongrunError('foreign_image');
       }
       const n = ++requestNumber;
+      const stage = policy.phase === 'visual_decision' ? visualStage(messages) : undefined;
+      const name = stage ?? policy.phase;
+      stageCounts[name] = (stageCounts[name] ?? 0) + 1;
       // These private records are not reachable through the actor API.
-      writeJson(join(privateDir, `request-${String(n).padStart(4, '0')}.json`), { phase: policy.phase, messages });
-      const response = await ports.complete({ messages }, { phase: policy.phase,
+      writeJson(join(privateDir, `request-${String(n).padStart(4, '0')}.json`), { phase: policy.phase, stage: name, messages });
+      const response = await ports.complete({ messages }, { phase: policy.phase, stage,
         transportPhase: policy.phase === 'visual_decision' ? 'local_extraction' : policy.phase });
       writeJson(join(privateDir, `response-${String(n).padStart(4, '0')}.json`), response);
       return { status: 200, data: { model: response.model, choices: [{ message: { content: response.text }, finish_reason: response.finishReason }],
@@ -162,7 +166,7 @@ export async function createInteractiveSession(spec: LongrunSpec, ports: ModelPo
   const saveStatus = () => {
     writeJson(join(humanDir, 'public.json'), publicState());
     writeJson(join(privateDir, 'diagnostics.json'), { ...spec, session, terminal: terminal ?? null,
-      observationLoads, restorationChecks, requests: requestNumber, turns,
+      observationLoads, restorationChecks, requests: requestNumber, stageCounts, turns,
       status: task.getState().status, publicEventCount: task.getState().events.length,
       model: ports.model, profileSha256: resolved.pin.profileSha256 });
   };
