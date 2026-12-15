@@ -43,6 +43,7 @@ import { resolvePublicQuote } from './evidence.ts';
 import type { QuoteId } from './evidence.ts';
 import { readTrialGeneration } from './generation.ts';
 import { checkedJevAnswers, classifyTurnError, JevLimitError, jevRequestHash } from './jev-limit-guard.ts';
+import type { JevInputBudgetTrace } from './jev-limit-guard.ts';
 import type { JevLimitEvent } from './jev-limit-guard.ts';
 import { currentNamingAgreement, namingSourceIds } from './naming.ts';
 import { validHumanSources } from './naming-v38.ts';
@@ -53,6 +54,9 @@ import { textBoundary } from './terra-history-window.ts';
 import { createTrialTurns } from './turn.ts';
 import { v38ChoiceLabels, v38DecisionTrace, v38PrestageTrace } from './turn.ts';
 import type { TrialTurnPorts, TrialTurnState } from './turn.ts';
+import { V40_DECISION_VERSION, V40_GENERATION_VERSION, V40_PARTICIPANT_PROFILE, V40_PIN_VERSION, V40_RUNTIME_VERSION } from './visual-contract.ts';
+import type { VisualDecisionPort } from './visual-contract.ts';
+import type { V40Pin, V40TurnRuntimeOptions } from './v40-profile.ts';
 
 const TASK = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
 // v38 states the orientation premise only as far as the participants were told it (the reception's rotation mode).
@@ -139,16 +143,28 @@ export function validateV36Record(record: RecordData, strategy: unknown, profile
 export const v39RecordOptions = {
   runtimeVersion: V39_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V39_GENERATION_VERSION,
 } as const;
+export const v40RecordOptions = {
+  runtimeVersion: V40_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V40_GENERATION_VERSION,
+} as const;
 
 export function validateV39Record(value: unknown, strategy: unknown, pin: V39Pin): void {
+  return validateCandidateRecord(value, strategy, pin, false);
+}
+
+export function validateV40Record(value: unknown, strategy: unknown, pin: V40Pin): void {
+  return validateCandidateRecord(value, strategy, pin, true);
+}
+
+function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin | V40Pin, visual: boolean): void {
   if (!value || typeof value !== 'object' || !exact(pin, ['version', 'profileSha256']) ||
-      pin.version !== V39_PIN_VERSION || !hash(pin.profileSha256) ||
+      pin.version !== (visual ? V40_PIN_VERSION : V39_PIN_VERSION) || !hash(pin.profileSha256) ||
       strategy !== 'bypass-enabled' && strategy !== 'repair-first') return invalid();
   const record = value as RecordData;
   const queue = record.queueState;
   if (!queue || record.options?.openingMode !== SCRIPTED_OPENING_MODE || !Array.isArray(queue.events) ||
       !Array.isArray(queue.pendingHumanEventIds) || !Array.isArray(record.events)) return invalid();
-  const snapshot = savedV39Snapshot(record.v39Snapshot, queue.privateState as CandidateState, pin);
+  const snapshot = savedV39Snapshot(visual ? record.v40Snapshot : record.v39Snapshot, queue.privateState as CandidateState,
+    { version: V39_PIN_VERSION, profileSha256: pin.profileSha256 });
   const events = v26Events(queue.events);
   const visible = v26Events(record.events);
   const last = events.at(-1);
@@ -163,15 +179,17 @@ export function validateV39Record(value: unknown, strategy: unknown, pin: V39Pin
       !isDeepStrictEqual(ledgerPin, record.options.participantModelPin) ||
       !initial || researchHash(initial) !== (record.initialObservation as { memoSha256?: unknown })?.memoSha256 ||
       state.trialState && state.trialState.approvalSha256 !== researchHash({ profileSha256: pin.profileSha256, memo: initial })) return invalid();
-  validateTurnRecord(record, strategy, pin.profileSha256, V39_PARTICIPANT_PROFILE, v39RecordOptions);
+  validateTurnRecord(record, strategy, pin.profileSha256,
+    visual ? V40_PARTICIPANT_PROFILE : V39_PARTICIPANT_PROFILE, visual ? v40RecordOptions : v39RecordOptions);
 }
 
 // The v39 envelope is independent. Its engine still writes the v38 judgments and traces.
 function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256: string,
-  participantDialogueProfile: V36FamilyParticipantProfile | typeof V39_PARTICIPANT_PROFILE,
-  recordOptions: ReturnType<typeof v36RecordOptions> | typeof v39RecordOptions) {
+  participantDialogueProfile: V36FamilyParticipantProfile | typeof V39_PARTICIPANT_PROFILE | typeof V40_PARTICIPANT_PROFILE,
+  recordOptions: ReturnType<typeof v36RecordOptions> | typeof v39RecordOptions | typeof v40RecordOptions) {
   const options = record.options;
-  const engine = recordOptions.runtimeVersion === V39_RUNTIME_VERSION ? V38_RUNTIME_VERSION : recordOptions.runtimeVersion;
+  const engine = recordOptions.runtimeVersion === V39_RUNTIME_VERSION || recordOptions.runtimeVersion === V40_RUNTIME_VERSION
+    ? V38_RUNTIME_VERSION : recordOptions.runtimeVersion;
   if (options?.jevResearch !== true || options.participantDialogueProfile !== participantDialogueProfile ||
       options.profileSha256 !== profileSha256 || !Object.entries(recordOptions).every(([key, value]) => options[key] === value) ||
       options.referenceMemory !== true || options.memoryPruneVersion !== CLAIM_PRUNE_V3 || record.strategy !== strategy ||
@@ -193,8 +211,8 @@ function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256
   const pending = record.queueState!.pendingHumanEventIds;
   const events = v26Events(record.queueState!.events as readonly unknown[]);
   validateHumanProposals(state.trialState, engine, events, Object.keys(state.ledger));
-  const flight = participantDialogueProfile === V39_PARTICIPANT_PROFILE
-    ? checkedCandidateInFlight(state as CandidateState, events) : checkedInFlight(state, events);
+  const flight = participantDialogueProfile === V39_PARTICIPANT_PROFILE || participantDialogueProfile === V40_PARTICIPANT_PROFILE
+    ? checkedCandidateInFlight(state as CandidateState, events, participantDialogueProfile === V40_PARTICIPANT_PROFILE) : checkedInFlight(state, events);
   if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
       record.queueState!.closed === true && !flight.fault || flight.fault && record.queueState!.errorCode !== 'ai_unavailable')) return invalid();
   const turns = new Map(state.judgments.map(turn => [turn.jevTurn.attemptNumber, turn]));
@@ -363,7 +381,7 @@ export function createV36TurnRuntime(options: Options) {
   let baseline: ObservationMemo | undefined;
   let runtime: ReturnType<typeof createTrialTurns> | undefined;
   type Stages = ReturnType<typeof createTrialTurns>['stages'];
-  type Cache = { eventId: string; answers: Map<string, unknown>; journal: InFlightTurn;
+  type Cache = { eventId: string; answers: Map<string, unknown>; inputBudgets: Map<string, JevInputBudgetTrace>; journal: InFlightTurn;
     reobservation?: SavedReobservation;
     prepared?: Awaited<ReturnType<ReturnType<typeof createTrialTurns>['prepareTurn']>>;
     route?: Awaited<ReturnType<Stages['planRoute']>>; details?: Awaited<ReturnType<Stages['planDetails']>> };
@@ -429,6 +447,9 @@ export function createV36TurnRuntime(options: Options) {
     const comparisonIndex = buildRotationMemoryComparisonIndex(memo);
     return createTrialTurns({ own, observationMemo: memo, approval, comparisonIndex }, {
       jev: sendJev,
+      onJevInputBudget(entry) {
+        active?.cache.inputBudgets.set(`${entry.stage}/${entry.requestHash}`, entry);
+      },
       extractSemanticUnits: async (messages, signal) => (await client.complete(messages, { phase: 'local_extraction', timeoutMs: 3000, signal })).text,
       async reobserve(input, call) {
         const turn = active;
@@ -572,13 +593,16 @@ export function createV36TurnRuntime(options: Options) {
     let trace: object = {};
     // Kept only in jevTraces. The retry journal and the next turn never consume these fields.
     const research: Record<string, unknown> = {};
+    let inputBudgets = new Map<string, JevInputBudgetTrace>();
     let traceRecorded = false;
     function recordTrace() {
       traceRecorded = true;
+      if (inputBudgets.size) research.inputDegradations = structuredClone([...inputBudgets.values()]);
       const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: Date.now() - started } };
       attempts.push(saved);
-      options.onJevTurnTrace?.(v38 ? { ...saved, variant: v38.variant, orientation: v38.orientation, research } : saved);
+      options.onJevTurnTrace?.(v38 ? { ...saved, variant: v38.variant, orientation: v38.orientation, research }
+        : inputBudgets.size ? { ...saved, research } : saved);
     }
     try {
       const state = validate(input.privateState, input.events);
@@ -587,9 +611,10 @@ export function createV36TurnRuntime(options: Options) {
       const turns = v26PublicTurns(v26Events(input.events), last.seq);
       if (cache?.eventId !== last.id) {
         const journal = state.inFlightTurn ?? { humanEventId: last.id, calls: {}, fault: null, transientRetries: 0 };
-        cache = { eventId: last.id, journal, answers: new Map(Object.entries(journal.calls)), reobservation: journal.reobservation };
+        cache = { eventId: last.id, journal, answers: new Map(Object.entries(journal.calls)), inputBudgets: new Map(), reobservation: journal.reobservation };
       }
       cache.journal = { ...cache.journal, fault: null, transientRetries: state.inFlightTurn?.transientRetries ?? 0 };
+      inputBudgets = cache.inputBudgets;
       active = { state, cache, signal: input.signal, sendTail: Promise.resolve() };
       await saveFlight(active);
       const { stages } = runtime;
@@ -743,14 +768,16 @@ export function createV36TurnRuntime(options: Options) {
 }
 
 // Keep the candidate snapshot and its required partition out of the legacy record reader.
-function checkedCandidateInFlight(state: CandidateState, events?: ReturnType<typeof v26Events>): CandidateFlight | null {
+function checkedCandidateInFlight(state: CandidateState, events?: ReturnType<typeof v26Events>, visual = false): CandidateFlight | null {
   const flight = state.inFlightTurn;
   if (flight === null) return null;
   const event = events?.at(-1);
   if (!flight || !Object.hasOwn(flight, 'semanticUnits') || !exact(flight, ['humanEventId', 'calls', 'fault', 'semanticUnits',
-    ...['transientRetries', 'reobservation'].filter(key => Object.hasOwn(flight, key))]) ||
+    ...['transientRetries', 'reobservation', ...(visual ? ['visualCalls'] : [])].filter(key => Object.hasOwn(flight, key))]) ||
       event?.speaker !== 'human' || event.id !== flight.humanEventId) return invalid();
-  const { semanticUnits, ...common } = flight;
+  const { semanticUnits, visualCalls, ...common } = flight;
+  if (visualCalls !== undefined && (!visual || !exact(visualCalls, Object.keys(visualCalls)) ||
+      !Object.entries(visualCalls).every(([key, value]) => hash(key) && typeof value === 'string' && value.length <= 100_000))) return invalid();
   const verified = verifyCandidateHumanUnits({ turn: event.seq, speaker: 'human', text: event.text }, semanticUnits);
   // Reuse only the common journal checks. No candidate unit passes through the legacy parser.
   if (!verified.ok) return invalid();
@@ -801,6 +828,23 @@ export function createV39TurnRuntime(options: V39TurnRuntimeOptions): CandidateT
       typeof binding.build !== 'function' || typeof v39.jev !== 'function' || typeof v39.runLogicalExtraction !== 'function') return invalid();
   return candidateRuntime({ ...common, rotationMode: manifest.rotationMode, spec, baseProfileSha256: seed,
     jev: v39.jev, sendOnce: v39.sendOnce }, binding, { onV39Turn, runLogicalExtraction: v39.runLogicalExtraction });
+}
+
+/** Own-image recognition and strategy selection share one model call, before the existing condition intervention. */
+export function createV40TurnRuntime(options: V40TurnRuntimeOptions): CandidateTurnRuntime {
+  const { resolved, decideVisual, ...common } = options;
+  const { manifest, seed, base, binding, spec, pin } = resolved;
+  if (manifest.participantProfile !== V40_PARTICIPANT_PROFILE || manifest.runtimeVersion !== V40_RUNTIME_VERSION ||
+      manifest.decisionVersion !== V40_DECISION_VERSION || manifest.decisionMode !== 'vision_integrated' ||
+      manifest.strategyPolicy !== V36_STRATEGY_POLICY || manifest.stateVersion !== V36_STATE_VERSION ||
+      !hash(base) || seed !== researchHash({ base, manifest }) || pin.version !== V40_PIN_VERSION ||
+      pin.profileSha256 !== candidateExtractionProfileHash(seed, spec)) return invalid();
+  const visual: VisualDecisionPort = decideVisual ?? (async (request, call) =>
+    (await common.client.complete(generationMessages(request.messages), { ...call, phase: 'visual_decision' })).text);
+  return candidateRuntime({ ...common, rotationMode: manifest.rotationMode, spec, baseProfileSha256: seed,
+    jev: async () => { throw new TypeError('unexpected_v40_jev_call'); },
+    sendOnce: async () => { throw new TypeError('unexpected_v40_extraction_call'); } }, binding,
+    { onV39Turn: () => {}, runLogicalExtraction: (_phase, run) => run() }, visual);
 }
 
 function blankTurn(humanEventId: string, requestSeq: number): V39TurnRow {
@@ -862,7 +906,7 @@ function issueRows(plan: TrialPlan, projection: ProjectedExecution): V39IssueRow
 
 type V39Observation = Pick<V39TurnRuntimeOptions, 'onV39Turn'> & Pick<V39TurnRuntimeOptions['v39'], 'runLogicalExtraction'>;
 function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboBinding | Omit<ComboBinding, 'observeDecode'>,
-  v39?: V39Observation): CandidateTurnRuntime {
+  v39?: V39Observation, visual?: VisualDecisionPort): CandidateTurnRuntime {
   if (!isValidExtractionSpec(options.spec)) throw new TypeError('invalid_extraction_spec');
   if (!hash(options.baseProfileSha256) || typeof options.sendOnce !== 'function' || typeof options.onPersistInFlight !== 'function') {
     throw new TypeError('invalid_candidate_options');
@@ -910,7 +954,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
   let baseline: ObservationMemo | undefined;
   let runtime: ReturnType<typeof createTrialTurns> | undefined;
   type Stages = ReturnType<typeof createTrialTurns>['stages'];
-  type Cache = { eventId: string; answers: Map<string, unknown>; journal: CandidateFlight;
+  type Cache = { eventId: string; answers: Map<string, unknown>; inputBudgets: Map<string, JevInputBudgetTrace>; journal: CandidateFlight;
     publicHistorySha256?: string;
     targetText: string; extractPending: boolean; unitsPersisted: boolean; humanDiagEmitted: boolean;
     reobservation?: SavedReobservation;
@@ -997,6 +1041,22 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     const comparisonIndex = buildRotationMemoryComparisonIndex(memo);
     return createTrialTurns({ own, observationMemo: memo, approval, comparisonIndex }, {
       jev: sendJev,
+      onJevInputBudget(entry) {
+        active?.cache.inputBudgets.set(`${entry.stage}/${entry.requestHash}`, entry);
+      },
+      ...(visual && { async decideVisual(request, call) {
+        const turn = active;
+        if (!turn || !turn.cache.unitsPersisted) return invalid();
+        checkActive(turn);
+        const requestHash = researchHash(request);
+        const previous = turn.cache.journal.visualCalls?.[requestHash];
+        if (previous !== undefined) return previous;
+        const result = await visual(request, call);
+        checkActive(turn);
+        if (typeof result !== 'string' || result.length > 100_000) throw new TypeError('invalid_v40_visual_decision');
+        await updateFlight(turn, { visualCalls: { ...turn.cache.journal.visualCalls, [requestHash]: result } });
+        return result;
+      } } satisfies Partial<TrialTurnPorts>),
       async reobserve(input, call) {
         const turn = active;
         if (!turn) return invalid();
@@ -1032,7 +1092,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         const messages = generationMessages(request.messages);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
         const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes,
-          false, !!v38.participantV39);
+          false, !!v38.participantV39, !!visual);
         if (publication.length > 12_000 || text.includes(own.ownImage.base64) ||
             findLocalPublicationViolations(publication, messages).length ||
             /\b(?:q_\d+_\d+_\d+|gap_\d+|observation_\d+_\w+|privateState|currentNamingAgreement|planInputMode|s-[0-9a-f]{4})\b/u.test(publication) ||
@@ -1040,7 +1100,9 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           throw new JevTurnError('unsafe_generation');
         return text;
       },
-    }, { ...turnMode, v38, comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
+    }, { ...turnMode, v38,
+      ...(visual && { historyLimits: { maxMessages: 120, maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 } }),
+      comparisonFromMemo: current => current === memo ? comparisonIndex : buildRotationMemoryComparisonIndex(current),
       jevCallCache: {
         get: key => active?.cache.answers.get(key),
         set: (key, answer) => active ? remember(active, key, answer) : invalid(),
@@ -1125,7 +1187,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           !evidence.quotes.every(id => typeof id === 'string' && id.startsWith(`q_${last.aiPublic.aiSeq}_`) &&
             (!source || resolvePublicQuote(new Map([[source.seq, { turn: source.seq, speaker: source.speaker, text: source.text }]]), id)))) invalid();
     } else if (evidence !== null) invalid();
-    return { ...saved, inFlightTurn: checkedCandidateInFlight(saved, events) };
+    return { ...saved, inFlightTurn: checkedCandidateInFlight(saved, events, !!visual) };
   }
 
   async function runAiTurn(input: Parameters<V26Runtime['runAiTurn']>[0]) {
@@ -1148,9 +1210,11 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     let trace: object = {};
     // Kept only in jevTraces. The retry journal and the next turn never consume these fields.
     const research: Record<string, unknown> = {};
+    let inputBudgets = new Map<string, JevInputBudgetTrace>();
     let traceRecorded = false;
     function recordTrace() {
       traceRecorded = true;
+      if (inputBudgets.size) research.inputDegradations = structuredClone([...inputBudgets.values()]);
       const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: now() - started } };
       attempts.push(saved);
@@ -1171,8 +1235,8 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           start: 0, end: last.text.length, text: last.text, kind: 'whole_utterance_guard', source: 'fallback_whole' };
         const journal: CandidateFlight = restored ? structuredClone(restored) :
           { humanEventId: last.id, calls: {}, fault: null, transientRetries: 0, semanticUnits: [guard] };
-        cache = { eventId: last.id, targetText: last.text, publicHistorySha256, journal, answers: new Map(Object.entries(journal.calls)),
-          reobservation: journal.reobservation, extractPending: !restored, unitsPersisted: !!restored, humanDiagEmitted: !!restored };
+        cache = { eventId: last.id, targetText: last.text, publicHistorySha256, journal, answers: new Map(Object.entries(journal.calls)), inputBudgets: new Map(),
+          reobservation: journal.reobservation, extractPending: !restored && !visual, unitsPersisted: !!restored || !!visual, humanDiagEmitted: !!restored };
       }
       // The persistence port can echo a provisional guard even after a rejected write.
       // Only the same event's in-memory flags distinguish that case from cold recovery.
@@ -1187,6 +1251,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           journal.semanticUnits.length !== 1 || journal.semanticUnits[0].source !== 'fallback_whole' ||
           !verifyCandidateHumanUnits(target, journal.semanticUnits).ok)) return invalid();
       current.journal = { ...journal, fault: null, transientRetries: state.inFlightTurn?.transientRetries ?? 0 };
+      inputBudgets = current.inputBudgets;
       active = { state, cache: current, generation: generationId, signal: input.signal, sendTail: Promise.resolve() };
       const turn = active;
       // Also retries a failed result write. No Jev request may precede this save.
@@ -1226,6 +1291,10 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         ...(state.pendingEvidence?.status === 'assessed' && { publicEvidence: { quotes: state.pendingEvidence.quotes } }) }));
       checkActive(turn);
       research.prestage = v38PrestageTrace(prepared);
+      if (prepared.visualDecision) {
+        research.visualDecision = prepared.visualDecision.trace;
+        timings.visualDecision = timings.prestage;
+      }
       observe(() => ({ prestageStatus: prepared.recognition.status,
         recognized: prepared.recognition.status === 'ok' ? directionRow(prepared.recognition.requests.direction) : null,
         waitingIssueCount: prepared.plan.waitingIssueCount, revisitOpportunity: prepared.plan.revisitOpportunity }));
@@ -1261,6 +1330,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           trace = { ...trace, intervention: projection.changes, naming: selected.plan.naming };
         }));
       if (generated.historyWindow) research.historyWindow = generated.historyWindow;
+      if (generated.generationInputBudget) research.generationInputBudget = generated.generationInputBudget;
       const { published, projection, generation } = generated;
       checkActive(turn);
       const { root, issues } = projection.execution;
@@ -1276,13 +1346,16 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           appliedNameLinks: generated.state.memory.naming.humanLinks?.filter(link => link.turn === published.turn) ?? [],
           appliedParentCoverage: generated.state.memory.issues.flatMap(issue => issue.parentCoverage
             .filter(row => row.turn === last.seq).map(coverage => ({ issueId: issue.id, coverage }))) }),
-        publicSpeech: published.text, extractionStatus: 'pending' };
+        publicSpeech: published.text, extractionStatus: visual ? 'assessed' : 'pending',
+        ...(visual && { decisionMode: 'vision_integrated', visualRuntimeVersion: V40_RUNTIME_VERSION }) };
       const judgment: V36Commit = { turnIndex: last.seq, lastEventId: last.id, status: 'committed',
-        jevTurn: { version: runtimeVersion, attemptNumber: input.requestSeq }, extractionStatus: 'pending',
+        jevTurn: { version: runtimeVersion, attemptNumber: input.requestSeq }, extractionStatus: visual ? 'assessed' : 'pending',
         aiPublic: { aiSeq: published.turn, textSha256: researchHash(published.text) } };
       const next: CandidateState = { ...state, ledger: projectLedger(generated.state), trialState: generated.state,
-        observationMemo: generated.state.observationMemo, judgments: [...state.judgments, judgment], pendingEvidence: null, inFlightTurn: null,
-        deferredAiExtraction: { eventId: `event-${published.turn}`, humanEventId: last.id, requestSeq: input.requestSeq, state: 'queued', error: null } };
+        observationMemo: generated.state.observationMemo, judgments: [...state.judgments, judgment],
+        pendingEvidence: visual ? { eventId: `event-${published.turn}`, status: 'assessed', quotes: [`q_${published.turn}_0_${published.text.length}`] } : null,
+        inFlightTurn: null, deferredAiExtraction: visual ? null
+          : { eventId: `event-${published.turn}`, humanEventId: last.id, requestSeq: input.requestSeq, state: 'queued', error: null } };
       clearInFlight();
       return { text: published.text, privateState: next };
     } catch (error) {

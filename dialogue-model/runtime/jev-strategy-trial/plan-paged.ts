@@ -5,6 +5,7 @@ import { resolvePublicQuote } from "./evidence.ts";
 import type { EvidenceTable, QuoteId, QuoteRef } from "./evidence.ts";
 import { assertJevLimits, jevLimitEvent } from "./jev-limit-guard.ts";
 import { boundedJevAnswers, selectBoundedJevChoice } from "./jev-limit-guard.ts";
+import type { JevInputDegradation } from "./jev-limit-guard.ts";
 import type { TrialAttempt, TrialMemory } from "./memory.ts";
 import type { PlanRoot, PlanSubject } from "./plan.ts";
 import type { RecognizedPrestage } from "./prestage.ts";
@@ -355,6 +356,7 @@ export async function pagePlanRoute(base: JevChoiceInput, destinations: RouteIss
     [field, Object.fromEntries(Object.entries(entries).filter(([, id]) => !waitingIds.has(id)))]));
   let pageCount = 0;
   let summaryFinalistComparison = false;
+  const inputDegradations: JevInputDegradation[] = [];
 
   for (const [field, offered] of Object.entries(destinations)) {
     const question = base.questions[field];
@@ -380,6 +382,7 @@ export async function pagePlanRoute(base: JevChoiceInput, destinations: RouteIss
         return response;
       }, { scope: (fields, summary) => make(Object.keys(fields[field].criteria), summary).request.state });
       nominees.push(answer.choice);
+      inputDegradations.push(...answer.inputDegradations ?? []);
       summaryFinalistComparison ||= answer.summaryFinalistComparison;
     }
     if (labels.some(label => !evaluated.has(label))) throw new TypeError("unassessed_runtime_waiting_issue");
@@ -421,7 +424,10 @@ export async function pagePlanRoute(base: JevChoiceInput, destinations: RouteIss
     ...result.answers[field], probabilities: Object.fromEntries(Object.keys(criteria).map(label => [label, result.answers[field].probabilities[label] ?? 0])),
   }]));
   return { answers: readPlanAnswers(base, restored), pageCount, excludedWaitingIssues, pagedEliminatedLabels,
-    summaryFinalistComparison: summaryFinalistComparison || result.summaryFinalistComparison };
+    summaryFinalistComparison: summaryFinalistComparison || result.summaryFinalistComparison,
+    ...((inputDegradations.length || result.inputDegradations?.length) && {
+      inputDegradations: [...inputDegradations, ...result.inputDegradations ?? []],
+    }) };
 }
 
 export async function pagePlanDetails(base: JevChoiceInput, referenced: DetailIssueChoices, send: PagePort, retained: WaitingPlanEvidence) {
@@ -444,5 +450,6 @@ export async function pagePlanDetails(base: JevChoiceInput, referenced: DetailIs
     return sendPage(request, "details_page", ids.filter(id => selected.has(id)), send);
   }, page);
   return { answers: readPlanAnswers(base, result.answers), pageCount: result.pageCount,
-    pagedEliminatedLabels: result.eliminatedLabels, summaryFinalistComparison: result.summaryFinalistComparison };
+    pagedEliminatedLabels: result.eliminatedLabels, summaryFinalistComparison: result.summaryFinalistComparison,
+    ...(result.inputDegradations?.length && { inputDegradations: result.inputDegradations }) };
 }

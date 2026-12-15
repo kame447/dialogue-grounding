@@ -13,7 +13,7 @@ export type TerraServiceTierCall = TerraServiceTierOutcome & Readonly<{ phase: s
 // a targeted re-observation and the utterance generation. The post-publication AI extraction, the initial observation, the final
 // submission and any other phase stay Standard (no service_tier is sent).
 const FAST_PHASES: Readonly<Record<TerraServiceTierPolicy, readonly string[]>> = Object.freeze({
-  [TERRA_TIER_PRE_PUBLICATION_FAST_V1]: Object.freeze(['local_extraction', 'uptake', 'generation', 'observation_targeted']),
+  [TERRA_TIER_PRE_PUBLICATION_FAST_V1]: Object.freeze(['local_extraction', 'uptake', 'generation', 'observation_targeted', 'visual_decision']),
 });
 export const MAX_TERRA_SERVICE_TIER_CALLS = 1000;
 const PHASE = /^[a-z_]{1,40}$/u;

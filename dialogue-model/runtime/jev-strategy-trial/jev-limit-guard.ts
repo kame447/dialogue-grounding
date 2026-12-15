@@ -2,6 +2,8 @@ import type { ChoiceQuestion, JevChoiceInput } from "../local-grounding/jev-loca
 import { JEV_LOCAL_TEST_MODEL } from "../local-grounding/jev-local-test.ts";
 import { jevChoiceAnswersValid } from "../decision/jev-choice-response.ts";
 import { researchHash } from "../v2/research-profile.ts";
+import { fitStructuredInput, INPUT_BUDGET_GUIDE } from "./input-budget.ts";
+import type { InputBudgetReport } from "./input-budget.ts";
 
 export const JEV_WIRE = Object.freeze({ questions: 128, choices: 256, stateChars: 40_000, bodyBytes: 1_048_576 });
 
@@ -46,6 +48,83 @@ export function assertJevLimits(request: JevChoiceInput) {
   if (event) throw new JevLimitError(event);
 }
 
+export type JevInputDegradation = InputBudgetReport & Readonly<{ questionFields?: readonly string[] }>;
+
+/** Metadata only: no omitted dialogue text is copied to research traces. */
+export function jevInputDegradation(request: JevChoiceInput): JevInputDegradation | null {
+  try {
+    const meta = JSON.parse(request.state).inputBudget;
+    return meta?.version === "dialogue_input_budget_v1" && meta.judgmentIncomplete === true
+      ? { ...meta, guide: undefined, sentChars: request.state.length } : null;
+  } catch { return null; }
+}
+
+export type JevInputBudgetTrace = Readonly<{
+  stage: 'prestage' | 'triage' | 'plan' | 'plan_details';
+  requestHash: string;
+  version: InputBudgetReport['version'];
+  mode: InputBudgetReport['mode'];
+  originalChars: number;
+  sentChars: number;
+  omittedEntries: number;
+  excerptedValues: number;
+  changedPathCount: number;
+  questionFieldCount: number;
+  judgmentIncomplete: true;
+}>;
+
+/** Closed, content-free telemetry for the actual bounded request, including replayed cached calls. */
+export function jevInputBudgetTrace(request: JevChoiceInput,
+  stage: 'prestage' | 'plan' | 'plan_details'): JevInputBudgetTrace | null {
+  const report = jevInputDegradation(request);
+  if (!report || !['related', 'excerpts', 'minimal'].includes(report.mode) ||
+      ![report.originalChars, report.sentChars, report.omittedEntries, report.excerptedValues, report.changedPathCount]
+        .every(value => Number.isSafeInteger(value) && value >= 0)) return null;
+  return {
+    stage: stage === 'prestage' && Object.keys(request.questions).every(key => key.startsWith('triage_')) ? 'triage' : stage,
+    requestHash: jevRequestHash(request), version: report.version, mode: report.mode,
+    originalChars: report.originalChars, sentChars: request.state.length,
+    omittedEntries: report.omittedEntries, excerptedValues: report.excerptedValues, changedPathCount: report.changedPathCount,
+    questionFieldCount: Array.isArray(report.questionFields) ? report.questionFields.length : 0,
+    judgmentIncomplete: true,
+  };
+}
+
+/** Final send fallback. Called after scope selection and pagination, never to mutate stored memory. */
+export function fitJevRequest(request: JevChoiceInput, allowQuestionExcerpts = true): {
+  request: JevChoiceInput; degradation: JevInputDegradation | null;
+} {
+  if (!jevLimitEvent(request)) return { request, degradation: jevInputDegradation(request) };
+  let questions = request.questions;
+  const questionFields: string[] = [];
+  const envelope = () => jevRequestSize({ state: "", questions }).bodyBytes;
+  // A single description/instruction can itself exceed 1 MiB. Labels and their complete coverage remain unchanged.
+  if (allowQuestionExcerpts && envelope() > JEV_WIRE.bodyBytes - 64_000) {
+    questions = Object.fromEntries(Object.entries(questions).map(([field, question]) => {
+      questionFields.push(field);
+      return [field, { ...question, instructions: anchorSummary(question.instructions),
+        criteria: Object.fromEntries(Object.entries(question.criteria).map(([label, text]) => [label, anchorSummary(text)])) }];
+    }));
+  }
+  // Six bytes per UTF-16 unit covers JSON escaping as well as non-ASCII text.
+  const maxChars = Math.max(1024, Math.min(JEV_WIRE.stateChars - (questionFields.length ? 2_000 : 0),
+    Math.floor((JEV_WIRE.bodyBytes - envelope()) / 6)));
+  const fitted = fitStructuredInput(request.state, { maxChars, focusText: JSON.stringify(questions) });
+  let state = fitted.state;
+  let degradation: JevInputDegradation | null = fitted.report ?? jevInputDegradation({ state, questions });
+  if (questionFields.length) {
+    let value: Record<string, unknown>;
+    try { const parsed = JSON.parse(state); value = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : { context: parsed }; }
+    catch { value = { contextText: state }; }
+    degradation = { version: "dialogue_input_budget_v1", mode: "excerpts", originalChars: request.state.length,
+      sentChars: 0, omittedEntries: 0, excerptedValues: questionFields.length, changedPaths: [], changedPathCount: 0,
+      ...degradation, judgmentIncomplete: true, questionFields };
+    state = JSON.stringify({ ...value, inputBudget: { ...degradation, guide: INPUT_BUDGET_GUIDE } });
+    degradation = { ...degradation, sentChars: state.length };
+  }
+  return { request: { state, questions }, degradation };
+}
+
 export type JevSelectionPort = (request: JevChoiceInput) => Promise<unknown>;
 
 export type JevCallCache = Readonly<{
@@ -81,8 +160,9 @@ export function checkedJevAnswers(request: JevChoiceInput, answers: unknown): Je
 }
 
 export async function selectJevChoices(request: JevChoiceInput, call: JevSelectionPort): Promise<Record<string, string>> {
-  assertJevLimits(request);
-  const answers = checkedJevAnswers(request, await call(structuredClone(request)));
+  const answers = jevLimitEvent(request)
+    ? (await boundedJevAnswers(request, call)).answers
+    : checkedJevAnswers(request, await call(structuredClone(request)));
   return Object.fromEntries(Object.entries(answers).map(([field, answer]) => [field, answer.choice]));
 }
 
@@ -113,17 +193,21 @@ export async function selectBoundedJevChoice(state: string, field: string, quest
   let summaryFinalistComparison = false;
   let summaries = false;
   const eliminatedLabels = new Set<string>();
+  const inputDegradations: JevInputDegradation[] = [];
   const build = (entries: readonly [string, string][]) => {
     const questions = { [field]: { ...question, criteria: Object.fromEntries(entries) } };
     return { state: options.scope?.(questions, summaries) ?? state, questions };
   };
   const send = async (request: JevChoiceInput) => {
-    assertJevLimits(request);
-    return checkedJevAnswers(request, await call(structuredClone(request)))[field];
+    const fitted = fitJevRequest(request);
+    assertJevLimits(fitted.request);
+    if (fitted.degradation) inputDegradations.push(fitted.degradation);
+    return checkedJevAnswers(fitted.request, await call(structuredClone(fitted.request)))[field];
   };
   const withNeutral = (entries: readonly [string, string][]) => neutral ?
     original.filter(entry => entry === neutral || entries.includes(entry)) : entries;
   const result = (answer: JevAnswer) => ({ ...answer, confidence: answer.confidence ?? null, rounds, summaryFinalistComparison, eliminatedLabels: [...eliminatedLabels],
+    ...(inputDegradations.length && { inputDegradations }),
     probabilities: Object.fromEntries(original.map(([label]) => [label, answer.probabilities[label] ?? 0])) });
   if (!jevLimitEvent(direct)) {
     rounds = 1;
@@ -136,7 +220,9 @@ export async function selectBoundedJevChoice(state: string, field: string, quest
     const request = build(entries);
     if (summaries) request.questions[field] = { ...question, criteria: Object.fromEntries(entries.map(([label, description]) =>
       [label, (options.summary ?? ((_label, text) => anchorSummary(text)))(label, description)])) };
-    return request;
+    // Only a scoped state that still exceeds the limit is degraded. Normal full comparisons stay intact.
+    return (request.state.length > JEV_WIRE.stateChars && entries.length <= 1 + Number(Boolean(neutral))) || summaries
+      ? fitJevRequest(request, summaries).request : request;
   };
   for (;;) {
     rounds++;
@@ -150,15 +236,11 @@ export async function selectBoundedJevChoice(state: string, field: string, quest
       let entries = [first];
       let request = requestFor(withNeutral(entries));
       if (jevLimitEvent(request)) {
-        // The neutral label may be the difference between a legal singleton and an oversized pair.
-        assertJevLimits(build([first]));
-        if (summaries) assertJevLimits(request);
-        const originalRequest = request;
-        summaries = true;
-        request = requestFor(withNeutral(entries));
-        summaries = false;
-        if (jevLimitEvent(request)) assertJevLimits(originalRequest);
-        summaryFinalistComparison = true;
+        // An oversized singleton cannot be paged further. Keep its labels and send a marked, bounded view.
+        const fitted = fitJevRequest(request);
+        request = fitted.request;
+        assertJevLimits(request);
+        summaryFinalistComparison ||= Boolean(fitted.degradation?.questionFields?.length);
       }
       offset++;
       while (offset < candidates.length && entries.length < JEV_WIRE.choices - Number(Boolean(neutral))) {
@@ -183,7 +265,7 @@ export async function selectBoundedJevChoice(state: string, field: string, quest
     }
     if (!winners.length && lastNeutral) return result(lastNeutral);
     if (winners.length >= candidates.length) {
-      if (summaries) throw new JevLimitError(jevLimitEvent(final)!);
+      if (summaries) return result(await send(final));
       // Two full singleton criteria can each fit while their shared envelope cannot fit.
       // A round of compact finalist descriptions must replace that non-shrinking round.
       summaries = true;
@@ -194,14 +276,20 @@ export async function selectBoundedJevChoice(state: string, field: string, quest
 }
 
 /** Batch independent fields without losing any. A field whose scoped singleton still exceeds the wire uses a tournament. */
-export async function boundedJevAnswers(request: JevChoiceInput, call: JevSelectionPort, scope?: ChoiceScope) {
+export async function boundedJevAnswers(request: JevChoiceInput, call: JevSelectionPort, scope?: ChoiceScope): Promise<{
+  answers: JevAnswers; pageCount: number; eliminatedLabels: Record<string, string[]>; summaryFinalistComparison: boolean;
+  inputDegradations?: readonly JevInputDegradation[];
+}> {
   const answers: JevAnswers = {};
   const eliminatedLabels: Record<string, string[]> = {};
   let pageCount = 0;
   let summaryFinalistComparison = false;
+  const inputDegradations: JevInputDegradation[] = [];
   const send = async (part: JevChoiceInput) => {
-    assertJevLimits(part);
-    const answer = checkedJevAnswers(part, await call(structuredClone(part)));
+    const fitted = fitJevRequest(part);
+    assertJevLimits(fitted.request);
+    const answer = checkedJevAnswers(fitted.request, await call(structuredClone(fitted.request)));
+    if (fitted.degradation) inputDegradations.push(fitted.degradation);
     pageCount++;
     return answer;
   };
@@ -211,14 +299,15 @@ export async function boundedJevAnswers(request: JevChoiceInput, call: JevSelect
 
   const build = (entries: typeof questions) => {
     const questions = Object.fromEntries(entries);
-    return { questions, state: scope?.(questions) ?? request.state };
+    const page = { questions, state: scope?.(questions) ?? request.state };
+    return !scope && page.state.length > JEV_WIRE.stateChars ? fitJevRequest(page, false).request : page;
   };
   for (let first = 0; first < questions.length;) {
     const [field, question] = questions[first];
     let next = first + 1;
     let page = build(questions.slice(first, next));
     if (jevLimitEvent(page)) {
-      const { eliminatedLabels: eliminated, summaryFinalistComparison: summarized, rounds: _rounds, ...answer } =
+      const { eliminatedLabels: eliminated, summaryFinalistComparison: summarized, rounds: _rounds, inputDegradations: _degradations, ...answer } =
         await selectBoundedJevChoice(page.state, field, question, send, { scope });
       answers[field] = answer;
       if (eliminated.length) eliminatedLabels[field] = eliminated;
@@ -234,7 +323,8 @@ export async function boundedJevAnswers(request: JevChoiceInput, call: JevSelect
     }
     first = next;
   }
-  return { answers: checkedJevAnswers(request, answers), pageCount, eliminatedLabels, summaryFinalistComparison };
+  return { answers: checkedJevAnswers(request, answers), pageCount, eliminatedLabels, summaryFinalistComparison,
+    ...(inputDegradations.length && { inputDegradations }) };
 }
 
 type SelectionGroup = Readonly<{ id: string; description: string; choices: ChoiceQuestion["criteria"] }>;

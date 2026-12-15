@@ -1,4 +1,6 @@
 import { V39_PARTICIPANT_PROFILE, V39_PIN_VERSION, type V39Pin } from '../jev-strategy-trial/v39-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V40_PIN_VERSION } from '../jev-strategy-trial/visual-contract.ts';
+import type { V40Pin } from '../jev-strategy-trial/v40-profile.ts';
 import { createHash } from 'node:crypto';
 import { isPartObservationVersion, type PartObservationVersion } from '../stimuli/part-geometry.ts';
 import { validateRotationMemoryPin, type RotationMemoryPin } from './rotation-memory-pin.ts';
@@ -66,7 +68,7 @@ type Pilot012ParticipantDialogueProfile = typeof PILOT012_PARTICIPANT_PROFILE | 
   typeof PILOT012_V25_PARTICIPANT_PROFILE | typeof PILOT012_V26_PARTICIPANT_PROFILE |
   typeof PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE | typeof PILOT012_V27_PARTICIPANT_PROFILE |
   typeof PILOT012_V28_PARTICIPANT_PROFILE | typeof PILOT012_V29_PARTICIPANT_PROFILE | typeof PILOT012_V30_PARTICIPANT_PROFILE |
-  typeof PILOT012_V36_PARTICIPANT_PROFILE | typeof PILOT012_V37_PARTICIPANT_PROFILE | typeof PILOT012_V38_PARTICIPANT_PROFILE | typeof V39_PARTICIPANT_PROFILE;
+  typeof PILOT012_V36_PARTICIPANT_PROFILE | typeof PILOT012_V37_PARTICIPANT_PROFILE | typeof PILOT012_V38_PARTICIPANT_PROFILE | typeof V39_PARTICIPANT_PROFILE | typeof V40_PARTICIPANT_PROFILE;
 export type ParticipantDialogueProfile = 'participant_dialogue_v12' | 'participant_dialogue_v12_naming_v2' |
   'participant_dialogue_v12_naming_v3' | 'participant_dialogue_v12_naming_v4' | P5ParticipantDialogueProfile | Pilot012ParticipantDialogueProfile;
 export function isP5ParticipantDialogueProfile(value: unknown): value is P5ParticipantDialogueProfile {
@@ -85,7 +87,7 @@ export function isPilot012ParticipantDialogueProfile(value: unknown): value is P
     value === PILOT012_V27_PARTICIPANT_PROFILE || value === PILOT012_V28_PARTICIPANT_PROFILE ||
     value === PILOT012_V29_PARTICIPANT_PROFILE || value === PILOT012_V30_PARTICIPANT_PROFILE ||
     value === PILOT012_V36_PARTICIPANT_PROFILE || value === PILOT012_V37_PARTICIPANT_PROFILE || value === PILOT012_V38_PARTICIPANT_PROFILE ||
-    value === V39_PARTICIPANT_PROFILE;
+    value === V39_PARTICIPANT_PROFILE || value === V40_PARTICIPANT_PROFILE;
 }
 /** Only v24 and v25 carry the approved post-generation check setting. */
 export function hasPostGenerationCheckProfile(value: unknown): value is typeof PILOT012_V24_PARTICIPANT_PROFILE | typeof PILOT012_V25_PARTICIPANT_PROFILE {
@@ -111,6 +113,7 @@ export type ParticipantPlanSettings = {
   participantRuntimeProfile?: ParticipantProductionProfile;
   participantDialogueProfile?: ParticipantDialogueProfile;
   v39Pin?: V39Pin;
+  v40Pin?: V40Pin;
   postGenerationCheck?: PostGenerationCheck;
   initialObservationGeneration?: InitialObservationGeneration;
   /** The Terra service-tier policy this reception froze at approval (new v26-family receptions only; absent = Standard throughout). */
@@ -270,6 +273,7 @@ function participantPlan(value: unknown) {
   const hasProfile = Object.hasOwn(fields, 'participantRuntimeProfile');
   const hasGeneration = Object.hasOwn(fields, 'initialObservationGeneration');
   const hasV39Pin = Object.hasOwn(fields, 'v39Pin');
+  const hasV40Pin = Object.hasOwn(fields, 'v40Pin');
   const hasDialogueProfile = Object.hasOwn(fields, 'participantDialogueProfile');
   const hasPostGenerationCheck = Object.hasOwn(fields, 'postGenerationCheck');
   const hasTierPolicy = Object.hasOwn(fields, 'terraServiceTierPolicy');
@@ -277,7 +281,7 @@ function participantPlan(value: unknown) {
   const p = object(value, [...PLAN_KEYS, ...(hasPrepared ? ['preparedObservations'] : []), ...(hasOpeningMode ? ['openingMode'] : []), ...(hasParts ? ['partObservationVersion'] : []),
     ...(hasRotationMemory ? ['rotationMemory'] : []), ...(hasPrune ? ['memoryPruneVersion'] : []), ...(hasPin ? ['participantModelPin'] : []), ...(hasLimits ? ['participantLimits'] : []),
     ...(hasProfile ? ['participantRuntimeProfile'] : []), ...(hasGeneration ? ['initialObservationGeneration'] : []),
-    ...(hasDialogueProfile ? ['participantDialogueProfile'] : []), ...(hasV39Pin ? ['v39Pin'] : []), ...(hasPostGenerationCheck ? ['postGenerationCheck'] : []),
+    ...(hasDialogueProfile ? ['participantDialogueProfile'] : []), ...(hasV39Pin ? ['v39Pin'] : []), ...(hasV40Pin ? ['v40Pin'] : []), ...(hasPostGenerationCheck ? ['postGenerationCheck'] : []),
     ...(hasTierPolicy ? ['terraServiceTierPolicy'] : [])]);
   if (hasOpeningMode && !isOpeningMode(p.openingMode)) return fail();
   if (hasParts && (!isPartObservationVersion(p.partObservationVersion) || !hasPin || !hasProfile)) return fail();
@@ -290,7 +294,8 @@ function participantPlan(value: unknown) {
   if (pin?.schemaVersion === 'participant_model_pin_v3' && !hasProfile) return fail();
   const dialogueProfile = p.participantDialogueProfile;
   const isV39 = dialogueProfile === V39_PARTICIPANT_PROFILE;
-  if (hasV39Pin !== isV39) return fail();
+  const isV40 = dialogueProfile === V40_PARTICIPANT_PROFILE;
+  if (hasV39Pin !== isV39 || hasV40Pin !== isV40) return fail();
   let v39Pin: V39Pin | undefined;
   if (isV39) {
     if (p.schemaVersion !== 'reception_plan_v3' || !hasOpeningMode) return fail();
@@ -298,12 +303,19 @@ function participantPlan(value: unknown) {
     if (version !== V39_PIN_VERSION || typeof profileSha256 !== 'string' || !owner.test(profileSha256)) return fail();
     v39Pin = { version, profileSha256 };
   }
+  let v40Pin: V40Pin | undefined;
+  if (isV40) {
+    if (p.schemaVersion !== 'reception_plan_v3' || !hasOpeningMode) return fail();
+    const { version, profileSha256 } = object(p.v40Pin, ['version', 'profileSha256']);
+    if (version !== V40_PIN_VERSION || typeof profileSha256 !== 'string' || !owner.test(profileSha256)) return fail();
+    v40Pin = { version, profileSha256 };
+  }
   const postGenerationCheck = p.postGenerationCheck;
   const v26Family = dialogueProfile === PILOT012_V26_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V26_ISSUE_INDEPENDENCE_PARTICIPANT_PROFILE ||
       dialogueProfile === PILOT012_V27_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V28_PARTICIPANT_PROFILE ||
       dialogueProfile === PILOT012_V29_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V30_PARTICIPANT_PROFILE ||
       dialogueProfile === PILOT012_V36_PARTICIPANT_PROFILE || dialogueProfile === PILOT012_V37_PARTICIPANT_PROFILE ||
-      dialogueProfile === PILOT012_V38_PARTICIPANT_PROFILE || isV39;
+      dialogueProfile === PILOT012_V38_PARTICIPANT_PROFILE || isV39 || isV40;
   if (v26Family && !hasRotationMemory) return fail();
   // A tier policy rides only on a v26-family dialogue profile (which already requires the all-Terra pin and the production profile).
   if (hasTierPolicy && (!isTerraServiceTierPolicy(p.terraServiceTierPolicy) || !v26Family || !hasDialogueProfile)) return fail();
@@ -334,6 +346,7 @@ function participantPlan(value: unknown) {
     ...(generation ? { initialObservationGeneration: generation } : {}),
     ...(hasDialogueProfile ? { participantDialogueProfile: dialogueProfile } : {}),
     ...(v39Pin ? { v39Pin } : {}),
+    ...(v40Pin ? { v40Pin } : {}),
     ...(isPostGenerationCheck(postGenerationCheck) ? { postGenerationCheck } : {}),
     ...(hasTierPolicy ? { terraServiceTierPolicy: p.terraServiceTierPolicy as TerraServiceTierPolicy } : {}),
   };
@@ -482,6 +495,7 @@ export async function approveReception(value: unknown, options: ParticipantPlanS
     ...(options.participantRuntimeProfile !== undefined ? { participantRuntimeProfile: options.participantRuntimeProfile } : {}),
     ...(options.participantDialogueProfile !== undefined ? { participantDialogueProfile: options.participantDialogueProfile } : {}),
     ...(options.v39Pin !== undefined ? { v39Pin: options.v39Pin } : {}),
+    ...(options.v40Pin !== undefined ? { v40Pin: options.v40Pin } : {}),
     ...(hasCheckSetting ? { postGenerationCheck: options.postGenerationCheck ?? 'off' } : {}),
     ...(options.initialObservationGeneration !== undefined ? { initialObservationGeneration: options.initialObservationGeneration } : {}),
     ...(options.terraServiceTierPolicy !== undefined ? { terraServiceTierPolicy: options.terraServiceTierPolicy } : {}),

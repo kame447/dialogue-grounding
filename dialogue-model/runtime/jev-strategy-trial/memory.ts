@@ -44,6 +44,7 @@ export type IssueGap = Readonly<{
   publiclyDisclosedTurn?: number;
 }>;
 export type TrialIssue = EvidenceIssue & Readonly<{
+  targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
   adjustments?: readonly V38Judgment[];
   resolution: IssueResolution | null;
@@ -57,6 +58,7 @@ export type TrialMemory = Readonly<{
   naming: NamingLedger;
 }>;
 export type TrialUpdates = Readonly<{
+  targetCorrections?: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[]; turn: number }>[];
   adjustments?: readonly V38Judgment[];
   newIssues?: readonly (EvidenceIssue & Readonly<{ gap?: IssueGap }>)[];
   /** First public raising of a suspected gap (published hold or repair). */
@@ -117,6 +119,18 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
   }
   for (const { issueId, quoteIds } of updates.evidence ?? []) {
     update(issueId, issue => ({ evidence: Object.freeze([...new Set([...issue.evidence, ...quoteIds])]) }));
+  }
+  for (const correction of updates.targetCorrections ?? []) {
+    update(correction.issueId, issue => {
+      if (!correction.figures.length || !correction.evidence.length ||
+          issue.figures.length === correction.figures.length && issue.figures.every((f, i) => f === correction.figures[i])) return {};
+      const after = Object.freeze([...correction.figures]);
+      const evidence = Object.freeze([...correction.evidence]);
+      return { figures: after, evidence: Object.freeze([...new Set([...issue.evidence, ...evidence])]),
+        targetCorrections: Object.freeze([...(issue.targetCorrections ?? []), Object.freeze({
+          turn: correction.turn, before: Object.freeze([...issue.figures]), after, evidence,
+        })]) };
+    });
   }
   // Pair only a previously published action, before appending the actions of this publication.
   for (const row of updates.adjustments ?? []) {

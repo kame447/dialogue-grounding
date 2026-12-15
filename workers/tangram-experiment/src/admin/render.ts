@@ -459,7 +459,7 @@ ${td('操作', `${entry.status === 'pending' && unstarted && approvable ? form(e
     : '<p class="bad">プロトコルが未設定のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>'}
 ${protocol.configured && protocol.legacyFigures ? '<p class="bad">現在の設定は旧方式のため、許可できません（<a href="/admin/reception-settings">受付の設定</a>）</p>' : ''}
 ${selected ? `<p>新規受付の対話バージョン：${escapeHtml(profileLabel)}</p>`
-    : '<p><a href="/admin/reception-settings">受付の設定で v36 か v39 を選んでください</a></p>'}
+    : '<p><a href="/admin/reception-settings">受付の設定で対話バージョンを選んでください</a></p>'}
 ${protocol.mode === 'off' ? '<p>受付を使わない設定です。許可済みの受付は、計画どおり続けられます。</p>' : ''}</div>
 ${unavailableCount ? `<p data-part="incomplete" class="bad" role="status">受付 ${escapeHtml(unavailableCount)} 件の情報を取得できませんでした。${live ? '自動で再確認します。' : ''}</p>` : ''}
 ${items.length ? `<div class="wrap cards" data-part="table"><table><thead>${head(names)}</thead><tbody>${rows}</tbody></table></div>` : unavailableCount ? '' : '<p data-part="empty">受付はありません</p>'}

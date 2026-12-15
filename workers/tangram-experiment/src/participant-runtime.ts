@@ -29,9 +29,13 @@ import { hasV26RecordOptions, isV26ParticipantProfile, v26ParticipantProfile, v2
 import { hasV26RecordMarker } from '../../../dialogue-model/runtime/v26/state.ts';
 import { createV26PlanTransport } from '../../../dialogue-model/runtime/v26/turn.ts';
 import { isV36FamilyParticipantProfile, V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
-import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record, validateV39Record } from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { hasV36RecordMarker, v36ParticipantProfileHash, validateV36Record, validateV39Record, validateV40Record } from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { V39_PARTICIPANT_PROFILE, type ResolveWorkerV39, type V39Jev, type V39Pin, type V39Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
 import { resolveV39 } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
+import { V40_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { resolveV40 } from '../../../dialogue-model/runtime/jev-strategy-trial/v40-profile.ts';
+import type { V40Pin, V40Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v40-profile.ts';
+import type { V39ResolveInput } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
 import { createExtractionClient } from '../../../dialogue-model/runtime/jev-strategy-trial/extraction-client.ts';
 import { assertJevLimits } from '../../../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 import { hasPostGenerationCheckProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion, PILOT012_PARTICIPANT_PROFILE,
@@ -160,6 +164,7 @@ const workerDialogue = {
   [V37_PARTICIPANT_PROFILE]: { profile },
   [V38_PARTICIPANT_PROFILE]: { profile },
   [V39_PARTICIPANT_PROFILE]: { profile },
+  [V40_PARTICIPANT_PROFILE]: { profile },
 } as const;
 
 const resolvedByWorker = new WeakSet<V39Resolved>();
@@ -169,8 +174,20 @@ export const resolveWorkerV39: ResolveWorkerV39 = input => {
   return resolved;
 };
 
-export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord, v39Pin?: V39Pin) {
+const resolvedV40ByWorker = new WeakSet<V40Resolved>();
+export function resolveWorkerV40(input: Omit<V39ResolveInput, 'profile'>): V40Resolved {
+  const resolved = resolveV40({ ...input, profile });
+  resolvedV40ByWorker.add(resolved);
+  return resolved;
+}
+
+export function matchesWorkerDialogueProfile(key: ParticipantDialogueProfile | undefined, record: BaseRecord, v39Pin?: V39Pin, v40Pin?: V40Pin) {
   const { options, queueState } = record;
+  if (key === V40_PARTICIPANT_PROFILE) {
+    if (!v40Pin || v39Pin || Object.hasOwn(record, 'v39Snapshot') || Object.hasOwn(record, 'v39Research')) return false;
+    try { validateV40Record(record, record.strategy, v40Pin); return true; } catch { return false; }
+  }
+  if (v40Pin !== undefined || options.participantDialogueProfile === V40_PARTICIPANT_PROFILE || Object.hasOwn(record, 'v40Snapshot')) return false;
   if (key === V39_PARTICIPANT_PROFILE) {
     if (!v39Pin) return false;
     try {
@@ -355,9 +372,9 @@ function extractionSender(resolved: V39Resolved, proxy: ParticipantService, usag
 }
 
 export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits, usage, historicalLimits, initialObservationGeneration, participantDialogueProfile,
-  preparedObservation, postGenerationCheck, terraServiceTier, v39Resolved }:
+  preparedObservation, postGenerationCheck, terraServiceTier, v39Resolved, v40Resolved }:
   ParticipantObservationOptions & { participantDialogueProfile?: ParticipantDialogueProfile; postGenerationCheck?: PostGenerationCheck;
-    terraServiceTier?: ParticipantTerraServiceTier; v39Resolved?: V39Resolved } &
+    terraServiceTier?: ParticipantTerraServiceTier; v39Resolved?: V39Resolved; v40Resolved?: V40Resolved } &
   ({ limits: Readonly<BudgetLimits>; usage?: never; historicalLimits?: never } |
    { limits?: never; usage?: never; historicalLimits: Readonly<BudgetLimits> | null } |
    { limits?: never; usage: ParticipantUsageLedger; historicalLimits?: never })) {
@@ -387,8 +404,17 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
       throw new NamingTaskError('invalid_options');
     }
   } else if (v39Resolved !== undefined) throw new NamingTaskError('invalid_options');
+  const v40 = participantDialogueProfile === V40_PARTICIPANT_PROFILE;
+  if (v40) {
+    if (!v40Resolved || !resolvedV40ByWorker.has(v40Resolved) || !usage || !proxy.participantUsageGeneration ||
+        initialObservationGeneration !== INITIAL_OBSERVATION_STRUCTURED_V2) throw new NamingTaskError('invalid_options');
+    const usagePin = usage.snapshot().pin;
+    if (v40Resolved.manifest.terraModel !== pin.terraModelId || usagePin.schemaVersion !== 'participant_model_pin_v3' ||
+        usagePin.terraModelId !== pin.terraModelId || usagePin.jevModelId !== pin.jevModelId ||
+        v40Resolved.manifest.serviceTierPolicy !== (terraServiceTier?.policy ?? null)) throw new NamingTaskError('invalid_options');
+  } else if (v40Resolved !== undefined) throw new NamingTaskError('invalid_options');
   // A tier policy exists only on new v26-family receptions with the all-Terra pin and usage metering.
-  if (terraServiceTier && (!(v26 || v36 || v39) || pin.schemaVersion !== 'participant_model_pin_v3' || !usage)) throw new NamingTaskError('invalid_options');
+  if (terraServiceTier && (!(v26 || v36 || v39 || v40) || pin.schemaVersion !== 'participant_model_pin_v3' || !usage)) throw new NamingTaskError('invalid_options');
   const usageOnly = Boolean(usage) || historicalLimits !== undefined;
   const ledger = usage ?? (historicalLimits === undefined ? new RunBudget(limits!) : new LegacyParticipantUsageLedger(historicalLimits));
   const chat = participantChat(proxy, usageOnly);
@@ -474,6 +500,7 @@ export function createWorkerParticipantRuntime({ pin, own, proxy, cache, limits,
       sendOnce: extractionSender(v39Resolved, proxy, usage, terraServiceTier),
       runLogicalExtraction: (phase, run) => usage.logical('terra', phase === 'local_extraction' ? 'dialogue' : 'ai_extraction', run),
     } } : {}),
+    ...(v40Resolved && usage ? { v40: { participantDialogueProfile: V40_PARTICIPANT_PROFILE, resolved: v40Resolved } } : {}),
     ...(postGenerationCheck === undefined ? {} : { postGenerationCheck }),
     observer: createParticipantTerraObserver({ pin, own, proxy, cache, usage, initialObservationGeneration, preparedObservation, terraServiceTier }),
     jevDecision: createJevDecisionClient({ ...transport, enabled: true, questionLayout: runtimeProfile.questionLayout,

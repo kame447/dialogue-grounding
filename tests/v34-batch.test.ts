@@ -241,12 +241,15 @@ test("45 issues all active: the human-request direction passes one question's ch
   assert.ok(lookup("advance_0_specified"));
 });
 
-test("a request whose shared state alone passes the limit fails safely instead of being cut: 80 issues all active", async () => {
-  const { runtime } = recording((request, stage) => stage === "prestage" && request.questions.triage_o0
+test("a request whose shared state passes the limit continues with a marked projection: 80 issues all active", async () => {
+  const { runtime, calls } = recording((request, stage) => stage === "prestage" && request.questions.triage_o0
     ? Object.fromEntries(Object.keys(request.questions).map(name => [name, "active"])) : {});
   const prepared = await runtime.prepareTurn({ task: "図形の呼び名", publicTurns: twoTurns, prior: history(80) });
-  assert.equal(prepared.recognition.status, "unavailable");
-  assert.equal(prepared.prestageAnswers, null);
+  assert.equal(prepared.recognition.status, "ok");
+  assert.ok(prepared.prestageAnswers);
+  assert.ok(withinLimits(calls));
+  assert.ok(calls.some(({ request }) => JSON.parse(request.state).inputBudget?.judgmentIncomplete));
+  assert.equal(prepared.prior.issues.length, 80, "only the outgoing view is pruned");
 });
 
 test("the overflow layout of the direction question decodes a specified destination exactly like the single layout", () => {

@@ -1,0 +1,372 @@
+import type { FigureId } from '../v26/contract.ts';
+import { buildEvidenceTable } from './evidence.ts';
+import type { EvidenceTable, IssueEvidenceLink, QuoteId, LocalIssueId } from './evidence.ts';
+import { splitTerraFixedMaterial, V40_PARTICIPANT_INSTRUCTIONS } from './generation.ts';
+import { noRequests, issuePlanId } from './human-requests.ts';
+import type { RecognizedRequests } from './human-requests.ts';
+import { fitStructuredInput } from './input-budget.ts';
+import { aiHoldUsed, issueStatus } from './memory.ts';
+import type { IssueAspect } from './memory.ts';
+import { applyNamingChoices, currentNamingAgreement, namingSourceIds } from './naming.ts';
+import type { NamingChoice } from './naming.ts';
+import { decodeSemanticNaming, V40_NAMING_INSTRUCTIONS } from './naming-v38.ts';
+import type { SemanticNamingAct } from './naming-v38.ts';
+import { V40_GAP_INSTRUCTIONS } from './options.ts';
+import type { RecognizedNewIssue } from './options.ts';
+import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
+import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
+import { V40_DECISION_VERSION } from './visual-contract.ts';
+import type { PreparedVisualDecision, VisualDecision, VisualDecisionInput, VisualDecisionRequest, VisualSummary } from './visual-contract.ts';
+
+// This shape is sent as a JSON contract in the prompt. The proxy need not forward response_format.
+export const VISUAL_DECISION_SHAPE = {
+  target: { figures: ['own figure ID'], center: null, comparisonFigures: [] },
+  references: [{ quoteId: 'public quote ID', role: 'target|comparison|other', figures: ['own figure ID'] }],
+  observations: [{ figureId: 'own figure ID', shapeFacts: ['visible feature'], uncertain: [] }],
+  replies: [{ quoteId: 'currentHuman quote ID', kind: 'answer|clarify|uncertain' }],
+  naming: [{ kind: 'propose|reconfirm|correct|rename|withdraw|accept', quoteId: 'current human quote ID',
+    name: null, figureId: null, priorQuoteId: null, handling: 'keep|adopt', mode: 'full|practical|elimination', correctReferent: false }],
+  proposeNamesFor: [],
+  gaps: [{ existingIssueId: null, quoteId: 'current human quote ID', figures: ['own figure ID'],
+    correctReferent: false,
+    aspect: 'whole|contrast|orientation|naming|other', gap: 'explicit|suspected',
+    ownView: 'our view', partnerView: 'view evidenced by the partner utterance', discrepancy: 'specific difference',
+    evidence: ['public quote ID'], action: 'repair_now|hold|carry|practical|in_progress|resolve',
+    origin: 'ai|human', originQuoteId: null, actual: 'shared|own_only|no_gain|unknown',
+    continueHere: 'partner_detail|new_angle|both|low|unknown', benefitElsewhere: 'yes|no|unknown' }],
+  movement: { kind: 'stay|advance|revisit|human', figureId: null, issueId: null,
+    aspect: null, choose: 'none|ai|human', quoteId: null },
+  close: 'continue|consult|acknowledge_human',
+} as const;
+
+export const V40_VISUAL_INSTRUCTIONS = [
+  V40_PARTICIPANT_INSTRUCTIONS, V40_GAP_INSTRUCTIONS, V40_NAMING_INSTRUCTIONS,
+  'あなたは同じ参加者の判断段階です。自分側の画像と公開対話から、今回必要な意味解釈・参照対象・命名・ずれ・対応方略を一度に選びます。発話は別段階で生成します。実験条件はまだ渡されず、後でプログラムが方略の採否だけを操作します。',
+  '画像の各図形は ownFigures の自側座標と内部IDで照合する。相手側の配置・向き・対象を知っていると仮定しない。自側の画像で観察できた形と、相手の発話から推測した見立てを分ける。形の不確かさを隠さない。事前メモの仮説は正解ではなく、今の画像で確かめられる。',
+  'target.figures は今回の相手発話を読んで参照先を理解した時点の対象、center はその主対象。previousAttention をそのままコピーしない。相手が今回新しい図形を選んだなら、その新しい対象へ target を更新する。人が選んだ対象を movement.kind=human の移動先にも指定してよい。',
+  'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。単に大きさ等の比較に使った図形は comparisonFigures に置く。例：相手が「船と同じ大きさの別の図形を見よう」と言えば、別の図形が target、船が比較用であり、以前の全図形の注意範囲を target に残さない。ただし複数図形を実際に比較している発話なら target は複数でよく、比較用の図形と一部重なってもよい。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
+  'references は今回必要な言及だけ。全図形・全保留問題を毎回採点しない。関係のない以前の問題は配列に含めず保存したままとする。未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
+  'naming は見立ての説明と名前の提案・採否を区別する。name は原文の名前全体をそのままコピーし、形容部分を切らない。例えば「横を向いたふくろう」を「ふくろう」だけにしない。字の開始・終了位置は計算しない。quoteId は根拠の引用、priorQuoteId は既存提案の識別子。短い再確認では name=null と priorQuoteId を用い、前の案を再利用する。',
+  'references で未採用の旧提案の引用を今回の対象に結び付け、その原文に今回と同じ名前全体があるなら、同じ案の継続・訂正として元の priorQuoteId を使う。旧記録の名前が短すぎたり対象が誤っていたりしても、新しい propose で重複登録して済ませない。別図形への意図的な同名提案なら、旧提案の引用はその旧対象に結び付け、新しい提案とは区別する。',
+  '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えだけを直すなら correct と correctReferent=true。未採用の案の対象訂正と、訂正先の既存名の明示的な変更が重なるなら rename と correctReferent=true を併用し、元の priorQuoteId を保つ。対象の訂正を理由に既存名を自動で置き換えない。accept は過去のAI命名提案への人の同意。handling=adopt は採用すると決めた時だけで、この後の発話で明確に返答して記録する。一発話で adopt は最大一件。他の案は keep で残す。',
+  'gaps には参加者間の具体的な捉え方の差か、その可能性の根拠を記す。単に質問を受けた・情報が足りない・見立てがまだ浮かばないだけなら []。ownView、partnerView、discrepancy は観察できる内容を短く記し、思考過程は書かない。既存の同じ論点は existingIssueId を用いて重複作成しない。省略された材料は、ずれがない／解消した証拠にならない。',
+  'resolve は入力の issues にある既存論点の解消にだけ使い、existingIssueId にそのIDを指定する。この操作には quoteId と evidence を合わせて、解消を支える異なる公開引用IDが二つ以上必要。existingIssueId=null の新規論点に resolve は使わない。過去に既に解消したずれや、今回の訂正で解消し現在の相違が残っていない取り違えを、新しい修復の論点として作り直さない。必要な現在の対象・名前の訂正は references と naming に記録する。現在も具体的なずれが残り、対応する既存論点がなければ、新規論点として repair_now 等の必要な対応を選べる。',
+  '以前の論点を誤った図形に結び付けていたと分かった時だけ gaps.correctReferent=true として、以前の引用と今回の訂正根拠を evidence に含める。単に今回別の図形に話が移っただけでは古い論点の対象を書き換えない。',
+  '普通の問いには replies=answer。複数の問いにも必要な答えを残す。ずれへの repair_now は自分の見え方の説明・必要な訂正・一つの確認等で調整することを表し、質問や謝罪を必須にしない。',
+  'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、name=null、correctReferent=true とし、訂正先が未命名なら naming.kind=correct、訂正先の既存名も明示的に変えるなら naming.kind=rename とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
+  'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。人が主導した保留・移行は origin=human とその公開引用を付ける。',
+  'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪、human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
+  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。次の図形を選んだら figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは gaps.existingIssueId に残す。stay は移動先なしでよい。',
+  '下のJSON形だけを返す。例の選択肢の縦棒は使わず一つ選ぶ。該当しない配列は[]、不明なIDはnull。IDは与えられたものだけ。説明文、Markdown、公開発話を付けない。',
+  JSON.stringify(VISUAL_DECISION_SHAPE),
+].join('\n');
+
+type Row = Record<string, unknown>;
+function fail(): never { throw new TypeError('invalid_v40_visual_decision'); }
+const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_human';
+const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
+const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
+const conflictingHumanTarget = 'invalid_v40_visual_decision:human_destination_target_conflict';
+const namingContractHints = new Map([
+  ['rename_required', '指定した案の対象には別の合意名があります。公開対話でその名前を変える根拠があるなら rename を使ってください。未採用の案の対象訂正も必要なら correctReferent=true を併用し、humanSources の元の quoteId を priorQuoteId に保ちます。対象訂正済みの再確認でも同じ元の ID を使います。'],
+  ['referent_correction_required', '指定した対象は元の案の記録と異なります。後の公開発話に対象訂正の根拠があるか確かめ、訂正する場合だけ correctReferent=true にしてください。訂正先の既存名も明示的に変える場合は rename を使います。'],
+  ['unknown_pending_proposal', 'priorQuoteId から再確認・訂正する人の保留案を確認できません。humanSources と unadoptedHumanProposalQuoteIds を照合し、現在の応答引用ではなく元の提案の quoteId を使ってください。'],
+  ['ambiguous_ai_proposal', 'priorQuoteId から受諾するAI提案を一意に確認できません。人の保留案なら humanSources の元の quoteId を使い、AI提案なら proposals の提案者と引用を照合してください。後の訂正・再確認の引用IDで元の提案IDを置き換えないでください。'],
+]);
+const namingRepairCaution = '名称変更や対象訂正の公開根拠を補って確定しないでください。採用できなければ有効な元案を handling=keep にするか、その命名操作を外し、既存合意を維持してください。';
+const repairHints = new Map([
+  ...[...namingContractHints].map(([reason, hint]) => [`invalid_v40_visual_decision:naming_${reason}`, hint + namingRepairCaution] as const),
+  [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
+  [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
+  [conflictingMovementDestination, 'movement の移動先指定が重複しています。具体的な図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
+  [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
+]);
+/** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
+export function visualDecisionRepairHint(error: unknown): string | null {
+  return error instanceof TypeError ? repairHints.get(error.message) ?? null : null;
+}
+const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : fail();
+const array = (value: unknown): unknown[] => Array.isArray(value) && value.length <= 256 ? value : fail();
+const text = (value: unknown): string => typeof value === 'string' && value.length <= 8000 ? value : fail();
+function one<const T extends string>(value: unknown, allowed: readonly T[]): T {
+  return typeof value === 'string' && allowed.includes(value as T) ? value as T : fail();
+}
+const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
+
+/** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
+export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
+  const { prior, own, publicTurns } = input;
+  const figures = own.ownAnchors.map(anchor => anchor.id);
+  if (!figures.length || new Set(figures).size !== figures.length) fail();
+  const evidence = buildEvidenceTable({ publicTurns,
+    existingIssues: prior.issues.map(({ id, point, figures, evidence, unlocatedEvidence }) =>
+      ({ id, point, figures, evidence, unlocatedEvidence })),
+    quotes: [...namingSourceIds(prior.naming), ...publicTurns.filter(t => t.text.trim()).map(t => `q_${t.turn}_0_${t.text.length}` as QuoteId)],
+    qa: prior.qa,
+  });
+  const visibleTurns = publicTurns.map(({ turn, speaker, text }) => ({ turn, speaker, quoteId: `q_${turn}_0_${text.length}`, text }));
+  const material = {
+    version: V40_DECISION_VERSION, task: input.task,
+    ownFigures: own.ownAnchors.map(({ id, bbox }) => ({ id, bbox })),
+    previousAttention: input.previousAttention, previousDestination: input.previousDestination ?? null,
+    currentHuman: evidence.currentHuman.map(id => evidence.quotes[id]),
+    latestAi: evidence.latestAi ? evidence.quotes[evidence.latestAi] : null,
+    publicTurns: visibleTurns.map(({ turn, speaker, quoteId }) => ({ turn, speaker, quoteId })),
+    naming: {
+      agreements: figures.flatMap(figureId => { const agreement = currentNamingAgreement(prior.naming, figureId); return agreement ? [agreement] : []; }),
+      humanSources: prior.naming.humanSources ?? [],
+      unadoptedHumanProposalQuoteIds: prior.naming.unadoptedHumanProposalQuoteIds ?? [],
+      proposals: prior.naming.proposals,
+      withdrawals: prior.naming.withdrawals,
+    },
+    issues: prior.issues.map(issue => ({ id: issue.id, point: issue.point, figures: issue.figures, gap: issue.gap,
+      status: issueStatus(issue, prior.naming), evidence: issue.evidence, aiHoldUsed: aiHoldUsed(issue),
+      attempts: issue.attempts, resolution: issue.resolution })),
+    evidence: { quotes: evidence.quotes },
+  };
+  const currentFocus = new Set([...(input.previousAttention?.figures ?? []), ...(input.previousDestination ? [input.previousDestination] : [])]);
+  const currentText = publicTurns.slice(-2).map(t => t.text).join('\n');
+  const relatedIssueIds = prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open' &&
+    (issue.figures.some(id => currentFocus.has(id)) || issue.evidence.some(q => evidence.quotes[q]?.turn === publicTurns.at(-2)?.turn) ||
+      issue.figures.some(id => { const name = currentNamingAgreement(prior.naming, id)?.proposal.name; return !!name && currentText.includes(name); })))
+    .map(issue => issue.id);
+  const budget = fitStructuredInput(JSON.stringify(material), {
+    maxChars: input.maxChars ?? 36_000, focusText: currentText + '\n' + relatedIssueIds.join('\n'),
+    preserveKeys: ['task', 'ownFigures', 'currentHuman', 'latestAi', 'naming', 'previousAttention', 'previousDestination'],
+  });
+  const projected = JSON.parse(budget.state) as Row;
+  const offered = budget.state;
+  const request: VisualDecisionRequest = {
+    version: V40_DECISION_VERSION, format: 'prompt_json_v1' as const, inputBudget: budget.report,
+    messages: [
+      { role: 'system' as const, content: V40_VISUAL_INSTRUCTIONS },
+      { role: 'user' as const, content: [
+        { type: 'text' as const, text: '自分に提示された盤面です。内部IDと各図形の位置は続く ownFigures にあります。' },
+        { type: 'image_url' as const, image_url: { url: `data:${own.ownImage.mimeType};base64,${own.ownImage.base64}` } },
+      ] },
+      ...splitTerraFixedMaterial(projected),
+    ],
+  };
+  function figure(value: unknown): FigureId { return typeof value === 'string' && figures.includes(value) ? value : fail(); }
+  function figureList(value: unknown) { return unique(array(value).map(figure)); }
+  function quote(value: unknown, human = false): QuoteId {
+    if (typeof value !== 'string' || !offered.includes(JSON.stringify(value))) return fail();
+    const found = evidence.quotes[value as QuoteId];
+    if (!found || human && found.speaker !== 'human') return fail();
+    return value as QuoteId;
+  }
+  function currentQuote(value: unknown, source?: 'replies'): QuoteId {
+    const id = quote(value, true);
+    if (evidence.currentHuman.some(q => evidence.quotes[q]?.turn === evidence.quotes[id]?.turn)) return id;
+    if (source === 'replies') throw new TypeError(staleReplyQuote);
+    return fail();
+  }
+  function empty(summary: VisualSummary, status: 'ok' | 'unavailable'): VisualDecision {
+    const recognition: RecognizedPrestage = { status: 'ok', evidence, relations: { status: 'ok', assessed: [], quoteLinks: [] },
+      attention: { mode: 'undetermined', figures: [], center: null }, referents: { status: 'recorded', throughTurn: evidence.throughTurn, values: {}, unknown: [] },
+      newIssues: [], requests: noRequests, replies: [], judgments: [], reobserve: null, resolutions: [], naming: [],
+      namingLedger: prior.naming, parentCoverage: [] };
+    const plan: TrialPlan = { root: { kind: 'stay' }, requests: noRequests, issues: [], arrival: null, confirmDirection: false,
+      replies: [], naming: [], parentCoverage: [], close: 'continue',
+      waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length, revisitOpportunity: false };
+    return { targetCorrections: [], recognition: status === 'ok' ? recognition : { status: 'unavailable', evidence },
+      selected: { plan, frame: 'visual', branch: status === 'ok' ? 'ordinary' : 'unassessed', inactive: [] }, summary,
+      trace: { version: V40_DECISION_VERSION, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [] } };
+  }
+  function unavailable(reason: 'request_failed' | 'invalid_response'): VisualDecision {
+    const decision = empty({ target: { figures: [], center: null, comparisonFigures: [] }, observations: [],
+      assessmentStatus: 'unavailable', omittedEvidence: !!budget.report }, 'unavailable');
+    return { ...decision, trace: { ...decision.trace, fallbackReason: reason } };
+  }
+  function decode(raw: string): VisualDecision {
+    const cleaned = raw.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '');
+    const value = row(JSON.parse(cleaned));
+    const target = row(value.target);
+    const targetFigures = figureList(target.figures), comparisonFigures = figureList(target.comparisonFigures);
+    const center = target.center === null ? null : figure(target.center);
+    if (center !== null && !targetFigures.includes(center)) fail();
+    const observations = array(value.observations).map(item => {
+      const o = row(item);
+      return { figureId: figure(o.figureId), shapeFacts: array(o.shapeFacts).map(text), uncertain: array(o.uncertain).map(text) };
+    });
+    const references = array(value.references).map(item => {
+      const r = row(item);
+      return { quoteId: quote(r.quoteId), role: one(r.role, ['target', 'comparison', 'other']), figures: figureList(r.figures) };
+    });
+    const replies: ReplyDuty[] = array(value.replies).map(item => {
+      const r = row(item); return { quoteId: currentQuote(r.quoteId, 'replies'), kind: one(r.kind, ['answer', 'clarify', 'uncertain']) };
+    });
+    const acts: SemanticNamingAct[] = array(value.naming).map(item => {
+      const a = row(item);
+      const name = a.name === null ? null : text(a.name);
+      // A clipped-away name cannot be introduced merely by guessing a valid ID.
+      if (name !== null && !offered.includes(name)) fail();
+      return { kind: one(a.kind, ['propose', 'reconfirm', 'correct', 'rename', 'withdraw', 'accept', 'construal', 'lookup']),
+        quoteId: currentQuote(a.quoteId), name, figureId: a.figureId === null ? null : figure(a.figureId),
+        handling: one(a.handling, ['keep', 'adopt']),
+        ...(a.priorQuoteId != null && { priorQuoteId: quote(a.priorQuoteId) }),
+        ...(a.mode != null && { mode: one(a.mode, ['full', 'practical', 'elimination']) }),
+        ...(a.correctReferent === true && { correctReferent: true as const }) };
+    });
+    // The model's explicit old-quote binding establishes continuity; a matching word alone never rebinds a source.
+    const pending = new Set(prior.naming.unadoptedHumanProposalQuoteIds);
+    for (const act of acts) {
+      if (act.kind !== 'propose' || act.priorQuoteId || !act.name || !act.figureId || !targetFigures.includes(act.figureId)) continue;
+      const current = evidence.quotes[act.quoteId]!;
+      const duplicated = (prior.naming.humanSources ?? []).some(source => {
+        const original = evidence.quotes[source.quoteId], span = source.span;
+        if (!pending.has(source.quoteId) || !original || !span || original.speaker !== 'human' || original.turn >= current.turn) return false;
+        const linked = unique(references.filter(ref => ref.role === 'target' && ref.quoteId === source.quoteId).flatMap(ref => ref.figures));
+        if (linked.length !== 1 || linked[0] !== act.figureId) return false;
+        const at = original.text.indexOf(act.name!);
+        if (at < 0 || at !== original.text.lastIndexOf(act.name!) || !current.text.includes(act.name!)) return false;
+        const start = original.start + at, end = start + act.name!.length;
+        // Require the old literal to lie inside this occurrence, not another name elsewhere in the old utterance.
+        return span.start >= start && span.end <= end && span.start < span.end &&
+          original.text.slice(span.start - original.start, span.end - original.start) === span.name;
+      });
+      if (duplicated) throw new TypeError(duplicatePendingProposal);
+    }
+    const decodedNaming = decodeSemanticNaming(evidence, prior.naming, figures, acts);
+    const invalidNaming = decodedNaming.rejected.find(({ reason }) => namingContractHints.has(reason));
+    if (invalidNaming) throw new TypeError(`invalid_v40_visual_decision:naming_${invalidNaming.reason}`);
+    const naming: NamingChoice[] = [...decodedNaming.choices];
+    for (const figureId of figureList(value.proposeNamesFor)) {
+      if (!currentNamingAgreement(prior.naming, figureId) && !naming.some(n => 'figureId' in n && n.figureId === figureId))
+        naming.push({ kind: 'may_propose', figureId });
+    }
+    const movement = row(value.movement);
+    const movementKind = one(movement.kind, ['stay', 'advance', 'revisit', 'human']);
+    const choose = one(movement.choose, ['none', 'ai', 'human']);
+    if (Number(movement.figureId != null) + Number(movement.issueId != null) + Number(choose !== 'none') > 1 ||
+      movement.aspect != null && movement.figureId == null) throw new TypeError(conflictingMovementDestination);
+    const mQuote = movement.quoteId == null ? null : currentQuote(movement.quoteId);
+    const destination = movement.issueId != null
+      ? { kind: 'issue' as const, issueId: text(movement.issueId) }
+      : movement.figureId != null ? movement.aspect != null
+        ? { kind: 'aspect' as const, figureId: figure(movement.figureId), aspect: one(movement.aspect, ['whole', 'contrast', 'orientation', 'naming']) }
+        : { kind: 'figure' as const, figureId: figure(movement.figureId) }
+      : choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(f => !currentNamingAgreement(prior.naming, f)) }
+      : choose === 'human' ? { kind: 'partner_choice' as const } : null;
+    if (destination?.kind === 'issue' && !prior.issues.some(i => i.id === destination.issueId)) fail();
+    if (movementKind === 'human' && !mQuote || movementKind !== 'stay' && movementKind !== 'human' && !destination) fail();
+    if (movementKind === 'human' && destination?.kind === 'figure') {
+      const currentTurns = new Set(evidence.currentHuman.map(id => evidence.quotes[id]!.turn));
+      const currentTargets = unique(references.filter(ref => ref.role === 'target' &&
+        currentTurns.has(evidence.quotes[ref.quoteId]!.turn)).flatMap(ref => ref.figures));
+      // Three model declarations must agree; keep true multi-target comparisons and never rewrite the focus here.
+      if (currentTargets.length === 1 && currentTargets[0] === destination.figureId && center !== destination.figureId)
+        throw new TypeError(conflictingHumanTarget);
+    }
+    let root: PlanRoot = movementKind === 'stay' ? { kind: 'stay' }
+      : movementKind === 'human' ? { kind: 'human', destination,
+        origin: { kind: 'human', requestId: `${mQuote}:move`, evidence: [mQuote!] } }
+      : { kind: movementKind, destination: destination! };
+    const requests: RecognizedRequests = movementKind === 'human' ? {
+      direction: { kind: 'advance', quoteId: mQuote!, initiator: 'human', requestedWork: destination
+        ? destination.kind === 'ai_choice' ? { kind: 'delegate_to_ai' } : destination.kind === 'partner_choice'
+          ? { kind: 'human_selects_next' } : { kind: 'specified', destination }
+        : { kind: 'unspecified' } }, affectedScope: [], holds: [],
+    } : noRequests;
+    const newIssues: RecognizedNewIssue[] = [], subjects: TrialPlan['issues'][number][] = [];
+    const targetCorrections: VisualDecision['targetCorrections'][number][] = [];
+    const judgments: ProgressJudgment[] = [], links: IssueEvidenceLink[] = [], resolutions: RecognizedPrestage['resolutions'][number][] = [];
+    const gapTrace: VisualDecision['trace']['gaps'][number][] = [];
+    const localIssues = [...evidence.localIssues];
+    const seen = new Set<string>();
+    for (const item of array(value.gaps)) {
+      const g = row(item), trigger = currentQuote(g.quoteId);
+      const existingId = g.existingIssueId === null ? null : text(g.existingIssueId);
+      const existing = existingId === null ? null : prior.issues.find(i => i.id === existingId);
+      if (existingId !== null && (!existing || !offered.includes(JSON.stringify(existingId)))) fail();
+      const gap = one(g.gap, ['explicit', 'suspected']);
+      const aspect: IssueAspect = one(g.aspect, ['whole', 'contrast', 'orientation', 'naming', 'other']);
+      const ids = figureList(g.figures);
+      const sources = unique([trigger, ...array(g.evidence).map(q => quote(q))]);
+      if (existing && (existing.figures.length !== ids.length || existing.figures.some(f => !ids.includes(f)))) {
+        const previousSource = sources.some(q => existing.evidence.includes(q) && evidence.quotes[q]!.turn < evidence.quotes[trigger]!.turn);
+        if (!ids.length || existing.figures.length && (g.correctReferent !== true || !previousSource)) fail();
+        targetCorrections.push({ issueId: existing.id, figures: ids, evidence: sources });
+      }
+      const ownView = text(g.ownView), partnerView = text(g.partnerView), discrepancy = text(g.discrepancy);
+      if (![ownView, partnerView, discrepancy].every(s => s.trim())) fail();
+      const localId: LocalIssueId = `local_${localIssues.length + 1}`;
+      const ref = existing ? { kind: 'existing' as const, id: existing.id } : { kind: 'local' as const, id: localId };
+      const id = issuePlanId(ref, evidence.throughTurn);
+      if (seen.has(id)) fail();
+      seen.add(id);
+      const subject: PlanSubject = { id, ref, figures: ids, point: existing?.point ?? discrepancy, evidence: sources,
+        gap: { origin: gap, quoteId: trigger, aspect, gapLabel: gap === 'explicit' ? 'explicit' : 'mismatch' },
+        ...(!ids.length && { targetUncertain: true }) };
+      if (!existing) {
+        localIssues.push({ id: localId, quoteId: trigger, candidateKey: null });
+        newIssues.push({ id: localId, gap, gapLabel: gap === 'explicit' ? 'explicit' : 'mismatch', aspect,
+          quoteId: trigger, evidence: sources, figures: ids.length ? ids : null });
+      }
+      const actionKind = one(g.action, ['repair_now', 'hold', 'carry', 'practical', 'in_progress', 'resolve']);
+      const human = one(g.origin, ['ai', 'human']) === 'human';
+      const originQuote = human ? currentQuote(g.originQuoteId) : null;
+      const origin = human ? { kind: 'human' as const, requestId: `${originQuote}:${actionKind}`, evidence: [originQuote!] }
+        : { kind: 'ai' as const };
+      let action: IssueAction = { kind: 'in_progress' };
+      if (actionKind === 'resolve') {
+        if (!existing || sources.length < 2) fail();
+        action = { kind: 'resolve', evidence: sources as [QuoteId, ...QuoteId[]] };
+        resolutions.push({ issueId: id, resolution: { turn: evidence.throughTurn, evidence: sources as [QuoteId, ...QuoteId[]] } });
+      } else if (actionKind === 'hold' || actionKind === 'carry') {
+        if (actionKind === 'hold' && !human && existing && aiHoldUsed(existing)) action = { kind: 'repair_now' };
+        else if (actionKind === 'carry' && !destination) fail();
+        else if (actionKind === 'hold') action = origin.kind === 'human' ? { kind: 'hold', origin }
+          : { kind: 'hold', origin: { kind: 'ai' }, ifRefused: 'repair_now' };
+        else action = origin.kind === 'human' ? { kind: 'carry', origin }
+          : { kind: 'carry', origin: { kind: 'ai' }, ifRefused: 'repair_now' };
+      } else action = actionKind === 'practical' ? { kind: 'practical', origin } : { kind: actionKind };
+      subjects.push({ subject, action });
+      if (existing) links.push({ issue: ref, quoteId: trigger, relation: actionKind === 'resolve' ? 'possible_resolution' : 'continues' });
+      judgments.push({ issueId: id, actual: one(g.actual, ['shared', 'own_only', 'no_gain', 'unknown']),
+        continueHere: one(g.continueHere, ['partner_detail', 'new_angle', 'both', 'low', 'unknown']),
+        benefitElsewhere: one(g.benefitElsewhere, ['yes', 'no', 'unknown']) });
+      gapTrace.push({ issueId: id, quoteId: trigger, ownView, partnerView, discrepancy });
+    }
+    if (root.kind === 'advance' && !subjects.some(s => s.action.kind === 'carry')) root = { kind: 'stay' };
+    const carries = subjects.filter(s => s.action.kind === 'carry');
+    if (carries.length) {
+      if (root.kind === 'stay' || !root.destination) fail();
+      const next = root.destination;
+      if (next.kind === 'ai_choice') {
+        const remaining = next.figures.filter(f => carries.every(s => !s.subject.figures.includes(f)));
+        if (!remaining.length) fail();
+        root = { ...root, destination: { kind: 'ai_choice', figures: remaining } };
+      } else if (carries.some(({ subject }) => next.kind === 'figure' ? subject.figures.includes(next.figureId)
+        : next.kind === 'issue' ? subject.id === next.issueId
+        : next.kind === 'aspect' ? subject.figures.includes(next.figureId) && subject.gap?.aspect === next.aspect : false)) fail();
+    }
+    const allFocus = unique([...targetFigures, ...comparisonFigures]);
+    const attention: RecognizedPrestage['attention'] = allFocus.length > 1
+      ? { mode: 'compare', figures: allFocus as [FigureId, FigureId, ...FigureId[]], center }
+      : targetFigures.length === 1 ? { mode: 'single', figures: [targetFigures[0]], center: targetFigures[0] }
+      : { mode: 'undetermined', figures: [], center: null };
+    const nextEvidence: EvidenceTable = { ...evidence, localIssues, links };
+    const referenceValues: Record<string, FigureId[]> = {};
+    for (const reference of references.filter(r => r.role === 'target')) {
+      const id = `m_${reference.quoteId.slice(2)}`;
+      referenceValues[id] = unique([...(referenceValues[id] ?? []), ...reference.figures]);
+    }
+    const recognition: RecognizedPrestage = { status: 'ok', evidence: nextEvidence,
+      relations: { status: 'ok', assessed: links.map(({ issue, quoteId }) => ({ issue, quoteId })), quoteLinks: links },
+      attention, referents: { status: 'recorded', throughTurn: evidence.throughTurn, unknown: [], values: referenceValues },
+      newIssues, requests, replies, judgments, reobserve: null,
+      resolutions, naming, namingLedger: applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1), parentCoverage: [] };
+    const destinationSubject = destination?.kind === 'issue' ? prior.issues.find(i => i.id === destination.issueId) : null;
+    const plan: TrialPlan = { root, requests, issues: subjects, arrival: root.kind !== 'stay' && destination ? { kind: 'work' } : null,
+      ...(destinationSubject && { destinationSubject: { ...destinationSubject, ref: { kind: 'existing', id: destinationSubject.id } } }),
+      confirmDirection: false, replies, naming, parentCoverage: [], close: one(value.close, ['continue', 'consult', 'acknowledge_human']),
+      waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length,
+      revisitOpportunity: root.kind === 'revisit' };
+    return { targetCorrections, recognition, selected: { plan, frame: 'visual', branch: subjects.length ? 'gap' : 'ordinary', inactive: [] },
+      summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
+      trace: { version: V40_DECISION_VERSION, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
+        rejectedNaming: decodedNaming.rejected, references } };
+  }
+  return { request, evidence, decode, unavailable };
+}

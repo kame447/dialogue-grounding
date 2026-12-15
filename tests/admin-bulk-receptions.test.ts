@@ -213,7 +213,7 @@ test('legacy settings suppress approval only and saved rows show their own versi
   for (const value of ['default', 'participant_dialogue_v37_jev_strategy', 'participant_dialogue_v38_jev_strategy'] as const) {
     const html = renderReceptions(f.rows, null, ORDERS, { version: SHA, since: old }, true, 0,
       f.deps.participantDialogueProfile, { value, revision: 1, savedAt: old });
-    assert.ok(html.includes('href="/admin/reception-settings">受付の設定で v36 か v39 を選んでください'));
+    assert.ok(html.includes('href="/admin/reception-settings">受付の設定で対話バージョンを選んでください'));
     assert.doesNotMatch(html, /\/approve"|data-pick="approve"/u);
     assert.ok(html.includes('/cancel"') && html.includes('/force-end"'));
     assert.ok(html.includes('repair-first → bypass-enabled<br>v38_jev_strategy'));

@@ -2,6 +2,8 @@
 // under its existing nodejs_compat flag (also used by the stimulus generator).
 import { V39_PARTICIPANT_PROFILE } from '../jev-strategy-trial/v39-contract.ts';
 import type { V39Pin } from '../jev-strategy-trial/v39-contract.ts';
+import { V40_PARTICIPANT_PROFILE } from '../jev-strategy-trial/visual-contract.ts';
+import type { V40Pin } from '../jev-strategy-trial/v40-profile.ts';
 import { isOpeningMode } from './opening-mode.ts';
 import { preparedTrialObservation, validatePreparedTrialObservation } from './prepared-observations.ts';
 import { validateObservationMemo } from '../observation/observe.ts';
@@ -153,6 +155,11 @@ export function assignmentV39Pin(a: BaseAssignment): V39Pin | undefined {
   if (a.source.kind !== 'reception_plan_v3' || !a.source.plan.v39Pin) throw new Error('missing_v39_pin');
   return { ...a.source.plan.v39Pin };
 }
+export function assignmentV40Pin(a: BaseAssignment): V40Pin | undefined {
+  if (assignmentParticipantDialogueProfile(a) !== V40_PARTICIPANT_PROFILE) return undefined;
+  if (a.source.kind !== 'reception_plan_v3' || !a.source.plan.v40Pin) throw new Error('missing_v40_pin');
+  return { ...a.source.plan.v40Pin };
+}
 export function assignmentTerraServiceTierPolicy(a: BaseAssignment) {
   return a.source.kind === 'reception_plan_v2' || a.source.kind === 'reception_plan_v3'
     ? a.source.plan.terraServiceTierPolicy : undefined;
@@ -242,6 +249,10 @@ export function validateBoundBaseRecord(record: unknown, assignment: unknown): v
     const v39Pin = assignmentV39Pin(a);
     if (v39Pin && (options.profileSha256 !== v39Pin.profileSha256 ||
         data(r.v39Snapshot, ['version', 'profileSha256']).profileSha256 !== v39Pin.profileSha256)) throw new Error('v39_pin');
+    const v40Pin = assignmentV40Pin(a);
+    if (v40Pin && (options.profileSha256 !== v40Pin.profileSha256 ||
+        data(r.v40Snapshot, ['version', 'profileSha256']).profileSha256 !== v40Pin.profileSha256)) throw new Error('v40_pin');
+    if (v40Pin && Object.hasOwn(r, 'v39Snapshot') || v39Pin && Object.hasOwn(r, 'v40Snapshot')) throw new Error('visual_profile_boundary');
     const postGenerationCheck = plan?.postGenerationCheck;
     if (postGenerationCheck === undefined ? Object.hasOwn(options, 'postGenerationCheck')
       : options.postGenerationCheck !== postGenerationCheck) throw new Error('post_generation_check');

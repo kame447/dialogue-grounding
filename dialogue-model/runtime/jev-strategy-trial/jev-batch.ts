@@ -1,6 +1,6 @@
 import type { JevChoiceInput } from "../local-grounding/jev-local-test.ts";
 
-import { assertJevLimits, jevRequestSize, JEV_WIRE } from "./jev-limit-guard.ts";
+import { assertJevLimits, boundedJevAnswers, jevRequestSize, JEV_WIRE } from "./jev-limit-guard.ts";
 
 export { JEV_WIRE } from "./jev-limit-guard.ts";
 export const JEV_CONCURRENCY = 4;
@@ -44,7 +44,6 @@ export function splitRequest(request: JevChoiceInput): JevChoiceInput[] {
 
 /** Run the calls with at most `limit` in flight. The results keep the order of the requests, whatever finishes first. */
 export async function callAll(requests: readonly JevChoiceInput[], call: Call, limit = JEV_CONCURRENCY): Promise<unknown[]> {
-  requests.forEach(assertJevLimits);
   const results = new Array<unknown>(requests.length);
   let next = 0;
   let failed = false;
@@ -52,7 +51,8 @@ export async function callAll(requests: readonly JevChoiceInput[], call: Call, l
     while (!failed && next < requests.length) {
       const index = next++;
       try {
-        results[index] = await call(requests[index]);
+        const request = requests[index];
+        results[index] = fitsOneCall(request) ? await call(request) : (await boundedJevAnswers(request, call)).answers;
       } catch (error) {
         failed = true;
         throw error;
@@ -86,6 +86,11 @@ export function mergeAnswers(parts: readonly JevChoiceInput[], answers: readonly
 
 /** Send a request whole when it fits, otherwise in parts, and return one answer set for the original request. */
 export async function sendJev(request: JevChoiceInput, call: Call, limit = JEV_CONCURRENCY): Promise<unknown> {
+  // The strict splitter remains useful for diagnostics; participant calls have a bounded final path.
+  if (requestTooLarge(request) || Object.entries(request.questions).some(([field, question]) =>
+    !fitsOneCall({ state: request.state, questions: { [field]: question } }))) {
+    return (await boundedJevAnswers(request, call)).answers;
+  }
   const parts = splitRequest(request);
   if (parts.length === 1) return call(structuredClone(request));
   const answers = await callAll(parts, part => call(structuredClone(part)), limit);
