@@ -7,7 +7,7 @@ import { resolveV39 } from './v39-profile.ts';
 import type { V39ResolveInput, V39Resolved } from './v39-contract.ts';
 import { V40_DECISION_VERSION, V40_GENERATION_VERSION, V40_PARTICIPANT_PROFILE, V40_PIN_VERSION, V40_RUNTIME_VERSION } from './visual-contract.ts';
 import type { VisualDecisionPort } from './visual-contract.ts';
-import { V40_VISUAL_INSTRUCTIONS } from './visual-decision.ts';
+import { V40_SELECTION_INSTRUCTIONS, V40_VISUAL_INSTRUCTIONS } from './visual-decision.ts';
 
 export type V40Pin = Readonly<{ version: typeof V40_PIN_VERSION; profileSha256: string }>;
 export type V40Resolved = Readonly<{
@@ -45,7 +45,8 @@ export function resolveV40(input: V39ResolveInput): V40Resolved {
   const manifest = Object.freeze({
     participantProfile: V40_PARTICIPANT_PROFILE, runtimeVersion: V40_RUNTIME_VERSION, generationVersion: V40_GENERATION_VERSION,
     decisionVersion: V40_DECISION_VERSION, decisionMode: 'vision_integrated' as const, decisionFormat: 'prompt_json_v1' as const,
-    decisionInstructionsSha256: researchHash(V40_VISUAL_INSTRUCTIONS), generationInstructionsSha256: researchHash(V40_PARTICIPANT_INSTRUCTIONS),
+    decisionInstructionsSha256: researchHash([V40_VISUAL_INSTRUCTIONS, V40_SELECTION_INSTRUCTIONS]),
+    generationInstructionsSha256: researchHash(V40_PARTICIPANT_INSTRUCTIONS),
     stateVersion: V36_STATE_VERSION, strategyPolicy: V36_STRATEGY_POLICY, rotationMode: input.rotationMode,
     textBudget: 36_000 as const, terraModel: input.modelPin.terraModelId, serviceTierPolicy: input.terraServiceTierPolicy ?? null,
   });

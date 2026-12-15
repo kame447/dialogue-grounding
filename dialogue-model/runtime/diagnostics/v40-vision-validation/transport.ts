@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { V40_SELECTION_INSTRUCTIONS, V40_VISUAL_INSTRUCTIONS } from '../../jev-strategy-trial/visual-decision.ts';
+import type { VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 
 export type ValidationChatRequest = Readonly<{
   messages: readonly unknown[];
@@ -8,6 +10,7 @@ export type ValidationChatRequest = Readonly<{
 }>;
 export type ValidationCallOptions = Readonly<{
   phase: string;
+  stage?: VisualDecisionRequest['stage'];
   transportPhase?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -20,6 +23,7 @@ export type CallRecord = Readonly<{
   event: 'start' | 'settle';
   seq: number;
   phase: string;
+  stage: string;
   transportPhase: string;
   requestSha256: string;
   textChars: number;
@@ -54,6 +58,30 @@ export class ValidationTransportError extends Error {
   constructor(code: string) { super('v40_validation_' + code); this.name = 'ValidationTransportError'; this.code = code; }
 }
 
+// Runtime and Worker expose a shared visual_decision phase. Identify the fixed
+// instruction, independently of the image count that diagnostics must check.
+export function visualStage(messages: readonly unknown[]): VisualDecisionRequest['stage'] {
+  const first = object(messages[0]);
+  if (first?.role === 'system' && first.content === V40_VISUAL_INSTRUCTIONS) return 'recognition';
+  if (first?.role === 'system' && first.content === V40_SELECTION_INSTRUCTIONS) return 'selection';
+  throw new ValidationTransportError('unknown_visual_stage');
+}
+
+export function stageTimings(rows: readonly CallRecord[]) {
+  return ['recognition', 'selection', 'generation'].map(stage => {
+    const calls = rows.filter(r => r.event === 'settle' && r.stage === stage);
+    const times = calls.map(r => r.elapsedMs!).sort((a, b) => a - b);
+    const mid = Math.floor(times.length / 2);
+    const tokens = (key: 'inputTokens' | 'outputTokens') => calls.some(c => c[key] == null)
+      ? null : calls.reduce((sum, c) => sum + c[key]!, 0);
+    return { phase: stage === 'generation' ? stage : 'visual_decision', stage, count: calls.length,
+      inputTokens: tokens('inputTokens'), outputTokens: tokens('outputTokens'),
+      meanMs: times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null,
+      medianMs: !times.length ? null : times.length % 2 ? times[mid] : (times[mid - 1] + times[mid]) / 2,
+      maxMs: times.at(-1) ?? null, errors: calls.filter(r => r.error).length };
+  });
+}
+
 function requestShape(request: ValidationChatRequest) {
   if (!Array.isArray(request.messages) || !request.messages.length) throw new ValidationTransportError('request');
   let textChars = 0, imageCount = 0;
@@ -73,15 +101,19 @@ function requestShape(request: ValidationChatRequest) {
 }
 
 /** One RPC equals at most one upstream generation. No hidden retries; every attempt reserves the diagnostic budget first. */
-export function createValidationTransport({ proxy, expectedModel, maxCalls = 600, record = () => {} }: {
+export function createValidationTransport({ proxy, expectedModel, maxCalls = 600, tokenLimits, record = () => {} }: {
   proxy: ValidationProxy;
   expectedModel: string;
   maxCalls?: number;
+  tokenLimits?: { input: number; output: number };
   record?: (row: CallRecord) => void;
 }) {
   if (!Number.isSafeInteger(maxCalls) || maxCalls < 1 || maxCalls >= 10_000 ||
+      tokenLimits && [tokenLimits.input, tokenLimits.output].some(n => !Number.isSafeInteger(n) || n < 1) ||
       !/^[a-zA-Z0-9._:/-]{1,128}$/u.test(expectedModel)) throw new ValidationTransportError('configuration');
   let calls = 0;
+  let stopped: string | null = null;
+  const failedRequests = new Set<string>();
   const pending = new Set<Promise<unknown>>();
   const totals = { inputTokens: 0, outputTokens: 0, unknownUsage: 0 };
   async function complete(request: ValidationChatRequest, options: ValidationCallOptions): Promise<ValidationChatReply> {
@@ -89,12 +121,27 @@ export function createValidationTransport({ proxy, expectedModel, maxCalls = 600
     const timeoutMs = options.timeoutMs ?? 90_000;
     if (!phase || !transportPhase || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new ValidationTransportError('configuration');
     if (options.signal?.aborted) throw new ValidationTransportError('aborted');
+    if (stopped) throw new ValidationTransportError(stopped);
     if (calls >= maxCalls) throw new ValidationTransportError('budget');
     const shape = requestShape(request);
+    // Limited runs are serial. Reserve UTF-8 bytes plus framing and image
+    // headroom for the synthetic board before dispatch. Usage is measured on settlement.
+    if (tokenLimits) {
+      if (pending.size) throw new ValidationTransportError('concurrent_budget');
+      const reserve = Buffer.byteLength(JSON.stringify(request.messages)) + 64 * (request.messages.length + 1) + 4096 * shape.imageCount;
+      if (totals.inputTokens + reserve > tokenLimits.input) {
+        stopped = 'input_budget';
+        throw new ValidationTransportError(stopped);
+      }
+    }
     // The deployed participant RPC ignores arbitrary response_format. Keep the JSON schema in the prompt and report that fact.
     const payload = { purpose: 'dialogue_turn', messages: request.messages };
+    const requestSha256 = digest(payload);
+    if (failedRequests.has(requestSha256)) throw new ValidationTransportError('previous_failure');
+    const remaining = tokenLimits ? tokenLimits.output - totals.outputTokens : null;
+    const bounded = remaining !== null && remaining < 8192 ? { ...payload, max_completion_tokens: remaining } : payload;
     const seq = calls + 1;
-    const common = { seq, phase, transportPhase, requestSha256: digest(payload), ...shape,
+    const common = { seq, phase, stage: options.stage ?? phase, transportPhase, requestSha256: bounded === payload ? requestSha256 : digest(bounded), ...shape,
       structuredRequested: request.response_format !== undefined, formatApplied: 'prompt_json' as const };
     record({ event: 'start', ...common });
     calls++;
@@ -109,7 +156,7 @@ export function createValidationTransport({ proxy, expectedModel, maxCalls = 600
       abort = () => reject(new ValidationTransportError('aborted'));
       options.signal?.addEventListener('abort', abort, { once: true });
     });
-    const rpc = Promise.resolve().then(() => proxy.participantUsageGeneration(payload, expectedModel,
+    const rpc = Promise.resolve().then(() => proxy.participantUsageGeneration(bounded, expectedModel,
       { policy: 'terra_tier_pre_publication_fast_v1', phase: transportPhase }));
     pending.add(rpc);
     void rpc.finally(() => pending.delete(rpc)).catch(() => {});
@@ -138,11 +185,18 @@ export function createValidationTransport({ proxy, expectedModel, maxCalls = 600
       options.signal?.removeEventListener('abort', abort);
       if (inputTokens === null || outputTokens === null) totals.unknownUsage++;
       totals.inputTokens += inputTokens ?? 0; totals.outputTokens += outputTokens ?? 0;
+      if (tokenLimits) {
+        if (error) failedRequests.add(requestSha256);
+        if (totals.unknownUsage) stopped = error ?? 'unknown_usage';
+        else if (totals.inputTokens >= tokenLimits.input) stopped = 'input_budget';
+        else if (totals.outputTokens >= tokenLimits.output) stopped = 'output_budget';
+        else if (calls >= maxCalls) stopped = 'budget';
+      }
       record({ event: 'settle', ...common, status, elapsedMs: Math.round(performance.now() - started), error,
         model, inputTokens, outputTokens, serviceTier });
     }
   }
-  return { complete, get calls() { return calls; }, get usage() { return { ...totals }; },
+  return { complete, get calls() { return calls; }, get usage() { return { ...totals }; }, get stopped() { return stopped; },
     async flush() { await Promise.allSettled([...pending]); } };
 }
 

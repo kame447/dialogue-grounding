@@ -216,6 +216,13 @@ test('v40: accepting an AI offer needs a current public acceptance, not a repeat
   const result = decode(evidence, ledger, act(answer, { kind: 'accept', name: null, figureId: a, priorQuoteId: proposal.quoteId }));
   assert.deepEqual(result.choices, [{ kind: 'agree', figureId: a, proposal, evidenceQuoteId: quoteId(answer), mode: 'full' }]);
   assert.deepEqual(validateV40NamingPublication(result.choices, parse(`うん、決まりだね。\n##合意 ${quoteId(answer)} ${a} 帆かけ舟`)), []);
+  const context = generationContext(evidence, [question, answer], ledger);
+  const request = captureGeneration(context, projectExecution({ root: { kind: 'stay' }, requests: noRequests,
+    arrival: null, replies: [], confirmDirection: false, waitingIssueCount: 0, revisitOpportunity: false,
+    naming: result.choices, parentCoverage: [], close: 'continue', issues: [] }, 'repair-first').execution);
+  assert.match(JSON.stringify(request.messages), /名前や決定を言い直さず自然に次の話題/);
+  const next = publish(ledger, evidence, result.choices, `次は鳥みたいな形があるよ。\n##合意 ${quoteId(answer)} ${a} 帆かけ舟`);
+  assert.equal(currentNamingAgreement(next, a)?.proposal.name, '帆かけ舟');
   assert.deepEqual(validateV40NamingPublication(result.choices, parse('うん、決まりだね。')), ['missing_agree:' + quoteId(answer)]);
 });
 
@@ -279,7 +286,7 @@ test('v40: both conditions preserve the shared effort instructions and send only
   assert.equal(payload.自側の比較, undefined);
   assert.equal(payload.相手の案の採用.採用できる案[0].名称範囲.name, name);
   assert.equal(payload.相手の案の採用.採用できる案[0].名称変更.旧名称, 'ナイト');
-  assert.match(payload.相手の案の採用.申告, /必ず同じ応答に採用の私用行/);
+  assert.match(payload.相手の案の採用.申告, /採用する場合だけ.*同じ応答に採用の私用行/);
   const legacy = captureGeneration({ ...context, participantV40: undefined }, projectExecution(plan, 'repair-first').execution);
   assert.notEqual(legacy.messages[0].content, V40_PARTICIPANT_INSTRUCTIONS);
   const legacyPayload = JSON.parse(String(legacy.messages.filter(message => message.role === 'user').at(-1)!.content));
@@ -362,7 +369,7 @@ test('v40: an absent naming operation does not assert a failure to share the tar
     assert.match(instructions, /新規提案：不可（今回は新規提案の指定なし）/);
     assert.doesNotMatch(instructions, /対象共有の成立が確認されていないため不可/);
     assert.match(instructions, /判断が未評価.*命名操作が未指定・見送り.*根拠にしない/);
-    assert.match(instructions, /確認や見送りの理由は、画像と公開対話の具体的な内容/);
+    assert.match(instructions, /確認や見送りの理由を説明する必要はありません/);
     assert.match(instructions, /相手案の採用：不可.*新たな合意の確定：不可.*名称の撤回：不可/);
   }
   const legacy = captureGeneration({ ...context, participantV40: undefined }, execution);

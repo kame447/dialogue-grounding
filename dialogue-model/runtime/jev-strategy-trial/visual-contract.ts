@@ -6,11 +6,12 @@ import type { TrialMemory } from './memory.ts';
 import type { DecodedPlan } from './plan.ts';
 import type { PrestageResult } from './prestage.ts';
 import type { InputBudgetReport } from './input-budget.ts';
+import type { V38Judgment } from './transition-v38.ts';
 
 export const V40_PARTICIPANT_PROFILE = 'participant_dialogue_v40_visual_strategy';
 export const V40_RUNTIME_VERSION = 'dialogue_v40_visual_strategy_v1';
 export const V40_GENERATION_VERSION = 'terra_generation_v40_visual_strategy_v1';
-export const V40_DECISION_VERSION = 'terra_visual_decision_v1';
+export const V40_DECISION_VERSION = 'terra_visual_decision_v2';
 export const V40_PIN_VERSION = 'v40_pin_v1';
 
 export type VisualDecisionInput = Readonly<{
@@ -26,6 +27,7 @@ export type VisualDecisionInput = Readonly<{
 }>;
 export type VisualDecisionRequest = Readonly<{
   version: typeof V40_DECISION_VERSION;
+  stage: 'recognition' | 'selection';
   messages: readonly RequestMessage[];
   format: 'prompt_json_v1';
   inputBudget: InputBudgetReport | null;
@@ -38,6 +40,24 @@ export type VisualSummary = Readonly<{
   observations: readonly Readonly<{ figureId: FigureId; shapeFacts: readonly string[]; uncertain: readonly string[] }>[];
   assessmentStatus: 'ok' | 'unavailable';
   omittedEvidence: boolean;
+}>;
+export type VisualFailure = 'request_failed' | 'invalid_response';
+export type VisualSelectionTrace = Readonly<{
+  status: 'not_called' | 'ok' | 'unavailable';
+  reasons: readonly ('gap' | 'revisit')[];
+  decide: readonly string[];
+  revisitCandidates: number;
+  handling: readonly Readonly<{
+    id: string;
+    action: 'repair_now' | 'hold' | 'carry' | 'practical' | 'in_progress';
+    actual: 'shared' | 'own_only' | 'no_gain' | 'unknown';
+    transition: V38Judgment['transition'];
+    continueHere: 'partner_detail' | 'new_angle' | 'both' | 'low' | 'unknown';
+    benefitElsewhere: 'yes' | 'no' | 'unknown';
+  }>[];
+  movement: 'stay' | 'advance' | 'revisit' | null;
+  inputBudget: InputBudgetReport | null;
+  fallbackReason?: VisualFailure;
 }>;
 export type VisualDecision = Readonly<{
   targetCorrections: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
@@ -52,12 +72,19 @@ export type VisualDecision = Readonly<{
     gaps: readonly Readonly<{ issueId: string; quoteId: QuoteId; ownView: string; partnerView: string; discrepancy: string }>[];
     rejectedNaming: readonly Readonly<{ index: number; reason: string }>[];
     references: readonly Readonly<{ quoteId: QuoteId; role: 'target' | 'comparison' | 'other'; figures: readonly FigureId[] }>[];
-    fallbackReason?: 'request_failed' | 'invalid_response';
+    selection: VisualSelectionTrace;
+    fallbackReason?: VisualFailure;
   }>;
 }>;
 export type PreparedVisualDecision = Readonly<{
   request: VisualDecisionRequest;
   evidence: EvidenceTable;
+  decode(raw: string): PreparedVisualSelection;
+  unavailable(reason: VisualFailure): VisualDecision;
+}>;
+export type PreparedVisualSelection = Readonly<{
+  decision: VisualDecision;
+  request: VisualDecisionRequest | null;
   decode(raw: string): VisualDecision;
-  unavailable(reason: 'request_failed' | 'invalid_response'): VisualDecision;
+  unavailable(reason: VisualFailure): VisualDecision;
 }>;

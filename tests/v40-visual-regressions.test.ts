@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { stagedDecision } from './support/v40-staged-decision.ts';
 import { prepareVisualDecision, visualDecisionRepairHint, VISUAL_DECISION_SHAPE } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { VisualDecisionInput, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
-import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
+import { createTrialMemory, issueStatus } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { applyNamingChoices, currentNamingAgreement, emptyNamingLedger } from '../dialogue-model/runtime/jev-strategy-trial/naming.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { createTrialTurns, type TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
@@ -32,7 +33,12 @@ function prepare(publicTurns: readonly PublicTurn[], changes: Partial<VisualDeci
   return prepareVisualDecision({ task: '見え方をすり合わせて呼び名を決めよう。', publicTurns,
     own: { ownImage, ownAnchors: anchors }, observationMemo, prior: createTrialMemory(), previousAttention: null, ...changes });
 }
-const decode = (prepared: ReturnType<typeof prepare>, value: ReturnType<typeof base>) => prepared.decode(JSON.stringify(value));
+function decode(prepared: ReturnType<typeof prepare>, value: ReturnType<typeof base>) {
+  const first = prepared.decode(JSON.stringify(stagedDecision(prepared.request, value)));
+  // Unit tests for destination validation exercise composition independently of the runtime call gate.
+  return first.request || (value.movement as { kind: string }).kind === 'revisit'
+    ? first.decode(JSON.stringify(stagedDecision(first.request ?? { stage: 'selection', messages: [] }, value))) : first.decision;
+}
 function material(request: VisualDecisionRequest) {
   const messages = request.messages.filter(message => message.role === 'user' && typeof message.content === 'string');
   assert.equal(messages.length, 1, 'the requested <20k material should be one independent JSON message');
@@ -206,11 +212,11 @@ const trial = {
     planStateMode: 'compact_with_evidence', timeouts: manifest.transport },
   own: { ownAnchors: anchors, ownImage }, observationMemo, comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo),
 } as const;
-function runtime(output: ReturnType<typeof base> | ((request: VisualDecisionRequest) => ReturnType<typeof base>), response: string) {
+function runtime(output: ReturnType<typeof base> | ((request: VisualDecisionRequest) => ReturnType<typeof base>), response: string, onGenerate = () => {}) {
   return createTrialTurns(trial, {
     async jev() { assert.fail('a visual turn must not invoke legacy JEV'); },
-    async decideVisual(request) { return JSON.stringify(typeof output === 'function' ? output(request) : output); },
-    async generate() { return response; },
+    async decideVisual(request) { return JSON.stringify(stagedDecision(request, typeof output === 'function' ? output(request) : output)); },
+    async generate() { onGenerate(); return response; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
 }
@@ -417,13 +423,13 @@ test('a contradictory movement destination is rejected with a fixed hint instead
   const sent: VisualDecisionRequest[] = [];
   const result = await runtime(request => {
     sent.push(request);
-    return sent.length === 1 ? output : corrected;
+    return sent.length <= 2 ? output : corrected;
   }, 'そこはあとで見直して、次はもう一つの図形を見よう。').runTurn(input, 'bypass-enabled');
   assert.equal(result.status, 'published');
-  assert.equal(sent.length, 2);
-  assert.ok(String(sent[1].messages.at(-1)!.content).includes(hint!));
+  assert.deepEqual(sent.map(r => r.stage), ['recognition', 'selection', 'selection']);
+  assert.ok(String(sent[2].messages.at(-1)!.content).includes(hint!));
   if (result.status !== 'published') return;
-  assert.deepEqual(result.selected.plan.root, { kind: 'advance', destination: { kind: 'figure', figureId: b } });
+  assert.deepEqual(result.selected.plan.root, { kind: 'advance', destination: { kind: 'ai_choice', figures: [b, c] } });
   assert.equal(result.selected.plan.issues[0].subject.id, 'source_parts');
   assert.equal(result.selected.plan.issues[0].action.kind, 'carry');
   assert.deepEqual(result.prepared.visualDecision?.summary.target.figures, [a]);
@@ -676,4 +682,123 @@ test('resolving an offered existing issue requires two distinct public quote IDs
   assert.equal(new Set(selected.selected.plan.issues[0].subject.evidence).size, 2);
   assert.throws(() => decode(prepared, base({ gaps: [{ ...resolution,
     evidence: [quoteId(current), quoteId(current)] }] })), /invalid_v40_visual_decision/);
+});
+test('partial rename declarations preserve the old agreement without repeating generation', async () => {
+  const { input, current, act, output, oldName, name, source } = pendingRenameCorrectionScene();
+  for (const line of ['', `##撤回 ${quoteId(current)} ${b} ${oldName}`, `##採用 ${source.quoteId} ${b} ${name}`,
+    `##撤回 ${quoteId(current)} ${b} ${oldName}\n##採用 ${source.quoteId} ${a} ${name}`]) {
+    let calls = 0;
+    const result = await runtime({ ...output, naming: [{ ...act, kind: 'rename' }] },
+      '次は鳥みたいな形が見えるよ。\n' + line, () => { calls++; }).runTurn(input, 'repair-first');
+    assert.equal(calls, 1);
+    assert.equal(result.status, 'published');
+    if (result.status !== 'published') continue;
+    assert.equal(result.published.text.trim(), '次は鳥みたいな形が見えるよ。');
+    assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.name, oldName);
+    assert.deepEqual(result.state.memory.naming.withdrawals, input.prior.naming.withdrawals);
+  }
+});
+
+test('coverage requires a published upper agreement and an individual decision', async () => {
+  const first = human(1, '足は一本かな。'), offer = human(3, '名前は「鳥」でどう？');
+  const prior = createTrialMemory({ newIssues: ['legs', 'wings'].map(id =>
+    ({ id, figures: [a], point: id, evidence: [quoteId(first)] })) });
+  const input = { task: '共同命名', prior, publicTurns: [first, ai(2, '二本に見えるな。'), offer] };
+  const output = base({ naming: [{ kind: 'propose', name: '鳥', figureId: a, quoteId: quoteId(offer),
+    priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false }],
+    parentCoverage: [{ issueId: 'legs', decision: 'covered' }] });
+  for (const accepted of [true, false]) {
+    const response = accepted ? `鳥にしよう。\n##採用 ${quoteId(offer)} ${a} 鳥` : '翼も見えるね。';
+    const result = await runtime(output, response).runTurn(input, 'bypass-enabled');
+    assert.equal(result.status, 'published');
+    if (result.status !== 'published') continue;
+    const { memory } = JSON.parse(JSON.stringify(result.state)) as TrialTurnState;
+    assert.deepEqual(memory.issues.map(i => issueStatus(i, memory.naming)), [accepted ? 'covered' : 'open', 'open']);
+    assert.equal(memory.issues[0].resolution, null);
+    assert.equal(issueStatus(memory.issues[0], emptyNamingLedger()), 'open');
+  }
+});
+test('v40 sends common instructions before projection and keeps the P3 examples and optional P5 naming', async () => {
+  const current = human(1, 'この白鳥は首が長いよ。');
+  const input = { task: '共同命名', publicTurns: [current] };
+  const common = ['全体の見立てがある程度共有できたときや、見立てが相手に伝わらなかったときには、必要に応じて部分の形や大きさ、数、どのあたりにどのような形があるかを伝え合ってください。',
+    '境界線の有無は、それ自体が話題でない限り説明する必要はありません。'];
+  const sent: VisualDecisionRequest[] = [];
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+    for (const action of ['hold', 'practical']) {
+      const result = await runtime(request => {
+        sent.push(request);
+        return base({ gaps: [gap(current, { action })] });
+      }, '白鳥に見えるんだね。').runTurn(input, strategy);
+      assert.equal(result.status, 'published');
+      if (result.status !== 'published') continue;
+      const prompt = JSON.stringify(result.generationRequest.messages);
+      for (const sentence of common) assert.ok(prompt.includes(sentence));
+      if (action === 'practical') {
+        assert.match(prompt, /この手番で名前を決める必要はありません/);
+        assert.deepEqual(result.generationRequest.requiredNameFigures, []);
+      } else if (strategy === 'repair-first') {
+        assert.match(prompt, /今の疑問や食い違いを解消/);
+        assert.doesNotMatch(prompt, /白鳥かぁ どうだろうな/);
+      } else {
+        for (const example of ['白鳥かぁ どうだろうな', 'あーなんとなく方向性は分かるんだけど', 'くちばしか なるほど？',
+          '鳥かぁ うーん', 'それっぽいの探してみるわ']) assert.ok(prompt.includes(example));
+      }
+    }
+  }
+  assert.equal(sent.length, 8);
+  for (const stage of ['recognition', 'selection'] as const) {
+    const requests = sent.filter(r => r.stage === stage);
+    assert.equal(requests.length, 4);
+    for (const request of requests) assert.deepEqual(request, requests[0]);
+    const judgment = String(requests[0].messages[0].content);
+    for (const sentence of common) assert.ok(judgment.includes(sentence));
+    if (stage === 'selection') assert.match(judgment, /未解決で、一度離れ、今の対象共有や命名に必要/);
+    assert.match(judgment, /通常の新図形は発話生成側のTerraが選ぶ/);
+  }
+});
+
+test('human-led hold and carry do not add AI attempts in either condition', async () => {
+  const current = human(1, 'そこは置いて次を見よう。');
+  for (const action of ['hold', 'carry']) for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
+    const output = base({ gaps: [gap(current, { action, origin: 'human', originQuoteId: quoteId(current) })],
+      ...(action === 'carry' && { movement: { kind: 'human', figureId: b, issueId: null, choose: 'none',
+        aspect: null, quoteId: quoteId(current) } }) });
+    const result = await runtime(output, 'うん。').runTurn({ task: '共同命名', publicTurns: [current] }, strategy);
+    assert.equal(result.status, 'published');
+    if (result.status !== 'published') continue;
+    assert.deepEqual(result.state.memory.issues[0].attempts, []);
+    assert.equal(result.selected.plan.issues[0].action.kind, action);
+  }
+});
+test('an offer predating the current agreement cannot leave only its withdrawal in the ledger', async () => {
+  const { input, current, act, output, oldName, name, source } = pendingRenameCorrectionScene();
+  const naming = input.prior.naming;
+  const prior = { ...input.prior, naming: { ...naming, agreements: naming.agreements.map(x => ({ ...x, turn: 5 })) } };
+  const result = await runtime({ ...output, naming: [{ ...act, kind: 'rename' }] },
+    `そうだね。\n##撤回 ${quoteId(current)} ${b} ${oldName}\n##採用 ${source.quoteId} ${b} ${name}`)
+    .runTurn({ ...input, prior }, 'repair-first');
+  assert.equal(result.status, 'published');
+  if (result.status !== 'published') return;
+  assert.deepEqual(result.selected.plan.naming.map(n => n.kind), ['retract', 'adopt_human_proposal']);
+  assert.equal(currentNamingAgreement(result.state.memory.naming, b)?.proposal.name, oldName);
+  assert.deepEqual(result.generation.recordedNaming, []);
+});
+
+test('an existing agreement can cover one issue while another remains available for a needed revisit', async () => {
+  const { input } = pendingRenameCorrectionScene('翼の長さをもう一度確認しよう。');
+  const prior = { ...createTrialMemory({ newIssues: ['legs', 'wings'].map(id => ({
+    id, figures: [b], point: id, evidence: [quoteId(input.publicTurns[1])] })) }), naming: input.prior.naming };
+  const result = await runtime(base({ parentCoverage: [{ issueId: 'legs', decision: 'covered' },
+    { issueId: 'wings', decision: 'keep_open' }] }), '翼は短めに見える。').runTurn({ ...input, prior }, 'repair-first');
+  assert.equal(result.status, 'published');
+  if (result.status !== 'published') return;
+  const memory = result.state.memory;
+  assert.deepEqual(memory.issues.map(i => issueStatus(i, memory.naming)), ['covered', 'open']);
+  const next = prepare([...input.publicTurns, result.published, human(8, '前の翼は？')], { prior: memory });
+  for (const issueId of ['legs', 'wings']) {
+    const decision = decode(next, base({ movement: { kind: 'revisit', issueId, figureId: null, aspect: null,
+      choose: 'none', quoteId: null } }));
+    assert.equal(decision.selected.plan.root.kind, issueId === 'legs' ? 'stay' : 'revisit');
+  }
 });

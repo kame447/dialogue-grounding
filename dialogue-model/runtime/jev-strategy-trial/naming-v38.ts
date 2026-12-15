@@ -45,7 +45,7 @@ export const V40_NAMING_INSTRUCTIONS = [
   'priorQuoteId は再確認・訂正する保留中の人の案、または相手が受諾するAIの提案を指します。新しい命名案には付けません。新しい名称変更の案には現在の引用を使い、古い合意を priorQuoteId に入れる必要はありません。保留中の名称変更案への再確認には rename とその案の priorQuoteId を使えます。人の保留案は humanSources の元の quoteId を保ち、後の訂正や再確認の引用IDに置き換えません。',
   '未採用の案を再び尋ねられたら、humanSources の短い記録だけでなく、その quoteId の公開原文まで照合してください。原文と今回に「首下げた馬」があるのに旧記録が「馬」だけ、または対象が違うなら、propose で別案を作らず correct と元の priorQuoteId、修正した全文 name を使います。対象も直す時は correctReferent=true。記録が正しい同じ案の再確認は reconfirm。意図的に別の図形へ同じ名前を新しく提案することは、同じ語があるだけで旧案の訂正とみなしません。',
   '対象を取り違えていた訂正では correctReferent を true にし、後の公開発話の根拠から対象を選び直してください。比較に出された図形と今名前を付ける図形を区別してください。対象の訂正だけでは既存の合意名を置き換えません。未採用の案の対象訂正と、訂正先の合意名の明示的な変更が重なる場合は、rename と correctReferent=true を併用し、元の priorQuoteId を保ちます。対象訂正を保存済みの案でも、既存名を変える再確認には rename と同じ元の priorQuoteId を使います。名称変更の公開根拠がなければ keep で既存合意を維持してください。',
-  'handling が adopt の案は今回採るという判断です。名前の採否を尋ねられ、同じ対象と呼び名を共有できていれば、まだAIが返事していないことを保留の理由にしません。対象が不明なら keep にします。一回の発話で採用する人の案は一つまでです。',
+  'handling が adopt の案は課題に十分な対象共有があり採用可能という判断です。実際の採否とタイミングは発話生成に委ねます。名前の採否を尋ねられ、同じ対象と呼び名を共有できていれば、まだAIが返事していないことを保留の理由にしません。対象が不明なら keep にします。一回の発話で採用する人の案は一つまでです。',
 ].join('\n');
 
 function literalNameSpan(quote: QuoteRef, name: string): HumanNameSpan | null {

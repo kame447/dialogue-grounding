@@ -830,7 +830,7 @@ export function createV39TurnRuntime(options: V39TurnRuntimeOptions): CandidateT
     jev: v39.jev, sendOnce: v39.sendOnce }, binding, { onV39Turn, runLogicalExtraction: v39.runLogicalExtraction });
 }
 
-/** Own-image recognition and strategy selection share one model call, before the existing condition intervention. */
+/** Own-image recognition and optional text-only selection precede the existing condition intervention. */
 export function createV40TurnRuntime(options: V40TurnRuntimeOptions): CandidateTurnRuntime {
   const { resolved, decideVisual, ...common } = options;
   const { manifest, seed, base, binding, spec, pin } = resolved;
@@ -1045,17 +1045,22 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         active?.cache.inputBudgets.set(`${entry.stage}/${entry.requestHash}`, entry);
       },
       ...(visual && { async decideVisual(request, call) {
-        const turn = active;
+        const turn: (ActiveTurn & { visualSelection?: number }) | undefined = active;
         if (!turn || !turn.cache.unitsPersisted) return invalid();
         checkActive(turn);
         const requestHash = researchHash(request);
         const previous = turn.cache.journal.visualCalls?.[requestHash];
         if (previous !== undefined) return previous;
-        const result = await visual(request, call);
-        checkActive(turn);
-        if (typeof result !== 'string' || result.length > 100_000) throw new TypeError('invalid_v40_visual_decision');
-        await updateFlight(turn, { visualCalls: { ...turn.cache.journal.visualCalls, [requestHash]: result } });
-        return result;
+        const before = request.stage === 'selection' ? now() : null;
+        try {
+          const result = await visual(request, call);
+          checkActive(turn);
+          if (typeof result !== 'string' || result.length > 100_000) throw new TypeError('invalid_v40_visual_decision');
+          await updateFlight(turn, { visualCalls: { ...turn.cache.journal.visualCalls, [requestHash]: result } });
+          return result;
+        } finally {
+          if (before !== null) turn.visualSelection = (turn.visualSelection ?? 0) + (now() - before);
+        }
       } } satisfies Partial<TrialTurnPorts>),
       async reobserve(input, call) {
         const turn = active;
@@ -1294,6 +1299,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       if (prepared.visualDecision) {
         research.visualDecision = prepared.visualDecision.trace;
         timings.visualDecision = timings.prestage;
+        if ('visualSelection' in turn && typeof turn.visualSelection === 'number') timings.visualSelection = turn.visualSelection;
       }
       observe(() => ({ prestageStatus: prepared.recognition.status,
         recognized: prepared.recognition.status === 'ok' ? directionRow(prepared.recognition.requests.direction) : null,

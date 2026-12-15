@@ -143,6 +143,7 @@ test('actual v40 task, queue, cold restore and final submission stay independent
   for (const s of [a, b]) {
     const diagnostic = JSON.parse(readFileSync(join(s.privateDir, 'diagnostics.json'), 'utf8'));
     assert.equal(diagnostic.observationLoads, 1); assert.equal(diagnostic.restorationChecks, 6);
+    assert.deepEqual(diagnostic.stageCounts, { recognition: 6, generation: 6, final_submission: 1 });
     assert.equal(diagnostic.turns.every((turn: any) => turn.published && turn.error === null), true);
   }
   assert.equal(api.calls, 26);

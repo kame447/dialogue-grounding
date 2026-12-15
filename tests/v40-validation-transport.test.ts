@@ -87,6 +87,24 @@ test('the call ledger is written before dispatch; persistence failure prevents a
   assert.equal(p.calls, 0);
 });
 
+test('a limited run stops before dispatch if input cannot fit and caps output at the remaining tokens', async () => {
+  const sent: unknown[] = [];
+  const port = proxy(async payload => { sent.push(payload); return reply; });
+  const tiny = createValidationTransport({ expectedModel: model, proxy: port, tokenLimits: { input: 1, output: 30 } });
+  await assert.rejects(tiny.complete(request, { phase: 'generation' }), { code: 'input_budget' });
+  assert.equal(sent.length, 0);
+  const limited = createValidationTransport({ expectedModel: model, proxy: port, tokenLimits: { input: 100_000, output: 30 } });
+  for (let i = 0; i < 2; i++) await limited.complete(request, { phase: 'generation' });
+  assert.equal(limited.stopped, 'output_budget');
+  await assert.rejects(limited.complete(request, { phase: 'generation' }), { code: 'output_budget' });
+  assert.deepEqual(sent.map(body => (body as { max_completion_tokens: number }).max_completion_tokens), [30, 15]);
+  const failed = createValidationTransport({ expectedModel: model, tokenLimits: { input: 100_000, output: 30 },
+    proxy: proxy(async () => ({ ...reply, status: 429 })) });
+  await assert.rejects(failed.complete(request, { phase: 'generation' }), { code: 'http_429' });
+  await assert.rejects(failed.complete(request, { phase: 'generation' }), { code: 'previous_failure' });
+  assert.equal(failed.calls, 1);
+});
+
 test('timeout records one attempted call and unknown usage; no automatic replay is hidden in the harness', async () => {
   let resolve!: (value: typeof reply) => void, dispatched = 0;
   const rows: CallRecord[] = [];
