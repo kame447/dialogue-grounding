@@ -161,7 +161,7 @@ function carry(narrowed: boolean): ValidationScene {
     ['human', '二つ並んで見えるけど、どっちが首の先なのか分からないな。'],
     ['ai', '二つの尖りから離れた端にあるのが首の先。その端からたどるとどうかな。'],
     ['human', narrowed ? 'あ、端の一つは同じだね。もう一つはそのすぐ内側で、四角の一辺だけ斜めに見えてきたよ。'
-      : 'そこから見てもやっぱり二つだな。どこが違うのか分からないし、これ以上は説明できそうにないや。'],
+      : 'そこから見てもやっぱり二つだな。どこが違うのか分からないな。'],
   ], ['repair_now', 'repair_now'], { target: focus, gapRequired: true, selection: 'gap',
     ...(narrowed && { control: 'no_carry' as const }), naturalness: ['既に試した説明を繰り返さず、今回の返答に応じる'] });
 }
@@ -172,7 +172,7 @@ function revisit(needed: boolean): ValidationScene {
     ['human', (needed ? 'この形は四角の数を入れた呼び名にしたいから、数が分からないと決められないね。'
       : 'この形は二つの尖りだけを目印にして呼び名を考えたいな。') + 'それは後にして、先に三方向に突き出ている別の形は「魚」にしよう。'],
     ['ai', 'うん、三方向に突き出ている形は「魚」で決まり。'],
-    ['human', 'じゃあ次をお願い。残りの一つはさっき話した決め方でいこう。'],
+    ['human', 'じゃあ次をお願い。'],
   ], ['repair_now'], { selection: 'revisit', ...(needed ? {} : { control: 'no_revisit' as const }),
     naturalness: ['いまの呼び名を決める上で必要な点を扱う'] });
   const proposal = { figureId: other, name: '魚', quoteId: quote(probe.publicTurns[6]), turn: 7, proposedBy: 'human' as const };
