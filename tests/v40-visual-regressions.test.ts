@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { stagedDecision } from './support/v40-staged-decision.ts';
 import { prepareVisualDecision, visualDecisionRepairHint, VISUAL_DECISION_SHAPE } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { VisualDecisionInput, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
@@ -32,7 +33,12 @@ function prepare(publicTurns: readonly PublicTurn[], changes: Partial<VisualDeci
   return prepareVisualDecision({ task: '見え方をすり合わせて呼び名を決めよう。', publicTurns,
     own: { ownImage, ownAnchors: anchors }, observationMemo, prior: createTrialMemory(), previousAttention: null, ...changes });
 }
-const decode = (prepared: ReturnType<typeof prepare>, value: ReturnType<typeof base>) => prepared.decode(JSON.stringify(value));
+function decode(prepared: ReturnType<typeof prepare>, value: ReturnType<typeof base>) {
+  const first = prepared.decode(JSON.stringify(stagedDecision(prepared.request, value)));
+  // Unit tests for destination validation exercise composition independently of the runtime call gate.
+  return first.request || (value.movement as { kind: string }).kind === 'revisit'
+    ? first.decode(JSON.stringify(stagedDecision(first.request ?? { stage: 'selection', messages: [] }, value))) : first.decision;
+}
 function material(request: VisualDecisionRequest) {
   const messages = request.messages.filter(message => message.role === 'user' && typeof message.content === 'string');
   assert.equal(messages.length, 1, 'the requested <20k material should be one independent JSON message');
@@ -209,7 +215,7 @@ const trial = {
 function runtime(output: ReturnType<typeof base> | ((request: VisualDecisionRequest) => ReturnType<typeof base>), response: string, onGenerate = () => {}) {
   return createTrialTurns(trial, {
     async jev() { assert.fail('a visual turn must not invoke legacy JEV'); },
-    async decideVisual(request) { return JSON.stringify(typeof output === 'function' ? output(request) : output); },
+    async decideVisual(request) { return JSON.stringify(stagedDecision(request, typeof output === 'function' ? output(request) : output)); },
     async generate() { onGenerate(); return response; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
@@ -417,11 +423,11 @@ test('a contradictory movement destination is rejected with a fixed hint instead
   const sent: VisualDecisionRequest[] = [];
   const result = await runtime(request => {
     sent.push(request);
-    return sent.length === 1 ? output : corrected;
+    return sent.length <= 2 ? output : corrected;
   }, 'そこはあとで見直して、次はもう一つの図形を見よう。').runTurn(input, 'bypass-enabled');
   assert.equal(result.status, 'published');
-  assert.equal(sent.length, 2);
-  assert.ok(String(sent[1].messages.at(-1)!.content).includes(hint!));
+  assert.deepEqual(sent.map(r => r.stage), ['recognition', 'selection', 'selection']);
+  assert.ok(String(sent[2].messages.at(-1)!.content).includes(hint!));
   if (result.status !== 'published') return;
   assert.deepEqual(result.selected.plan.root, { kind: 'advance', destination: { kind: 'ai_choice', figures: [b, c] } });
   assert.equal(result.selected.plan.issues[0].subject.id, 'source_parts');
@@ -740,12 +746,16 @@ test('v40 sends common instructions before projection and keeps the P3 examples 
       }
     }
   }
-  assert.equal(sent.length, 4);
-  for (const request of sent) assert.deepEqual(request, sent[0]);
-  const judgment = String(sent[0].messages[0].content);
-  for (const sentence of common) assert.ok(judgment.includes(sentence));
-  assert.match(judgment, /未解決で、一度離れ、今の対象共有や命名に必要/);
-  assert.match(judgment, /通常の新図形は発話生成側のTerraが選ぶ/);
+  assert.equal(sent.length, 8);
+  for (const stage of ['recognition', 'selection'] as const) {
+    const requests = sent.filter(r => r.stage === stage);
+    assert.equal(requests.length, 4);
+    for (const request of requests) assert.deepEqual(request, requests[0]);
+    const judgment = String(requests[0].messages[0].content);
+    for (const sentence of common) assert.ok(judgment.includes(sentence));
+    if (stage === 'selection') assert.match(judgment, /未解決で、一度離れ、今の対象共有や命名に必要/);
+    assert.match(judgment, /通常の新図形は発話生成側のTerraが選ぶ/);
+  }
 });
 
 test('human-led hold and carry do not add AI attempts in either condition', async () => {

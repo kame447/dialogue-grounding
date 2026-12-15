@@ -16,7 +16,8 @@ import type { RecognizedNewIssue } from './options.ts';
 import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION } from './visual-contract.ts';
-import type { PreparedVisualDecision, VisualDecision, VisualDecisionInput, VisualDecisionRequest, VisualSummary } from './visual-contract.ts';
+import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput,
+  VisualDecisionRequest, VisualSelectionTrace, VisualSummary } from './visual-contract.ts';
 
 // This shape is sent as a JSON contract in the prompt. The proxy need not forward response_format.
 export const VISUAL_DECISION_SHAPE = {
@@ -32,36 +33,57 @@ export const VISUAL_DECISION_SHAPE = {
     correctReferent: false,
     aspect: 'whole|contrast|orientation|naming|other', gap: 'explicit|suspected',
     ownView: 'our view', partnerView: 'view evidenced by the partner utterance', discrepancy: 'specific difference',
-    evidence: ['public quote ID'], action: 'repair_now|hold|carry|practical|in_progress|resolve',
-    origin: 'ai|human', originQuoteId: null, actual: 'shared|own_only|no_gain|unknown',
-    continueHere: 'partner_detail|new_angle|both|low|unknown', benefitElsewhere: 'yes|no|unknown' }],
-  movement: { kind: 'stay|advance|revisit|human', figureId: null, issueId: null,
+    evidence: ['public quote ID'], status: 'open|resolved', humanLed: 'none|hold|carry|practical', humanLedQuoteId: null }],
+  movement: { kind: 'stay|human', figureId: null, issueId: null,
     aspect: null, choose: 'none|ai|human', quoteId: null },
   close: 'continue|consult|acknowledge_human',
 } as const;
 
 export const V40_VISUAL_INSTRUCTIONS = [
   V40_PARTICIPANT_INSTRUCTIONS, V40_GAP_INSTRUCTIONS, V40_NAMING_INSTRUCTIONS,
-  'あなたは同じ参加者の判断段階です。自分側の画像と公開対話から、今回必要な意味解釈・参照対象・命名・ずれ・対応方略を一度に選びます。発話は別段階で生成します。実験条件はまだ渡されず、後でプログラムが方略の採否だけを操作します。',
+  'あなたは同じ参加者の認定段階です。自分側の画像と公開対話から、今回必要な意味解釈・参照対象・命名・ずれの状態を認定します。ずれへの対応とAIの移行は次の段階で選びます。発話は別段階で生成します。実験条件はまだ渡されず、後でプログラムが方略の採否だけを操作します。',
   '画像の各図形は ownFigures の自側座標と内部IDで照合する。相手側の配置・向き・対象を知っていると仮定しない。自側の画像で観察できた形と、相手の発話から推測した見立てを分ける。形の不確かさを隠さない。事前メモの仮説は正解ではなく、今の画像で確かめられる。',
   'target.figures は今回の相手発話を読んで参照先を理解した時点の対象、center はその主対象。previousAttention をそのままコピーしない。相手が今回新しい図形を選んだなら、その新しい対象へ target を更新する。人が選んだ対象を movement.kind=human の移動先にも指定してよい。',
-  'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。単に大きさ等の比較に使った図形は comparisonFigures に置く。例：相手が「船と同じ大きさの別の図形を見よう」と言えば、別の図形が target、船が比較用であり、以前の全図形の注意範囲を target に残さない。ただし複数図形を実際に比較している発話なら target は複数でよく、比較用の図形と一部重なってもよい。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
+  '単に大きさ等の比較に使った図形は comparisonFigures に置く。例：相手が「船と同じ大きさの別の図形を見よう」と言えば、別の図形が target、船が比較用であり、以前の全図形の注意範囲を target に残さない。ただし複数図形を実際に比較している発話なら target は複数でよく、比較用の図形と一部重なってもよい。既命名だから対象候補から除外することもしない。短い「そうそう」も直前の具体的な発話への応答として読む。過去の誤った対象記録は公開根拠に沿って訂正できる。',
   'references は今回必要な言及だけ。全図形・全保留問題を毎回採点しない。関係のない以前の問題は配列に含めず保存したままとする。未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
   'naming は見立ての説明と名前の提案・採否を区別する。name は原文の名前全体をそのままコピーし、形容部分を切らない。例えば「横を向いたふくろう」を「ふくろう」だけにしない。字の開始・終了位置は計算しない。quoteId は根拠の引用、priorQuoteId は既存提案の識別子。短い再確認では name=null と priorQuoteId を用い、前の案を再利用する。',
   'references で未採用の旧提案の引用を今回の対象に結び付け、その原文に今回と同じ名前全体があるなら、同じ案の継続・訂正として元の priorQuoteId を使う。旧記録の名前が短すぎたり対象が誤っていたりしても、新しい propose で重複登録して済ませない。別図形への意図的な同名提案なら、旧提案の引用はその旧対象に結び付け、新しい提案とは区別する。',
   '同じ対象の呼び名を明示的に変えるなら rename。対象の取り違えだけを直すなら correct と correctReferent=true。未採用の案の対象訂正と、訂正先の既存名の明示的な変更が重なるなら rename と correctReferent=true を併用し、元の priorQuoteId を保つ。対象の訂正を理由に既存名を自動で置き換えない。accept は過去のAI命名提案への人の同意。handling=adopt は対象を十分共有でき採用可能な時だけ。proposeNamesFor は公開対話から同じ図形を指すと互いに分かり、共同命名に十分な対象共有が成立した図形。名前を求められたことだけでは対象共有の根拠にならない。提案・採用するかやその時機は発話生成に委ね、practical でも即時命名を求めない。一発話で adopt は最大一件。他の案は keep で残す。',
   'parentCoverage は上位の合意によって下位の論点をこれ以上追及する必要がなくなったと個別に判断できる場合だけ covered。名前が決まっただけで全論点を覆わない。なお必要なら keep_open、未評価なら省略。ずれ自体が公開根拠で解消した resolve と区別する。',
-  '今対応すべきずれと背景に残るずれを区別し、背景のずれを理由に介入しない。再訪は未解決で、一度離れ、今の対象共有や命名に必要になった論点に限り、issueId を指定する。',
+  '今対応すべきずれと背景に残るずれを区別し、背景のずれを理由に介入しない。',
   'gaps には参加者間の具体的な捉え方の差か、その可能性の根拠を記す。単に質問を受けた・情報が足りない・見立てがまだ浮かばないだけなら []。ownView、partnerView、discrepancy は観察できる内容を短く記し、思考過程は書かない。既存の同じ論点は existingIssueId を用いて重複作成しない。省略された材料は、ずれがない／解消した証拠にならない。',
-  'resolve は入力の issues にある既存論点の解消にだけ使い、existingIssueId にそのIDを指定する。この操作には quoteId と evidence を合わせて、解消を支える異なる公開引用IDが二つ以上必要。existingIssueId=null の新規論点に resolve は使わない。過去に既に解消したずれや、今回の訂正で解消し現在の相違が残っていない取り違えを、新しい修復の論点として作り直さない。必要な現在の対象・名前の訂正は references と naming に記録する。現在も具体的なずれが残り、対応する既存論点がなければ、新規論点として repair_now 等の必要な対応を選べる。',
+  'status=resolved は入力の issues にある既存論点の解消にだけ使い、existingIssueId にそのIDを指定する。この操作には quoteId と evidence を合わせて、解消を支える異なる公開引用IDが二つ以上必要。existingIssueId=null の新規論点に status=resolved は使わない。過去に既に解消したずれや、今回の訂正で解消し現在の相違が残っていない取り違えを、新しい修復の論点として作り直さない。必要な現在の対象・名前の訂正は references と naming に記録する。現在も具体的なずれが残り、対応する既存論点がなければ、新規論点として gaps に記す。',
   '以前の論点を誤った図形に結び付けていたと分かった時だけ gaps.correctReferent=true として、以前の引用と今回の訂正根拠を evidence に含める。単に今回別の図形に話が移っただけでは古い論点の対象を書き換えない。',
-  '普通の問いには replies=answer。複数の問いにも必要な答えを残す。ずれへの repair_now は自分の見え方の説明・必要な訂正・一つの確認等で調整することを表し、質問や謝罪を必須にしない。',
+  '普通の問いには replies=answer。複数の問いにも必要な答えを残す。',
   'replies[].quoteId は currentHuman にある今回の発話の引用IDだけ。以前の未回答の提案にも今回の発話を通して応答する。例：以前「首下げた馬でどう？」と提案され、今回は「別の図形のほう。その呼び名でいい？」と訂正されたなら、replies.quoteId と naming.quoteId は今回の引用ID、naming.priorQuoteId は元の提案ID、name=null、correctReferent=true とし、訂正先が未命名なら naming.kind=correct、訂正先の既存名も明示的に変えるなら naming.kind=rename とする。過去の提案IDを replies に入れない。references や命名の priorQuoteId では過去の公開引用を使える。',
-  'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。人が主導した保留・移行は origin=human とその公開引用を付ける。',
-  'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪、human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
-  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。持ち越して新図形へ進む場合は choose=ai、figureId=null。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは gaps.existingIssueId に残す。stay は移動先なしでよい。',
+  '人が主導した保留・移行は humanLed とその公開引用で記す。',
+  'movement の human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。',
+  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。stay は移動先なしでよい。',
   '下のJSON形だけを返す。例の選択肢の縦棒は使わず一つ選ぶ。該当しない配列は[]、不明なIDはnull。IDは与えられたものだけ。説明文、Markdown、公開発話を付けない。',
   JSON.stringify(VISUAL_DECISION_SHAPE),
+].join('\n');
+
+export const VISUAL_SELECTION_SHAPE = {
+  handling: [{ id: 'decide にある論点 ID', action: 'repair_now|hold|carry|practical|in_progress',
+    actual: 'shared|own_only|no_gain|unknown', transition: 'narrowed|unchanged|widened|unknown|not_applicable',
+    continueHere: 'partner_detail|new_angle|both|low|unknown', benefitElsewhere: 'yes|no|unknown' }],
+  movement: { kind: 'stay|advance|revisit', figureId: null, issueId: null, aspect: null, choose: 'none|ai|human' },
+} as const;
+
+export const V40_SELECTION_INSTRUCTIONS = [
+  V40_PARTICIPANT_INSTRUCTIONS, V40_GAP_INSTRUCTIONS,
+  'あなたは同じ参加者の方略選択の段階です。認定済みの内容（recognized）と公開対話から、decide に挙げた論点への対応と、AI がこの後進む先だけを選びます。画像は渡されません。認定済みの参照対象・命名・ずれの内容・人が主導した対応は変えません。発話は別段階で生成します。実験条件は渡されず、後でプログラムが方略の採否だけを操作します。',
+  'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。',
+  '未解決というだけで再訪せず、今の対象共有や命名に必要になったものを取り出す。',
+  '再訪は未解決で、一度離れ、今の対象共有や命名に必要になった論点に限り、issueId を指定する。',
+  'ずれへの repair_now は自分の見え方の説明・必要な訂正・一つの確認等で調整することを表し、質問や謝罪を必須にしない。',
+  'actual は今回の応答で図形についての共有が実際に進んだか、transition は同じずれが前より狭まったか・変わらないか・広がったか、continueHere はここを続けて判断がつく見込み、benefitElsewhere は別の作業を先に進める利益を表す。対応はこれらを照らして選び、試した回数だけでは決めない。',
+  'hold は同じ論点にとどまり、相手が自然に説明を続ければ判断がつきそうな時だけ。直接質問への返答を保留で置き換えない。同じ論点でAI主導の hold は一回まで。carry は今の論点で実際に進展がなく、ここを続ける見込みが薄く、別の作業を進める利益がある時。未回答の新しい話題からすぐ離れない。practical は対象の共有が十分で残る見え方の差が命名を妨げない時。',
+  'practical の「対象の共有が十分」は、recognized の命名の根拠（合意済みの名前、今回の採用、proposeNamesFor）に従い、ここで判定し直さない。practical でも即時命名を求めない。',
+  'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪。比較だけでは移行しない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
+  'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。持ち越して新図形へ進む場合は choose=ai、figureId=null。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは handling[].id に残す。stay は移動先なしでよい。',
+  '下のJSON形だけを返す。例の選択肢の縦棒は使わず一つ選ぶ。該当しない配列は[]、不明なIDはnull。IDは与えられたものだけ。説明文、Markdown、公開発話を付けない。',
+  JSON.stringify(VISUAL_SELECTION_SHAPE),
 ].join('\n');
 
 type Row = Record<string, unknown>;
@@ -95,6 +117,46 @@ function one<const T extends string>(value: unknown, allowed: readonly T[]): T {
   return typeof value === 'string' && allowed.includes(value as T) ? value as T : fail();
 }
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
+const notCalled: VisualSelectionTrace = { status: 'not_called', reasons: [], decide: [], revisitCandidates: 0,
+  handling: [], movement: null, inputBudget: null };
+
+function parseResponse(raw: string): Row {
+  return row(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '')));
+}
+
+// Only contract fields can cross the boundary between the two model calls.
+function fields(value: Row, shape: Row): Row {
+  return Object.fromEntries(Object.keys(shape).map(key => [key, value[key]]));
+}
+
+function recognitionGap(item: unknown) {
+  const gap = fields(row(item), VISUAL_DECISION_SHAPE.gaps[0]);
+  const status = one(gap.status, ['open', 'resolved']);
+  const humanLed = one(gap.humanLed, ['none', 'hold', 'carry', 'practical']);
+  return { ...gap, status, humanLed, humanLedQuoteId: gap.humanLedQuoteId };
+}
+
+function neutralGap(gap: ReturnType<typeof recognitionGap>) {
+  const human = gap.status === 'open' && gap.humanLed !== 'none';
+  return { ...gap, action: gap.status === 'resolved' ? 'resolve' : human ? gap.humanLed : 'in_progress',
+    origin: human ? 'human' : 'ai', originQuoteId: human ? gap.humanLedQuoteId : null,
+    actual: 'unknown', continueHere: 'unknown', benefitElsewhere: 'unknown' };
+}
+
+function readHandling(value: unknown, decide: readonly string[]): VisualSelectionTrace['handling'] {
+  const remaining = new Set(decide);
+  const handling = array(value).map(item => {
+    const h = row(item), id = text(h.id);
+    if (!remaining.delete(id)) fail();
+    return { id, action: one(h.action, ['repair_now', 'hold', 'carry', 'practical', 'in_progress']),
+      actual: one(h.actual, ['shared', 'own_only', 'no_gain', 'unknown']),
+      transition: one(h.transition, ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable']),
+      continueHere: one(h.continueHere, ['partner_detail', 'new_angle', 'both', 'low', 'unknown']),
+      benefitElsewhere: one(h.benefitElsewhere, ['yes', 'no', 'unknown']) };
+  });
+  if (remaining.size) fail();
+  return handling;
+}
 
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
 export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
@@ -137,10 +199,10 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     maxChars: input.maxChars ?? 36_000, focusText: currentText + '\n' + relatedIssueIds.join('\n'),
     preserveKeys: ['task', 'ownFigures', 'currentHuman', 'latestAi', 'naming', 'previousAttention', 'previousDestination'],
   });
-  const projected = JSON.parse(budget.state) as Row;
+  const projected = JSON.parse(budget.state) as Partial<typeof material>;
   const offered = budget.state;
   const request: VisualDecisionRequest = {
-    version: V40_DECISION_VERSION, format: 'prompt_json_v1' as const, inputBudget: budget.report,
+    version: V40_DECISION_VERSION, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
     messages: [
       { role: 'system' as const, content: V40_VISUAL_INSTRUCTIONS },
       { role: 'user' as const, content: [
@@ -174,16 +236,15 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length, revisitOpportunity: false };
     return { targetCorrections: [], recognition: status === 'ok' ? recognition : { status: 'unavailable', evidence },
       selected: { plan, frame: 'visual', branch: status === 'ok' ? 'ordinary' : 'unassessed', inactive: [] }, summary,
-      trace: { version: V40_DECISION_VERSION, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [] } };
+      trace: { version: V40_DECISION_VERSION, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [],
+        selection: notCalled } };
   }
   function unavailable(reason: 'request_failed' | 'invalid_response'): VisualDecision {
     const decision = empty({ target: { figures: [], center: null, comparisonFigures: [] }, observations: [],
       assessmentStatus: 'unavailable', omittedEvidence: !!budget.report }, 'unavailable');
     return { ...decision, trace: { ...decision.trace, fallbackReason: reason } };
   }
-  function decode(raw: string): VisualDecision {
-    const cleaned = raw.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '');
-    const value = row(JSON.parse(cleaned));
+  function decodeDecision(value: Row, selection: VisualSelectionTrace): VisualDecision {
     const target = row(value.target);
     const targetFigures = figureList(target.figures), comparisonFigures = figureList(target.comparisonFigures);
     const center = target.center === null ? null : figure(target.center);
@@ -404,7 +465,80 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     return { targetCorrections, recognition, selected: { plan, frame: 'visual', branch: subjects.length ? 'gap' : 'ordinary', inactive: [] },
       summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
       trace: { version: V40_DECISION_VERSION, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
-        rejectedNaming: decodedNaming.rejected, references } };
+        rejectedNaming: decodedNaming.rejected, references, selection } };
+  }
+  function selectionRequest(recognized: Row, decide: string[], revisitCandidates: string[]): VisualDecisionRequest {
+    const { task, currentHuman, latestAi, publicTurns, issues, naming, evidence } = projected;
+    const selection = fitStructuredInput({ task, currentHuman, latestAi, publicTurns, issues,
+      naming: { agreements: naming?.agreements }, evidence, recognized, decide, revisitCandidates }, {
+      maxChars: input.maxChars ?? 36_000,
+      focusText: JSON.stringify({ recognized, decide, revisitCandidates }),
+      preserveKeys: ['naming', 'recognized', 'decide', 'revisitCandidates'],
+    });
+    return { version: V40_DECISION_VERSION, stage: 'selection', format: 'prompt_json_v1', inputBudget: selection.report,
+      messages: [{ role: 'system', content: V40_SELECTION_INSTRUCTIONS }, ...splitTerraFixedMaterial(JSON.parse(selection.state))] };
+  }
+
+  function decode(raw: string): PreparedVisualSelection {
+    const value = parseResponse(raw);
+    const movement = fields(row(value.movement), VISUAL_DECISION_SHAPE.movement);
+    one(movement.kind, ['stay', 'human']);
+    const gaps = array(value.gaps).map(recognitionGap);
+    const neutral = gaps.map(neutralGap);
+    const first = decodeDecision({ ...value, movement, gaps: neutral }, notCalled);
+    const { recognition } = first;
+    if (recognition.status !== 'ok') return fail();
+    const { issues } = first.selected.plan;
+    const decide = issues.filter(i => i.action.kind === 'in_progress').map(i => i.subject.id);
+    const parentCoverage = recognition.parentCoverage.map(({ issueId, coverage }) => ({ issueId, decision: coverage.decision }));
+    for (const choice of recognition.naming) {
+      if (choice.kind === 'adopt_human_proposal') for (const { issueId } of choice.coverIfAdopted ?? [])
+        parentCoverage.push({ issueId, decision: 'covered' });
+    }
+    const touched = new Set([...issues.map(i => i.subject.id), ...parentCoverage.map(c => c.issueId)]);
+    const revisitCandidates = (projected.issues ?? []).filter(i => i.status === 'open' && !touched.has(i.id)).map(i => i.id);
+
+    // Same boundary as v39. Only an unspecified or delegated human move can give way to a revisit.
+    const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;
+    const settledNow = recognition.resolutions.length > 0 || recognition.parentCoverage.length > 0 ||
+      recognition.naming.some(choice => choice.kind === 'agree');
+    const settledJustBefore = latestAiTurn > 0 && (prior.naming.agreements.some(a => a.turn === latestAiTurn) ||
+      prior.issues.some(i => i.resolution?.turn === latestAiTurn));
+    const { direction } = recognition.requests;
+    const requestedNext = direction.kind === 'advance' &&
+      (direction.requestedWork.kind === 'delegate_to_ai' || direction.requestedWork.kind === 'unspecified');
+    const canRevisit = issues.every(i => i.action.kind === 'resolve') && revisitCandidates.length > 0 &&
+      (requestedNext || movement.kind === 'stay' && (settledNow || settledJustBefore));
+    const reasons: VisualSelectionTrace['reasons'] = decide.length ? ['gap'] : canRevisit ? ['revisit'] : [];
+    const selection = reasons.length ? selectionRequest({
+      target: first.summary.target, observations: first.summary.observations, replies: recognition.replies,
+      naming: array(value.naming).flatMap((item, index) => first.trace.rejectedNaming.some(r => r.index === index)
+        ? [] : [fields(row(item), VISUAL_DECISION_SHAPE.naming[0])]),
+      proposeNamesFor: value.proposeNamesFor, parentCoverage, movement, close: value.close,
+      gaps: gaps.map((gap, index) => ({ ...gap, id: issues[index].subject.id })),
+    }, decide, revisitCandidates) : null;
+    const trace = { ...notCalled, reasons, decide, revisitCandidates: revisitCandidates.length, inputBudget: selection?.inputBudget ?? null };
+    const decision = { ...first, trace: { ...first.trace, selection: trace } };
+
+    function decodeSelection(raw: string): VisualDecision {
+      const response = parseResponse(raw);
+      const handling = readHandling(response.handling, decide);
+      const selected = fields(row(response.movement), VISUAL_SELECTION_SHAPE.movement);
+      const kind = one(selected.kind, ['stay', 'advance', 'revisit']);
+      one(selected.choose, ['none', 'ai', 'human']);
+      const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit';
+      const byId = new Map(handling.map(h => [h.id, h]));
+      const merged = neutral.map((gap, index) => {
+        const h = byId.get(issues[index].subject.id);
+        return h ? { ...gap, action: h.action, actual: h.actual, continueHere: h.continueHere,
+          benefitElsewhere: h.benefitElsewhere } : gap;
+      });
+      return decodeDecision({ ...value, movement: useSelected ? selected : movement, gaps: merged },
+        { ...trace, status: 'ok', handling, movement: kind });
+    }
+    return { decision, request: selection, decode: decodeSelection,
+      unavailable: fallbackReason => ({ ...first, trace: { ...first.trace,
+        selection: { ...trace, status: 'unavailable', fallbackReason } } }) };
   }
   return { request, evidence, decode, unavailable };
 }

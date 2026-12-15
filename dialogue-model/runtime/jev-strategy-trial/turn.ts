@@ -43,7 +43,7 @@ import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./prog
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
-import type { VisualDecision, VisualDecisionPort } from "./visual-contract.ts";
+import type { VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
 export type TrialPublicEvidence = Pick<EvidenceInput, "quotes" | "mentions" | "extractions" | "qa" | "namingGrounds">;
 type PublicTopic = Extract<TrialWorkTarget, { kind: "public_topic" }>;
@@ -516,28 +516,44 @@ export function createTrialTurns(
       }
     }
     if (ports.decideVisual) {
-      const request = prepareVisualDecision({ task, publicTurns, own, observationMemo, prior, previousAttention,
+      const recognitionStage = prepareVisualDecision({ task, publicTurns, own, observationMemo, prior, previousAttention,
         previousDestination: input.priorState?.destinationFigure });
-      let visualDecision: VisualDecision | undefined;
-      let failure: "request_failed" | "invalid_response" = "request_failed";
-      let repairHint: string | null = null;
-      // One bounded contract repair; a failed visual assessment is recorded as unassessed, never as no discrepancy.
-      for (let attempt = 0; attempt < 2 && !visualDecision; attempt++) {
-        signal?.throwIfAborted();
-        try {
-          const sent = attempt ? { ...request.request, messages: [...request.request.messages,
-            { role: "system" as const, content: "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。" + (repairHint ? `\n${repairHint}` : "") }] } : request.request;
-          const raw = await ports.decideVisual(sent, { timeoutMs: approval.timeouts.localMs, signal });
-          failure = "invalid_response";
-          visualDecision = request.decode(raw);
-        } catch (error) {
+      const decide = ports.decideVisual;
+      // Repair only a rejected response, once per stage. Never retry a failed transport here.
+      async function runStage<T>(request: VisualDecisionRequest, decode: (raw: string) => T):
+        Promise<{ value: T } | { failure: VisualFailure }> {
+        let sent = request;
+        for (let attempt = 0; attempt < 2; attempt++) {
           signal?.throwIfAborted();
-          repairHint = visualDecisionRepairHint(error);
-          // A transport outage is handled by the ordinary turn recovery; do not fan out retries here.
-          if (failure === "request_failed") break;
+          let raw: string;
+          try {
+            raw = await decide(sent, { timeoutMs: approval.timeouts.localMs, signal });
+          } catch {
+            signal?.throwIfAborted();
+            return { failure: "request_failed" };
+          }
+          try {
+            return { value: decode(raw) };
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (attempt) break;
+            const repair = request.stage === "recognition"
+              ? "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。"
+              : "指定のJSON形式に従い、handling の論点IDを decide と過不足なく一致させ、移動先の指定を確認して作り直してください。";
+            const hint = visualDecisionRepairHint(error);
+            sent = { ...request, messages: [...request.messages, { role: "system", content: hint ? repair + "\n" + hint : repair }] };
+          }
         }
+        return { failure: "invalid_response" };
       }
-      visualDecision ??= request.unavailable(failure);
+      const first = await runStage(recognitionStage.request, recognitionStage.decode);
+      let visualDecision: VisualDecision;
+      if ("failure" in first) visualDecision = recognitionStage.unavailable(first.failure);
+      else if (!first.value.request) visualDecision = first.value.decision;
+      else {
+        const second = await runStage(first.value.request, first.value.decode);
+        visualDecision = "failure" in second ? first.value.unavailable(second.failure) : second.value;
+      }
       const recognition = visualDecision.recognition;
       const observation: OwnObservationFact = { status: recognition.status === "ok" ? "not_applicable" : "unavailable" };
       const progress = buildProgressFacts({ evidence: recognition.evidence, memory: prior, previousQa: prior.qa, figures,
