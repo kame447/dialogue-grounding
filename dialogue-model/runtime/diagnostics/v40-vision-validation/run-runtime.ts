@@ -11,7 +11,7 @@ import { researchHash } from '../../v2/research-profile.ts';
 import type { V26Event } from '../../v26/state.ts';
 import type { Strategy } from '../../v26/contract.ts';
 import { profileFor } from '../v38-naming-live.mjs';
-import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError, type CallRecord } from './transport.ts';
+import { createValidationTransport, openRemoteValidationProxy, stageTimings, visualStage, ValidationTransportError, type CallRecord } from './transport.ts';
 
 type RuntimeInput = Readonly<{
   provenance: 'synthetic_dialogue_real_board';
@@ -45,7 +45,9 @@ export async function runRuntimeSession(input: RuntimeInput, strategy: Strategy,
       if (!['visual_decision', 'generation'].includes(options.phase)) throw new ValidationTransportError('unexpected_phase');
       const wire = JSON.stringify(messages);
       if (/synthetic_dialogue_real_board|manualReview|"agreed":/u.test(wire)) throw new ValidationTransportError('oracle_leak');
-      return api.complete({ messages }, { ...options, transportPhase: options.phase === 'visual_decision' ? 'local_extraction' : options.phase });
+      return api.complete({ messages }, { ...options, ...(options.phase === 'visual_decision' && {
+        stage: visualStage(messages), transportPhase: 'local_extraction',
+      }) });
     } },
   });
   let runtime = make(), state = await runtime.initializePrivateState() as CandidateState;
@@ -59,11 +61,12 @@ export async function runRuntimeSession(input: RuntimeInput, strategy: Strategy,
       events.push({ id: `event-${aiSeq}`, seq: aiSeq, speaker: 'ai', text: result.text });
       state = result.privateState as CandidateState;
       const memory = state.trialState!.memory;
-      const trace = traces.at(-1) as { research?: { visualDecision?: { status?: string; gaps?: unknown[] } } } | undefined;
+      const trace = traces.at(-1) as { research?: { visualDecision?: { status?: string; gaps?: unknown[]; selection?: { status: string } } } } | undefined;
       const checks = [
         { key: 'published', pass: !!result.text.trim() },
         { key: 'private_reports_hidden', pass: !/##(?:採用|合意|提案|撤回|見送り)/u.test(result.text) },
         { key: 'visual_assessed', pass: trace?.research?.visualDecision?.status === 'ok' },
+        { key: 'selection_available_if_called', pass: trace?.research?.visualDecision?.selection?.status !== 'unavailable' },
         { key: 'no_deferred_extraction', pass: state.deferredAiExtraction === null && state.pendingEvidence?.status === 'assessed' },
       ];
       if (script.agreed) checks.push({ key: 'agreed_literal_name', pass:
@@ -120,12 +123,7 @@ async function main() {
     }
     await api.flush();
     const summary = { pass: sessions.every(s => s.pass), calls: api.calls, usage: api.usage,
-      timings: ['visual_decision', 'generation'].map(phase => {
-        const calls = rows.filter(r => r.event === 'settle' && r.phase === phase), times = calls.map(r => r.elapsedMs!).sort((a, b) => a - b);
-        return { phase, count: calls.length, meanMs: times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null,
-          medianMs: times.length ? times.length % 2 ? times[Math.floor(times.length / 2)] : (times[times.length / 2 - 1] + times[times.length / 2]) / 2 : null,
-          maxMs: times.at(-1) ?? null, errors: calls.filter(r => r.error).length };
-      }) };
+      timings: stageTimings(rows) };
     currentStrategy = null; save('summary', summary); console.log(JSON.stringify(summary));
     if (!summary.pass) process.exitCode = 2;
   } finally { await api?.flush(); closeSync(fd); await remote?.dispose(); }
