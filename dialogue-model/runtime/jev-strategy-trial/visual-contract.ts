@@ -128,6 +128,11 @@ export type PreparedVisualDecision = Readonly<{
 export type PreparedVisualSelection = Readonly<{
   decision: VisualDecision;
   request: VisualDecisionRequest | null;
+  evaluation?: Readonly<{
+    request: VisualDecisionRequest;
+    decode(raw: string): PreparedVisualSelection;
+    unavailable(reason: VisualFailure): VisualDecision;
+  }>;
   decode(raw: string): VisualDecision;
   unavailable(reason: VisualFailure): VisualDecision;
 }>;

@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import * as instructions from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
+import { V40_PARTICIPANT_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/generation.ts';
+
+test('v41 assigns agreed lines to the intended stages and keeps the existing participant safeguards', () => {
+  const { V41_RECOGNITION_INSTRUCTIONS: A, V41_EVALUATION_INSTRUCTIONS: B, V41_SELECTION_INSTRUCTIONS: C,
+    V41_PARTICIPANT_INSTRUCTIONS: D, V41_GENERATION_LINES: lines } = instructions;
+  const source = instructions.V41_AGREED_INSTRUCTIONS.split('\n');
+  const section = (start: number, end = start) => source.slice(start - 1, end).join('\n') + '\n';
+  for (const prompt of [A, B, C, D]) {
+    assert.ok(prompt.length < 20_000);
+    for (const text of [section(1, 12), section(14, 27), section(29, 36), section(117, 127)]) assert.ok(prompt.includes(text));
+    assert.equal(prompt.includes(section(38, 46)), prompt === C);
+    assert.equal(prompt.includes(instructions.V41_QUESTIONS), prompt === B);
+    assert.doesNotMatch(prompt, /同じ論点でAI主導の hold は一回まで/);
+  }
+  assert.ok(A.includes(section(49, 51)) && A.includes(section(73, 75)));
+  assert.ok(C.includes(instructions.V41_AGREED_INSTRUCTIONS));
+  assert.deepEqual(lines, { repair_now: section(53, 55), revisit: section(68, 70), hold: section(77),
+    carry: section(108), practical: section(115) });
+  for (const line of V40_PARTICIPANT_INSTRUCTIONS.split('\n').slice(-3)) assert.ok(D.includes(line));
+  assert.match(D, /自分が誤った説明をしたり/);
+  assert.match(D, /資料に記載されていない特徴が存在しないとは限りません/);
+});
 
 test('v41 agreed sections preserve headings, tables, blank lines and final line feeds', () => {
   const sha = (value: string) => createHash('sha256').update(value).digest('hex');

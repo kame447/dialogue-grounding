@@ -43,6 +43,7 @@ import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./prog
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
+import { V41_RECOGNITION_VERSION } from "./visual-contract.ts";
 import type { VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
 export type TrialPublicEvidence = Pick<EvidenceInput, "quotes" | "mentions" | "extractions" | "qa" | "namingGrounds">;
@@ -84,6 +85,7 @@ type CallOptions = Readonly<{ timeoutMs: number; signal?: AbortSignal }>;
 export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   decideVisual?: VisualDecisionPort;
+  participantV41?: true;
   /** Optional research telemetry; it never supplies evidence or changes the selected answer. */
   onJevInputBudget?: (entry: JevInputBudgetTrace) => void;
   extractSemanticUnits?: SemanticExtractionPort;
@@ -405,6 +407,9 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
       attempts, resolutions, parentCoverage,
+      ...(prepared.visualDecision?.trace.evaluation?.status === "ok" && {
+        evaluations: prepared.visualDecision.trace.evaluation.evaluations.map(row => ({ ...row, turn: evidence.throughTurn })),
+      }),
       ...(prepared.visualDecision && { targetCorrections: prepared.visualDecision.targetCorrections.map(c => ({ ...c, turn })) }),
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
       ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
@@ -490,6 +495,7 @@ export function createTrialTurns(
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
         ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(visual && { participantV40: true, visualSummary: visual.summary }),
+        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true }),
         ...(historyLimits && { historyLimits }) } };
   }
 
@@ -499,7 +505,8 @@ export function createTrialTurns(
     let prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
-      issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn) ||
+      issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn ||
+      ports.participantV41 && issue.evaluations?.some(row => row.turn > throughTurn)) ||
       [...prior.naming.proposals, ...prior.naming.agreements, ...prior.naming.withdrawals].some(entry => entry.turn > throughTurn)) {
       throw new TypeError("invalid_v34_trial_prior");
     }
@@ -517,6 +524,7 @@ export function createTrialTurns(
     }
     if (ports.decideVisual) {
       const recognitionStage = prepareVisualDecision({ task, publicTurns, own, observationMemo, prior, previousAttention,
+        participantV41: ports.participantV41,
         previousDestination: input.priorState?.destinationFigure });
       const decide = ports.decideVisual;
       // Repair only a rejected response, once per stage. Never retry a failed transport here.
@@ -539,21 +547,30 @@ export function createTrialTurns(
             if (attempt) break;
             const repair = request.stage === "recognition"
               ? "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。"
-              : "指定のJSON形式に従い、handling の論点IDを decide と過不足なく一致させ、移動先の指定を確認して作り直してください。";
+              : request.stage === "evaluation"
+                ? "指定のJSON形式に従い、evaluations の各論点IDを evaluate と過不足なく一致させ、7項目すべてを指定の選択肢で作り直してください。"
+                : "指定のJSON形式に従い、handling の論点IDを decide と過不足なく一致させ、移動先の指定を確認して作り直してください。";
             const hint = visualDecisionRepairHint(error);
             sent = { ...request, messages: [...request.messages, { role: "system", content: hint ? repair + "\n" + hint : repair }] };
           }
         }
         return { failure: "invalid_response" };
       }
-      const first = await runStage(recognitionStage.request, recognitionStage.decode);
-      let visualDecision: VisualDecision;
-      if ("failure" in first) visualDecision = recognitionStage.unavailable(first.failure);
-      else if (!first.value.request) visualDecision = first.value.decision;
-      else {
-        const second = await runStage(first.value.request, first.value.decode);
-        visualDecision = "failure" in second ? first.value.unavailable(second.failure) : second.value;
+      async function decideTurn(): Promise<VisualDecision> {
+        const first = await runStage(recognitionStage.request, recognitionStage.decode);
+        if ("failure" in first) return recognitionStage.unavailable(first.failure);
+        let selection = first.value;
+        const evaluation = selection.evaluation;
+        if (evaluation) {
+          const assessed = await runStage(evaluation.request, evaluation.decode);
+          if ("failure" in assessed) return evaluation.unavailable(assessed.failure);
+          selection = assessed.value;
+        }
+        if (!selection.request) return selection.decision;
+        const selected = await runStage(selection.request, selection.decode);
+        return "failure" in selected ? selection.unavailable(selected.failure) : selected.value;
       }
+      const visualDecision = await decideTurn();
       const recognition = visualDecision.recognition;
       const observation: OwnObservationFact = { status: recognition.status === "ok" ? "not_applicable" : "unavailable" };
       const progress = buildProgressFacts({ evidence: recognition.evidence, memory: prior, previousQa: prior.qa, figures,

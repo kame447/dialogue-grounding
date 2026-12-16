@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
+import { createV41TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import type { CandidateSnapshot, CandidateState } from '../dialogue-model/runtime/jev-strategy-trial/extraction-contract.ts';
+import { resolveV41 } from '../dialogue-model/runtime/jev-strategy-trial/v41-profile.ts';
+import { V41_RECOGNITION_INSTRUCTIONS, V41_EVALUATION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS,
+  V41_PARTICIPANT_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
+import { V41_RUNTIME_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { VisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { researchHash } from '../dialogue-model/runtime/v2/research-profile.ts';
+import { anchors, observationMemo, ownImage, slots } from './support/v26-scenarios/fixtures.ts';
+import { evaluation, stagedDecision } from './support/v41-staged-decision.ts';
+
+const own = { ownAnchors: anchors, ownImage };
+const profile = profileFor(own);
+const resolved = resolveV41({ profile, rotationMode: 'relative_0',
+  modelPin: { schemaVersion: 'participant_model_pin_v3', terraModelId: 'gpt-6.1-terra', jevModelId: 'typesafe/jev-1.14-20261014' } });
+const events = [{ seq: 1, id: 'event-1', speaker: 'ai', text: 'どれから話そう？', nonReferential: true },
+  { seq: 2, id: 'event-2', speaker: 'human', text: '鳥に見えるけどどうかな？' }] as const;
+const quoteId = 'q_2_0_' + events[1].text.length;
+const [a] = slots;
+const fixture = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
+  replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], close: 'continue',
+  gaps: [{ existingIssueId: null, quoteId, figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
+    ownView: '先端が二つ', partnerView: '鳥に見える', discrepancy: 'まだ判断できない', evidence: [quoteId],
+    origin: 'ai', originQuoteId: null, action: 'hold' }],
+  movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null } };
+const stages = new Map([
+  [V41_RECOGNITION_INSTRUCTIONS, 'recognition'], [V41_EVALUATION_INSTRUCTIONS, 'evaluation'],
+  [V41_SELECTION_INSTRUCTIONS, 'selection'], [V41_PARTICIPANT_INSTRUCTIONS, 'generation'],
+] as const);
+
+test('v41 uses visual_decision for A/B/C, records timing and resumes after each persisted request hash', async () => {
+  const checkpoints = new Map<number, CandidateSnapshot>();
+  const calls: string[] = [];
+  const traces: { timings: Record<string, number>; visualRuntimeVersion: string; research: { visualDecision: VisualDecision['trace'] } }[] = [];
+  const make = () => createV41TurnRuntime({
+    strategy: 'bypass-enabled', own, resolved, timeouts: profile.timeouts,
+    observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail(); } },
+    async onPersistInFlight(saved) {
+      const count = Object.keys(saved.state.inFlightTurn?.visualCalls ?? {}).length;
+      if (count && !checkpoints.has(count)) checkpoints.set(count, structuredClone(saved));
+    },
+    onJevTurnTrace(trace) { traces.push(trace as typeof traces[number]); },
+    client: { async complete(messages, { phase }) {
+      const stage = stages.get(String(messages[0].content));
+      calls.push(phase + '/' + stage);
+      if (!stage) throw Error('unexpected stage');
+      return { text: stage === 'generation' ? '鳥かあ、どうだろう。' : JSON.stringify(stagedDecision({ stage, messages }, fixture)) };
+    } },
+  });
+  const runtime = make();
+  const input = { events, lastEventId: 'event-2', requestSeq: 1, privateState: await runtime.initializePrivateState() };
+  const output = await runtime.runAiTurn(input);
+  const expected = ['visual_decision/recognition', 'visual_decision/evaluation', 'visual_decision/selection', 'generation/generation'];
+  assert.deepEqual(calls, expected);
+  assert.deepEqual([...checkpoints.keys()], [1, 2, 3]);
+  assert.equal(traces[0].visualRuntimeVersion, V41_RUNTIME_VERSION);
+  for (const timing of ['visualDecision', 'visualEvaluation', 'visualSelection']) assert.ok(traces[0].timings[timing] >= 0);
+  const decision = traces[0].research.visualDecision;
+  assert.equal(decision.selection.status, 'ok');
+  const id = decision.gaps[0].issueId;
+  assert.deepEqual(decision.evaluation?.evaluations, [{ id, ...evaluation }]);
+  const memoHash = researchHash(observationMemo);
+  for (const [count, saved] of checkpoints) {
+    calls.length = 0;
+    const resumed = make();
+    const privateState = resumed.restorePrivateState(saved, events, memoHash);
+    const replay = await resumed.runAiTurn({ ...input, requestSeq: 2, privateState });
+    assert.deepEqual(calls, expected.slice(count));
+    assert.equal(replay.text, output.text);
+    assert.deepEqual(traces.at(-1)?.research.visualDecision, decision);
+  }
+  const published = [...events, { seq: 3, id: 'event-3', speaker: 'ai', text: output.text }];
+  const snapshot = runtime.snapshot(output.privateState as CandidateState);
+  const restored = make().restorePrivateState(snapshot, published, memoHash);
+  const issue = restored.trialState!.memory.issues[0];
+  assert.deepEqual(issue.evaluations, [{ id, ...evaluation, turn: 2, attempt: null }]);
+  assert.equal(issue.gap?.gapLabel, 'undetermined');
+  assert.equal(issue.attempts[0].kind, 'hold');
+  for (const change of [{ id: 'other' }, { progress: 'invalid' }, { turn: 4 }, { attempt: { kind: 'hold', turn: 3 } }]) {
+    const corrupted = JSON.parse(JSON.stringify(snapshot));
+    Object.assign(corrupted.state.trialState.memory.issues[0].evaluations[0], change);
+    assert.throws(() => make().restorePrivateState(corrupted, published, memoHash));
+  }
+});

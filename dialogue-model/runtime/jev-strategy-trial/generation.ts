@@ -14,6 +14,7 @@ import { fitStructuredInput } from "./input-budget.ts";
 import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
+import { V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -90,6 +91,7 @@ export type GenerationContext = Readonly<{
   v38?: V38Context;
   /** The visual decision prototype has its own common prompt; existing reception prompts stay pinned. */
   participantV40?: true;
+  participantV41?: true;
   /** Selected visual findings from the same turn; full rotation/comparison archives are not resent. */
   visualSummary?: Readonly<Record<string, unknown>>;
   historyLimits?: TerraHistoryLimits;
@@ -419,7 +421,15 @@ export function captureGeneration(
       : "移るという相手の求めを受け止め、行き先を決めつけずに確認してください。";
   const finishing = participantV39 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
-  const directive = (issue: ExecutedIssue) => issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38);
+  const directive = (issue: ExecutedIssue) => {
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38);
+    if (!context.participantV41) return rows;
+    const { action } = issue;
+    const extra = action.kind === "repair_now" || action.kind === "practical" ||
+      (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "ai"
+      ? V41_GENERATION_LINES[action.kind] : null;
+    return extra ? rows.map(row => ({ ...row, 指示: row.指示 + "\n" + extra })) : rows;
+  };
   const makePayload = (history: readonly PublicTurn[] | undefined) => ({
     課題: participantV39 ? undefined : context.task,
     公開履歴: history,
@@ -433,7 +443,9 @@ export function captureGeneration(
         kind === "clarify" ? "何を聞いているかを一つに絞って確認する。" : "実際の発話に沿って自然に応じる。",
     })),
     論点への指示: activeIssues.flatMap(directive),
-    次の作業: approach || participantV39 && destination ? { 指示: approach, 行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
+    次の作業: approach || participantV39 && destination ? {
+      指示: context.participantV41 && root.kind === "revisit" ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
+      行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
       実際に着いた後の作業: !participantV39 && arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
     着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? directive(arrival.issue) : undefined,
     独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? directive(arrival.issue) : undefined,
@@ -477,18 +489,35 @@ export function captureGeneration(
     ...adoptionChoices.map(({ quoteId }) => quoteId),
   ];
   const fixedPayload = makePayload(useWindow ? undefined : context.publicTurns);
+  const directiveKeys = ["論点への指示", "着地後に扱う論点への指示", "独立に扱う論点への指示"] as const;
+  const oversized = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000;
+  const reserve = context.participantV41 && oversized ? JSON.stringify({
+    ...Object.fromEntries(directiveKeys.map(key => [key, fixedPayload[key]?.map(({ 対象, 指示 }) => ({ 対象, 指示 }))])),
+    次の作業: { 指示: fixedPayload.次の作業?.指示 },
+  }).length : 0;
   // Selected evidence can contain a very long old utterance even after the history window was bounded.
   // Bound this second path too, while retaining the current exchange and the externally selected actions.
-  const materialBudget = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000
+  const materialBudget = oversized
     ? fitStructuredInput({ ...fixedPayload,
       currentHuman: [...context.publicTurns].reverse().find(turn => turn.speaker === "human") ?? null,
       latestAi: [...context.publicTurns].reverse().find(turn => turn.speaker === "ai") ?? null,
       selectedPlan: { root: execution.root, close: execution.close,
         issues: activeIssues.map(({ subject, action }) => ({ figures: subject.figures, action })),
         naming: execution.naming },
-    }, { maxChars: 16_000, focusText: quoteIds.join(" "),
+    }, { maxChars: Math.max(1024, 16_000 - reserve), focusText: quoteIds.join(" "),
       preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前"] }) : null;
-  const material = splitTerraFixedMaterial(materialBudget ? JSON.parse(materialBudget.state) : fixedPayload);
+  const projected = materialBudget ? JSON.parse(materialBudget.state) : fixedPayload;
+  if (context.participantV41 && materialBudget?.report) {
+    // Evidence can be excerpted, but D must receive the complete instruction for each executed action.
+    for (const key of directiveKeys) {
+      const rows = fixedPayload[key];
+      if (rows?.length) projected[key] = rows.map(({ 対象, 指示 }, i) => ({ ...projected[key]?.[i], 対象, 指示 }));
+    }
+    if (fixedPayload.次の作業?.指示) {
+      projected.次の作業 = { ...projected.次の作業, 指示: fixedPayload.次の作業.指示 };
+    }
+  }
+  const material = splitTerraFixedMaterial(projected);
   const namingPermission = participantV39 ? [
     "今回の命名操作:",
     `新規提案：${context.participantV40 ? permittedNameFigures.length ? "可（指定された対象のみ）" : "不可（今回は新規提案の指定なし）"
@@ -515,10 +544,12 @@ export function captureGeneration(
   }
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
-    ...(materialBudget?.report && { inputBudget: materialBudget.report }),
+    ...(materialBudget?.report && { inputBudget: context.participantV41
+      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length } : materialBudget.report }),
     ...(historyWindow && { historyWindow }),
     messages: [
-      { role: "system", content: context.participantV40 ? V40_PARTICIPANT_INSTRUCTIONS : participantV39 ? commonV38(context.v38!) : context.agreedFixes ? `${context.v38 ? commonV38(context.v38) : common}\n${context.v38
+      { role: "system", content: context.participantV41 ? V41_PARTICIPANT_INSTRUCTIONS :
+        context.participantV40 ? V40_PARTICIPANT_INSTRUCTIONS : participantV39 ? commonV38(context.v38!) : context.agreedFixes ? `${context.v38 ? commonV38(context.v38) : common}\n${context.v38
         ? "合意済みの名前はそのまま確認できます。未合意の相手案を採る指示がなければ、決定や採用を表明しないでください。私用行は発話を書き終えた後に独立した行で記します。"
         : "相手の案を採る指示がない手番では、その案を受け止めるにとどめ、決定や採用を表明しないでください。"}相手の案を採るときは「##採用」を使い、「##提案」は自分の新しい案だけに使ってください。` : common },
       { role: "user", content: [
