@@ -8,6 +8,12 @@ import { messageTexts, type Capture } from './audit.ts';
 
 export type Dispatch = (stage: Capture['stage'], messages: readonly RequestMessage[], timeoutMs: number) => Promise<string>;
 
+// The deployed proxy uses the v40 diagnostic route for fast decisions.
+export function v41CallOptions(stage: Capture['stage'], timeoutMs: number) {
+  return { stage, timeoutMs, phase: stage === 'generation' ? 'generation' : 'visual_decision',
+    transportPhase: stage === 'generation' ? 'generation' : 'local_extraction' };
+}
+
 export function material<T>(messages: readonly RequestMessage[], key: string) {
   const result: T[] = [];
   for (const { content } of messages) {
@@ -80,7 +86,11 @@ export async function runV41Pair(scene: ValidationScene, model: string, dispatch
       throw Error('evaluation_transfer');
     const generated = await turns.stages.generateStagedTurn(prepared, visual.selected, strategy);
     const { projection } = generated;
-    const checks = evaluateCase(scene, prepared, generated, isDeepStrictEqual(prior, scene.prior));
+    // Project only the scoring input. Keep every issue in the original trace and in the plan.
+    const gaps = visual.trace.gaps.filter(g => g.gap === 'explicit' || g.gap === 'suspected');
+    const undetermined = visual.trace.gaps.filter(g => g.gap === 'undetermined').length;
+    const scored = { ...prepared, visualDecision: { ...visual, trace: { ...visual.trace, gaps } } };
+    const checks = evaluateCase(scene, scored, generated, isDeepStrictEqual(prior, scene.prior));
     checks.push({ key: 'evaluation', pass: evaluation.status === (scene.expected.selection === 'not_called' ? 'not_called' : 'ok') });
     checks.push({ key: 'intervention', pass: visual.selected.plan.issues.every(({ subject, action }) => {
       const replace = strategy === 'repair-first' && (action.kind === 'hold' || action.kind === 'carry') && action.origin.kind === 'ai';
@@ -89,6 +99,7 @@ export async function runV41Pair(scene: ValidationScene, model: string, dispatch
     if (conditions.length) checks.push({ key: 'generation_difference',
       pass: (conditions[0].generationHash !== generationHash) === (projection.changes.length > 0) });
     conditions.push({ status: 'published' as const, strategy, checks, decisionRequests, generationHash, visual, projection,
+      discrepancies: gaps.length, undetermined,
       public: generated.published.text, elapsedMs: Math.round(performance.now() - started) });
   }
   return { conditions, pass: conditions.every(c => c.checks.every(check => check.pass)) };

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LONG_NAME } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
 import { additions, probes, runMockScenes } from '../dialogue-model/runtime/diagnostics/v41-validation/scenes.ts';
-import { runV41Pair } from '../dialogue-model/runtime/diagnostics/v41-validation/pair.ts';
-import { mockModel } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
+import { runV41Pair, v41CallOptions } from '../dialogue-model/runtime/diagnostics/v41-validation/pair.ts';
+import { mockModel, recognize, evaluate, select } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
 
 const samples = {} as Parameters<typeof probes>[0];
 for (const id of additions) samples[id] = id.startsWith('p3-') ? ['fixture_' + id]
@@ -55,4 +55,28 @@ test('a leaked scene identifier or a transport failure stops before the next dis
   assert.equal(calls, 0);
   await assert.rejects(runV41Pair(scene, mockModel, dispatch), /transport/u);
   assert.equal(calls, 1);
+});
+
+test('only an actual discrepancy satisfies explicit-disagreement in either condition', async () => {
+  const { scene } = probes(samples, 'v41').find(p => p.scene.id === 'explicit-disagreement')!;
+  for (const gap of ['undetermined', 'explicit', 'suspected']) {
+    const recognition = recognize(scene.expected.target!, scene.publicTurns.at(-1)!, true);
+    recognition.gaps[0].gap = gap;
+    const result = await runV41Pair(scene, mockModel, async (stage, messages) => stage === 'generation' ? 'mock' :
+      JSON.stringify(stage === 'recognition' ? recognition : stage === 'evaluation' ? evaluate(messages)
+        : select(messages, 'repair_now', undefined, 'v41')));
+    const expected = gap === 'undetermined' ? [0, false, 1] : [1, true, 0];
+    assert.deepEqual(result.conditions.map(c => {
+      const check = c.checks.find(k => k.key === 'real_discrepancy_recognized')!;
+      return [check.actual, check.pass, c.undetermined];
+    }), [expected, expected]);
+  }
+});
+
+test('v41 routes A/B/C as local_extraction and preserves the logical phase and generation route', () => {
+  for (const stage of ['recognition', 'evaluation', 'selection', 'generation'] as const) {
+    assert.deepEqual(v41CallOptions(stage, 45000), { stage, timeoutMs: 45000,
+      phase: stage === 'generation' ? 'generation' : 'visual_decision',
+      transportPhase: stage === 'generation' ? 'generation' : 'local_extraction' });
+  }
 });
