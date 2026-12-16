@@ -191,6 +191,7 @@ export const V41_PARTICIPANT_INSTRUCTIONS = [
   ordinary, rename,
   "判断が未評価であることや命名操作が未指定・見送りであることだけを、対象が共有できていない、見え方が食い違うという根拠にしないでください。確認や見送りの理由を説明する必要はありません。説明する場合は画像と公開対話に沿ってください。",
   "今回指定された方略に従い、命名は対象共有の情報とこれまでの会話を踏まえて行ってください。相手の明示的な求めに応じる場合を除き、指定されていない保留や進行優先の方略を追加しないでください。",
+  '論点への指示で今の疑問や食い違いを解消するよう指示された図形は、相手から名前を求められた場合を除き、同じ発話で名前を提案せず、その図形の命名は見送ってください。',
   privateMaterial,
 ].join('\n');
 
@@ -273,6 +274,7 @@ export const V41_SELECTION_INSTRUCTIONS = [
   'あなたは同じ参加者の方略選択の段階です。認定済みの内容（recognized）と、論点ごとの今回の評価（evaluations）、公開対話、未解決問題から、decide の各 ID に一つずつ対応を選び、AI の移行を選びます。認定・評価・人主導の対応は変更せず、発話は生成しません。',
   evaluationFields,
   'issues の lastAiAttempt はその論点で最後に実行した AI の対応と手番、evaluations は直近の評価で、attempt はその評価と対にした AI の対応と手番です。undetermined は認識のずれを認定していない論点です。',
+  '今回の recognized.gaps で explicit とされた論点は、issues の以前の記録が undetermined であっても、P3 の「自分の認識との食い違いが明確な場合」に当たる。',
   'P1 は repair_now、P2 は revisit（issueId を指定する）、P3 は hold、P4 は carry、P5 は practical。方略を指定せず続ける場合は in_progress。',
   'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。',
   'practical の「対象の共有が十分」は、recognized の命名の根拠（合意済みの名前、今回の採用、proposeNamesFor）に従い、ここで判定し直さない。',
