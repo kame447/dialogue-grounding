@@ -1,7 +1,7 @@
 import { INITIAL_OBSERVATION_STRUCTURED_V2, isInitialObservationGeneration } from '../../../dialogue-model/runtime/observation/initial-observation-generation.ts';
 import { SCRIPTED_OPENING_MODE } from '../../../dialogue-model/runtime/v2/opening-mode.ts';
 import { V39_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
-import { V40_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V41_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { isDialogueProfileChoice, type DialogueProfileChoice } from './admin/reception-settings.ts';
 import { ReceptionError, isParticipantDialogueProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion,
   validateParticipantLimits } from '../../../dialogue-model/runtime/v2/reception.ts';
@@ -36,10 +36,10 @@ export async function resolveParticipantConfiguration(env: ParticipantConfigurat
     let proxy: ParticipantService | undefined;
     const generationPin = env.PARTICIPANT_TERRA_GENERATION_ENABLED === 'on';
     const allTerraPin = env.PARTICIPANT_TERRA_ALL_ROLES_ENABLED === 'on';
-    // A new candidate is chosen explicitly; an environment default cannot authorize v39/v40.
+    // A new candidate is chosen explicitly; an environment default cannot authorize v39/v40/v41.
     if (selected !== undefined && !isDialogueProfileChoice(selected)) throw new Error();
     const dialogueProfile = selected ?? env.PARTICIPANT_DIALOGUE_PROFILE;
-    if ((dialogueProfile === V39_PARTICIPANT_PROFILE || dialogueProfile === V40_PARTICIPANT_PROFILE) &&
+    if ((dialogueProfile === V39_PARTICIPANT_PROFILE || dialogueProfile === V40_PARTICIPANT_PROFILE || dialogueProfile === V41_PARTICIPANT_PROFILE) &&
         (selected === undefined || protocol.schemaVersion !== 'reception_protocol_v3')) throw new Error();
     if (dialogueProfile !== undefined && (!isParticipantDialogueProfile(dialogueProfile) || !protocol.referenceMemory || !allTerraPin ||
         env.PARTICIPANT_TERRA_ENABLED !== 'on' || env.PARTICIPANT_TERRA_PROFILE !== PARTICIPANT_PRODUCTION_PROFILE)) throw new Error();

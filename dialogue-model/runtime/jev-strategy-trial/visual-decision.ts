@@ -5,7 +5,7 @@ import { splitTerraFixedMaterial, V40_PARTICIPANT_INSTRUCTIONS } from './generat
 import { noRequests, issuePlanId } from './human-requests.ts';
 import type { RecognizedRequests } from './human-requests.ts';
 import { fitStructuredInput } from './input-budget.ts';
-import { aiHoldUsed, buildParentCoverageBasis, issueStatus } from './memory.ts';
+import { aiHoldUsed, buildParentCoverageBasis, issueStatus, lastAiAttempt } from './memory.ts';
 import type { IssueAspect } from './memory.ts';
 import { applyNamingChoices, currentNamingAgreement, namingSourceIds } from './naming.ts';
 import type { NamingChoice } from './naming.ts';
@@ -15,7 +15,9 @@ import { V40_GAP_INSTRUCTIONS } from './options.ts';
 import type { RecognizedNewIssue } from './options.ts';
 import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
-import { V40_DECISION_VERSION } from './visual-contract.ts';
+import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION } from './visual-contract.ts';
+import type { V41Evaluation, V41EvaluationTrace, V41SelectionTrace } from './visual-contract.ts';
+import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
 import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput,
   VisualDecisionRequest, VisualSelectionTrace, VisualSummary } from './visual-contract.ts';
 
@@ -119,6 +121,9 @@ function one<const T extends string>(value: unknown, allowed: readonly T[]): T {
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 const notCalled: VisualSelectionTrace = { status: 'not_called', reasons: [], decide: [], revisitCandidates: 0,
   handling: [], movement: null, inputBudget: null };
+const notEvaluated: V41EvaluationTrace = { version: V41_EVALUATION_VERSION, status: 'not_called',
+  evaluate: [], evaluations: [], inputBudget: null };
+const notSelected: V41SelectionTrace = { ...notCalled, version: V41_SELECTION_VERSION, handling: [] };
 
 function parseResponse(raw: string): Row {
   return row(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '')));
@@ -143,24 +148,44 @@ function neutralGap(gap: ReturnType<typeof recognitionGap>) {
     actual: 'unknown', continueHere: 'unknown', benefitElsewhere: 'unknown' };
 }
 
-function readHandling(value: unknown, decide: readonly string[]): VisualSelectionTrace['handling'] {
-  const remaining = new Set(decide);
-  const handling = array(value).map(item => {
+function readRows<T>(value: unknown, ids: readonly string[], decode: (h: Row, id: string) => T): T[] {
+  const remaining = new Set(ids);
+  const rows = array(value).map(item => {
     const h = row(item), id = text(h.id);
     if (!remaining.delete(id)) fail();
+    return decode(h, id);
+  });
+  if (remaining.size) fail();
+  return rows;
+}
+
+export function readV41Evaluations(value: unknown, evaluate: readonly string[]): V41Evaluation[] {
+  const outlook = ['high', 'medium', 'low', 'unknown'] as const;
+  return readRows(value, evaluate, (h, id) => ({
+    id, progress: one(h.progress, ['advanced', 'partial', 'none', 'unknown', 'not_applicable']),
+    transition: one(h.transition, ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable']),
+    partnerContinuation: one(h.partnerContinuation, outlook),
+    ownExplanationChange: one(h.ownExplanationChange, outlook),
+    continuation: one(h.continuation, outlook), benefitElsewhere: one(h.benefitElsewhere, outlook),
+    namingImpact: one(h.namingImpact, ['can_proceed', 'partly_hindered', 'hindered', 'unknown']),
+  }));
+}
+
+function readHandling(value: unknown, decide: readonly string[]): VisualSelectionTrace['handling'] {
+  return readRows(value, decide, (h, id) => {
     return { id, action: one(h.action, ['repair_now', 'hold', 'carry', 'practical', 'in_progress']),
       actual: one(h.actual, ['shared', 'own_only', 'no_gain', 'unknown']),
       transition: one(h.transition, ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable']),
       continueHere: one(h.continueHere, ['partner_detail', 'new_angle', 'both', 'low', 'unknown']),
       benefitElsewhere: one(h.benefitElsewhere, ['yes', 'no', 'unknown']) };
   });
-  if (remaining.size) fail();
-  return handling;
 }
 
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
 export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
   const { prior, own, publicTurns } = input;
+  const v41 = input.participantV41 === true;
+  const version = v41 ? V41_RECOGNITION_VERSION : V40_DECISION_VERSION;
   const figures = own.ownAnchors.map(anchor => anchor.id);
   if (!figures.length || new Set(figures).size !== figures.length) fail();
   const evidence = buildEvidenceTable({ publicTurns,
@@ -171,7 +196,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
   });
   const visibleTurns = publicTurns.map(({ turn, speaker, text }) => ({ turn, speaker, quoteId: `q_${turn}_0_${text.length}`, text }));
   const material = {
-    version: V40_DECISION_VERSION, task: input.task,
+    version, task: input.task,
     ownFigures: own.ownAnchors.map(({ id, bbox }) => ({ id, bbox })),
     previousAttention: input.previousAttention, previousDestination: input.previousDestination ?? null,
     currentHuman: evidence.currentHuman.map(id => evidence.quotes[id]),
@@ -184,8 +209,10 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       proposals: prior.naming.proposals,
       withdrawals: prior.naming.withdrawals,
     },
-    issues: prior.issues.map(issue => ({ id: issue.id, point: issue.point, figures: issue.figures, gap: issue.gap,
-      status: issueStatus(issue, prior.naming), evidence: issue.evidence, aiHoldUsed: aiHoldUsed(issue),
+    issues: prior.issues.map(issue => ({ id: issue.id, point: issue.point, figures: issue.figures,
+      gap: v41 && issue.gap?.gapLabel === 'undetermined' ? { ...issue.gap, origin: 'undetermined' } : issue.gap,
+      status: issueStatus(issue, prior.naming), evidence: issue.evidence,
+      ...(v41 ? { lastAiAttempt: lastAiAttempt(issue), evaluations: issue.evaluations ?? [] } : { aiHoldUsed: aiHoldUsed(issue) }),
       attempts: issue.attempts, resolution: issue.resolution })),
     evidence: { quotes: evidence.quotes },
   };
@@ -202,9 +229,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
   const projected = JSON.parse(budget.state) as Partial<typeof material>;
   const offered = budget.state;
   const request: VisualDecisionRequest = {
-    version: V40_DECISION_VERSION, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
+    version, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
     messages: [
-      { role: 'system' as const, content: V40_VISUAL_INSTRUCTIONS },
+      { role: 'system' as const, content: v41 ? V41_RECOGNITION_INSTRUCTIONS : V40_VISUAL_INSTRUCTIONS },
       { role: 'user' as const, content: [
         { type: 'text' as const, text: '自分に提示された盤面です。内部IDと各図形の位置は続く ownFigures にあります。' },
         { type: 'image_url' as const, image_url: { url: `data:${own.ownImage.mimeType};base64,${own.ownImage.base64}` } },
@@ -236,15 +263,15 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length, revisitOpportunity: false };
     return { targetCorrections: [], recognition: status === 'ok' ? recognition : { status: 'unavailable', evidence },
       selected: { plan, frame: 'visual', branch: status === 'ok' ? 'ordinary' : 'unassessed', inactive: [] }, summary,
-      trace: { version: V40_DECISION_VERSION, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [],
-        selection: notCalled } };
+      trace: { version, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [],
+        ...(v41 ? { evaluation: notEvaluated, selection: notSelected } : { selection: notCalled }) } };
   }
   function unavailable(reason: 'request_failed' | 'invalid_response'): VisualDecision {
     const decision = empty({ target: { figures: [], center: null, comparisonFigures: [] }, observations: [],
       assessmentStatus: 'unavailable', omittedEvidence: !!budget.report }, 'unavailable');
     return { ...decision, trace: { ...decision.trace, fallbackReason: reason } };
   }
-  function decodeDecision(value: Row, selection: VisualSelectionTrace): VisualDecision {
+  function decodeDecision(value: Row, selection: VisualSelectionTrace | V41SelectionTrace, evaluation?: V41EvaluationTrace): VisualDecision {
     const target = row(value.target);
     const targetFigures = figureList(target.figures), comparisonFigures = figureList(target.comparisonFigures);
     const center = target.center === null ? null : figure(target.center);
@@ -343,7 +370,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const existingId = g.existingIssueId === null ? null : text(g.existingIssueId);
       const existing = existingId === null ? null : prior.issues.find(i => i.id === existingId);
       if (existingId !== null && (!existing || !offered.includes(JSON.stringify(existingId)))) fail();
-      const gap = one(g.gap, ['explicit', 'suspected']);
+      const kind = v41 && g.gap === 'undetermined' ? 'undetermined' : one(g.gap, ['explicit', 'suspected']);
+      const gap = kind === 'undetermined' ? 'suspected' : kind;
+      const gapLabel = kind === 'suspected' ? 'mismatch' : kind;
       const aspect: IssueAspect = one(g.aspect, ['whole', 'contrast', 'orientation', 'naming', 'other']);
       const ids = figureList(g.figures);
       const sources = unique([trigger, ...array(g.evidence).map(q => quote(q))]);
@@ -360,11 +389,11 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       if (seen.has(id)) fail();
       seen.add(id);
       const subject: PlanSubject = { id, ref, figures: ids, point: existing?.point ?? discrepancy, evidence: sources,
-        gap: { origin: gap, quoteId: trigger, aspect, gapLabel: gap === 'explicit' ? 'explicit' : 'mismatch' },
+        gap: { origin: gap, quoteId: trigger, aspect, gapLabel },
         ...(!ids.length && { targetUncertain: true }) };
       if (!existing) {
         localIssues.push({ id: localId, quoteId: trigger, candidateKey: null });
-        newIssues.push({ id: localId, gap, gapLabel: gap === 'explicit' ? 'explicit' : 'mismatch', aspect,
+        newIssues.push({ id: localId, gap, gapLabel, aspect,
           quoteId: trigger, evidence: sources, figures: ids.length ? ids : null });
       }
       const actionKind = one(g.action, ['repair_now', 'hold', 'carry', 'practical', 'in_progress', 'resolve']);
@@ -378,7 +407,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         action = { kind: 'resolve', evidence: sources as [QuoteId, ...QuoteId[]] };
         resolutions.push({ issueId: id, resolution: { turn: evidence.throughTurn, evidence: sources as [QuoteId, ...QuoteId[]] } });
       } else if (actionKind === 'hold' || actionKind === 'carry') {
-        if (actionKind === 'hold' && !human && existing && aiHoldUsed(existing)) action = { kind: 'repair_now' };
+        if (!v41 && actionKind === 'hold' && !human && existing && aiHoldUsed(existing)) action = { kind: 'repair_now' };
         else if (actionKind === 'carry' && !destination) fail();
         else if (actionKind === 'hold') action = origin.kind === 'human' ? { kind: 'hold', origin }
           : { kind: 'hold', origin: { kind: 'ai' }, ifRefused: 'repair_now' };
@@ -387,10 +416,10 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       } else action = actionKind === 'practical' ? { kind: 'practical', origin } : { kind: actionKind };
       subjects.push({ subject, action });
       if (existing) links.push({ issue: ref, quoteId: trigger, relation: actionKind === 'resolve' ? 'possible_resolution' : 'continues' });
-      judgments.push({ issueId: id, actual: one(g.actual, ['shared', 'own_only', 'no_gain', 'unknown']),
+      if (!v41) judgments.push({ issueId: id, actual: one(g.actual, ['shared', 'own_only', 'no_gain', 'unknown']),
         continueHere: one(g.continueHere, ['partner_detail', 'new_angle', 'both', 'low', 'unknown']),
         benefitElsewhere: one(g.benefitElsewhere, ['yes', 'no', 'unknown']) });
-      gapTrace.push({ issueId: id, quoteId: trigger, ownView, partnerView, discrepancy });
+      gapTrace.push({ issueId: id, quoteId: trigger, ownView, partnerView, discrepancy, ...(v41 && { gap: kind }) });
     }
     if (root.kind === 'advance' && !subjects.some(s => s.action.kind === 'carry')) root = { kind: 'stay' };
     const carries = subjects.filter(s => s.action.kind === 'carry');
@@ -464,19 +493,28 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       revisitOpportunity: root.kind === 'revisit' };
     return { targetCorrections, recognition, selected: { plan, frame: 'visual', branch: subjects.length ? 'gap' : 'ordinary', inactive: [] },
       summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
-      trace: { version: V40_DECISION_VERSION, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
-        rejectedNaming: decodedNaming.rejected, references, selection } };
+      trace: { version, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
+        rejectedNaming: decodedNaming.rejected, references, ...(evaluation && { evaluation }), selection } };
   }
-  function selectionRequest(recognized: Row, decide: string[], revisitCandidates: string[]): VisualDecisionRequest {
+  function textRequest(recognized: Row, targets: Row, evaluations?: readonly V41Evaluation[]): VisualDecisionRequest {
     const { task, currentHuman, latestAi, publicTurns, issues, naming, evidence } = projected;
-    const selection = fitStructuredInput({ task, currentHuman, latestAi, publicTurns, issues,
-      naming: { agreements: naming?.agreements }, evidence, recognized, decide, revisitCandidates }, {
-      maxChars: input.maxChars ?? 36_000,
-      focusText: JSON.stringify({ recognized, decide, revisitCandidates }),
-      preserveKeys: ['naming', 'recognized', 'decide', 'revisitCandidates'],
+    // Reserve space for every B row before reducing the other material. Never excerpt an evaluation.
+    const fixed = v41 ? { ...targets, ...(evaluations && { evaluations }) } : {};
+    const extra = v41 ? JSON.stringify(fixed).length - 1 : 0;
+    const result = fitStructuredInput({ task, currentHuman, latestAi, publicTurns, issues,
+      naming: { agreements: naming?.agreements }, evidence, recognized, ...(!v41 && targets) }, {
+      maxChars: v41 ? Math.max(1024, (input.maxChars ?? 36_000) - extra) : input.maxChars ?? 36_000,
+      focusText: JSON.stringify({ recognized, ...targets }),
+      preserveKeys: ['naming', 'recognized', ...Object.keys(targets)],
     });
-    return { version: V40_DECISION_VERSION, stage: 'selection', format: 'prompt_json_v1', inputBudget: selection.report,
-      messages: [{ role: 'system', content: V40_SELECTION_INSTRUCTIONS }, ...splitTerraFixedMaterial(JSON.parse(selection.state))] };
+    const inputBudget = extra && result.report ? { ...result.report, originalChars: result.report.originalChars + extra,
+      sentChars: result.report.sentChars + extra } : result.report;
+    const stage = !v41 ? { version: V40_DECISION_VERSION, stage: 'selection' } as const
+      : evaluations ? { version: V41_SELECTION_VERSION, stage: 'selection' } as const
+        : { version: V41_EVALUATION_VERSION, stage: 'evaluation' } as const;
+    const instructions = !v41 ? V40_SELECTION_INSTRUCTIONS : evaluations ? V41_SELECTION_INSTRUCTIONS : V41_EVALUATION_INSTRUCTIONS;
+    return { ...stage, format: 'prompt_json_v1', inputBudget,
+      messages: [{ role: 'system', content: instructions }, ...splitTerraFixedMaterial({ ...JSON.parse(result.state), ...fixed })] };
   }
 
   function decode(raw: string): PreparedVisualSelection {
@@ -485,7 +523,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     one(movement.kind, ['stay', 'human']);
     const gaps = array(value.gaps).map(recognitionGap);
     const neutral = gaps.map(neutralGap);
-    const first = decodeDecision({ ...value, movement, gaps: neutral }, notCalled);
+    const first = decodeDecision({ ...value, movement, gaps: neutral }, v41 ? notSelected : notCalled, v41 ? notEvaluated : undefined);
     const { recognition } = first;
     if (recognition.status !== 'ok') return fail();
     const { issues } = first.selected.plan;
@@ -510,35 +548,65 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const canRevisit = issues.every(i => i.action.kind === 'resolve') && revisitCandidates.length > 0 &&
       (requestedNext || movement.kind === 'stay' && (settledNow || settledJustBefore));
     const reasons: VisualSelectionTrace['reasons'] = decide.length ? ['gap'] : canRevisit ? ['revisit'] : [];
-    const selection = reasons.length ? selectionRequest({
+    const recognized = {
       target: first.summary.target, observations: first.summary.observations, replies: recognition.replies,
       naming: array(value.naming).flatMap((item, index) => first.trace.rejectedNaming.some(r => r.index === index)
         ? [] : [fields(row(item), VISUAL_DECISION_SHAPE.naming[0])]),
       proposeNamesFor: value.proposeNamesFor, parentCoverage, movement, close: value.close,
       gaps: gaps.map((gap, index) => ({ ...gap, id: issues[index].subject.id })),
-    }, decide, revisitCandidates) : null;
-    const trace = { ...notCalled, reasons, decide, revisitCandidates: revisitCandidates.length, inputBudget: selection?.inputBudget ?? null };
-    const decision = { ...first, trace: { ...first.trace, selection: trace } };
+    };
+    const scope = { reasons, decide, revisitCandidates: revisitCandidates.length };
+    const evaluate = canRevisit ? revisitCandidates : decide;
 
-    function decodeSelection(raw: string): VisualDecision {
-      const response = parseResponse(raw);
-      const handling = readHandling(response.handling, decide);
-      const selected = fields(row(response.movement), VISUAL_SELECTION_SHAPE.movement);
-      const kind = one(selected.kind, ['stay', 'advance', 'revisit']);
-      one(selected.choose, ['none', 'ai', 'human']);
-      const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit';
-      const byId = new Map(handling.map(h => [h.id, h]));
-      const merged = neutral.map((gap, index) => {
-        const h = byId.get(issues[index].subject.id);
-        return h ? { ...gap, action: h.action, actual: h.actual, continueHere: h.continueHere,
-          benefitElsewhere: h.benefitElsewhere } : gap;
-      });
-      return decodeDecision({ ...value, movement: useSelected ? selected : movement, gaps: merged },
-        { ...trace, status: 'ok', handling, movement: kind });
+    function prepareSelection(evaluation?: V41EvaluationTrace): PreparedVisualSelection {
+      const request = reasons.length && (!v41 || evaluation?.status === 'ok')
+        ? textRequest(recognized, { ...(v41 && { evaluate }), decide, revisitCandidates }, evaluation?.evaluations) : null;
+      const trace = { ...(v41 ? notSelected : notCalled), ...scope, inputBudget: request?.inputBudget ?? null };
+      const decision = { ...first, trace: { ...first.trace, ...(evaluation && { evaluation }), selection: trace } };
+
+      function decodeSelection(raw: string): VisualDecision {
+        if (v41 && evaluation?.status !== 'ok') fail();
+        const response = parseResponse(raw);
+        const selected = fields(row(response.movement), VISUAL_SELECTION_SHAPE.movement);
+        const kind = one(selected.kind, ['stay', 'advance', 'revisit']);
+        one(selected.choose, ['none', 'ai', 'human']);
+        const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit';
+        const result = { ...scope, status: 'ok' as const, inputBudget: trace.inputBudget, movement: kind };
+        const selection: V41SelectionTrace | VisualSelectionTrace = v41
+          ? { ...notSelected, ...result, handling: readRows(response.handling, decide, (h, id) => {
+            const previous = prior.issues.find(i => i.id === id);
+            const attempt = previous && lastAiAttempt(previous);
+            return { id, action: one(h.action, ['repair_now', 'hold', 'carry', 'practical', 'in_progress']),
+              previousAiHold: attempt?.kind === 'hold' && attempt.turn === latestAiTurn };
+          }) }
+          : { ...notCalled, ...result, handling: readHandling(response.handling, decide) };
+        const byId = new Map(selection.handling.map(h => [h.id, h] as const));
+        const merged = neutral.map((gap, index) => {
+          const h = byId.get(issues[index].subject.id);
+          if (!h) return gap;
+          return { ...gap, action: h.action, ...('actual' in h && { actual: h.actual, continueHere: h.continueHere,
+            benefitElsewhere: h.benefitElsewhere }) };
+        });
+        return decodeDecision({ ...value, movement: useSelected ? selected : movement, gaps: merged }, selection, evaluation);
+      }
+      return { decision, request, decode: decodeSelection,
+        unavailable: fallbackReason => ({ ...decision, trace: { ...decision.trace,
+          selection: { ...trace, status: 'unavailable', fallbackReason } } }) };
     }
-    return { decision, request: selection, decode: decodeSelection,
+
+    const neutralDecision = prepareSelection();
+    if (!v41 || !reasons.length) return neutralDecision;
+    const request = textRequest(recognized, { evaluate });
+    const trace = { ...notEvaluated, evaluate, inputBudget: request.inputBudget };
+    return { ...neutralDecision, evaluation: {
+      request,
+      decode(raw) {
+        const evaluations = readV41Evaluations(parseResponse(raw).evaluations, evaluate);
+        return prepareSelection({ ...trace, status: 'ok', evaluations });
+      },
       unavailable: fallbackReason => ({ ...first, trace: { ...first.trace,
-        selection: { ...trace, status: 'unavailable', fallbackReason } } }) };
+        evaluation: { ...trace, status: 'unavailable', fallbackReason } } }),
+    } };
   }
   return { request, evidence, decode, unavailable };
 }

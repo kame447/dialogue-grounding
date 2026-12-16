@@ -6,7 +6,7 @@ import type { ParticipantConfigurationEnv } from './participant-configuration.ts
 import { preparedObservationPoolKey, prepareObservationBundle, validatePreparedObservationBundle } from './prepared-observation-recipe.ts';
 import { selectableSetting, usesSupportedFigures } from './admin/reception-settings.ts';
 import { V39_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
-import { V40_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V41_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { rotationMemoryFor } from './rotation-memory-source.ts';
 import type { ReceptionSettings } from './admin/reception-settings.ts';
 import type { PreparedObservationPoolStatus } from './admin/prepared-observation-port.ts';
@@ -39,7 +39,7 @@ export class PreparedObservationCoordinator {
     const settings = await this.options.readSettings(), protocol = settings.protocol?.protocol;
     // Observation stock is prepared only for supported new reception allocations.
     const selected = selectableSetting(settings.dialogueProfile, this.options.env.PARTICIPANT_DIALOGUE_PROFILE);
-    if (!selected || selected.value === V39_PARTICIPANT_PROFILE || selected.value === V40_PARTICIPANT_PROFILE ||
+    if (!selected || selected.value === V39_PARTICIPANT_PROFILE || selected.value === V40_PARTICIPANT_PROFILE || selected.value === V41_PARTICIPANT_PROFILE ||
         !protocol || !protocol.referenceMemory || !usesSupportedFigures(protocol) || this.options.env.PARTICIPANT_TERRA_ENABLED !== 'on' ||
         this.options.env.PARTICIPANT_TERRA_PROFILE !== PARTICIPANT_PRODUCTION_PROFILE) {
       return { settings, supported: false as const, specs: [] as PreparedPoolSpec[], proxy: undefined };

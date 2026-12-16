@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
+import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
+import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
+import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
+import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
+import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
+import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
+import type { V41Evaluation, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
+import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
+import { stagedDecision, stageRows, evaluation } from './support/v41-staged-decision.ts';
+
+const [a, b] = slots;
+const own = { ownAnchors: anchors, ownImage };
+const { pin, manifest, binding } = resolveV39({ profile: profileFor(own), rotationMode: 'relative_0',
+  modelPin: { schemaVersion: 'participant_model_pin_v3', terraModelId: 'gpt-6.1-terra', jevModelId: 'typesafe/jev-1.14-20261014' } });
+const trial = {
+  approval: { sha256: pin.profileSha256, progressMode: 'facts_and_judgment',
+    planStateMode: 'compact_with_evidence', timeouts: manifest.transport },
+  own, observationMemo, comparisonIndex: buildRotationMemoryComparisonIndex(observationMemo),
+} as const;
+const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
+const advance = { ...stay, kind: 'advance', choose: 'ai' };
+const exchanges = ['鳥に見えるけど、どう？', 'あと、下の角が細くて、まだ続きがあるよ。', '足のことはどう思う？', 'まだ分からないかな？'];
+function history(index: number) {
+  return exchanges.slice(0, index + 1).flatMap((text, i) => [
+    { turn: i * 2 + 1, speaker: 'human' as const, text },
+    { turn: i * 2 + 2, speaker: 'ai' as const, text: '鳥かあ、どうだろう。' },
+  ]).slice(0, -1);
+}
+function quote(index: number) {
+  return `q_${index * 2 + 1}_0_${exchanges[index].length}` as const;
+}
+type Row = Record<string, unknown>;
+function gap(index = 0, existingIssueId: string | null = null) {
+  return { existingIssueId, quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
+    ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [quote(index)],
+    action: 'hold', origin: 'ai', originQuoteId: null };
+}
+const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
+  replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [gap()], movement: stay, close: 'continue' };
+const waiting = createTrialMemory({ newIssues: [{ id: 'legs', figures: [b], point: '足の本数', evidence: [quote(0)] }] });
+function material(request: Pick<VisualDecisionRequest, 'messages'>) {
+  return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
+}
+async function run(fixture: Row = {}, options: {
+  index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
+  assess?: Parameters<typeof stagedDecision>[2];
+  respond?: (stage: VisualDecisionRequest['stage'], response: Row, attempt: number) => Row;
+} = {}) {
+  const calls: VisualDecisionRequest[] = [];
+  const runtime = createTrialTurns(trial, {
+    participantV41: true,
+    async jev() { assert.fail('unexpected JEV'); },
+    async decideVisual(request) {
+      calls.push(request);
+      const result = stagedDecision(request, { ...base, ...fixture }, options.assess);
+      const attempt = calls.filter(c => c.stage === request.stage).length;
+      return JSON.stringify(options.respond ? options.respond(request.stage, result, attempt) : result);
+    },
+    async generate() { return '鳥かあ、どうだろう。'; },
+  }, { agreedFixes: true, disableAutoMerge: true,
+    v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
+  const result = await runtime.runTurn({ task: '共同命名', publicTurns: history(options.index ?? 0),
+    prior: options.prior }, options.strategy ?? 'bypass-enabled');
+  assert.equal(result.status, 'published');
+  const trace = result.prepared.visualDecision!.trace;
+  return { calls, stages: calls.map(c => c.stage), trace, plan: result.selected.plan, execution: result.projection.execution,
+    memory: result.state.memory, generation: result.generationRequest, payload: material(result.generationRequest) };
+}
+
+test('ordinary questions, acknowledgment and naming alone do not trigger B or C', async () => {
+  for (const extra of [{}, { replies: [{ quoteId: quote(0), kind: 'answer' }] },
+    { naming: [{ kind: 'propose', name: '鳥', figureId: a, quoteId: quote(0), priorQuoteId: null, handling: 'keep', mode: 'full' }] }]) {
+    const { stages, trace } = await run({ gaps: [], ...extra });
+    assert.deepEqual(stages, ['recognition']);
+    assert.equal(trace.status, 'ok');
+    assert.equal(trace.evaluation?.status, 'not_called');
+    assert.equal(trace.selection.status, 'not_called');
+  }
+});
+
+test('A distinguishes an undetermined response from a gap, B evaluates only active IDs and C receives every field', async () => {
+  const fixture = { gaps: [gap(1), { ...gap(1), gap: 'explicit', discrepancy: '角の数が違う' }] };
+  const rows = [evaluation, { ...evaluation, progress: 'none', transition: 'widened', partnerContinuation: 'unknown',
+    ownExplanationChange: 'low', continuation: 'high', benefitElsewhere: 'medium', namingImpact: 'hindered' }] as const;
+  const options = { prior: waiting, index: 1, assess: (_: string, i: number) => rows[i] };
+  const first = await run(fixture, options);
+  const other = await run(fixture, { ...options, strategy: 'repair-first' });
+  assert.deepEqual(first.stages, ['recognition', 'evaluation', 'selection']);
+  assert.deepEqual(first.calls, other.calls);
+  assert.doesNotMatch(JSON.stringify(first.calls), /aiHoldUsed|repair-first|bypass-enabled|"(?:condition|strategy)"/u);
+  const [A, B, C] = first.calls;
+  assert.equal(A.messages.filter(m => Array.isArray(m.content)).length, 1);
+  assert.ok([...B.messages, ...C.messages].every(m => typeof m.content === 'string'));
+  assert.deepEqual([A, B, C, first.generation].map(r => r.messages[0].content),
+    [prompts.V41_RECOGNITION_INSTRUCTIONS, prompts.V41_EVALUATION_INSTRUCTIONS,
+      prompts.V41_SELECTION_INSTRUCTIONS, prompts.V41_PARTICIPANT_INSTRUCTIONS]);
+  assert.deepEqual(first.trace.gaps.map(g => g.gap), ['undetermined', 'explicit']);
+  assert.deepEqual(first.memory.issues.slice(1).map(i => i.gap?.gapLabel), ['undetermined', 'explicit']);
+  const ids = first.trace.gaps.map(g => g.issueId);
+  const expected = ids.map((id, i) => ({ id, ...rows[i] }));
+  assert.deepEqual(material(B).evaluate, ids);
+  assert.deepEqual(material(C).decide, ids);
+  assert.deepEqual(material(C).revisitCandidates, ['legs']);
+  assert.deepEqual(material(C).evaluations, expected);
+  assert.deepEqual(first.trace.evaluation?.evaluations, expected);
+  assert.equal(first.memory.issues[0].evaluations, undefined);
+  assert.deepEqual(first.memory.issues.slice(1).map(i => i.evaluations?.[0]),
+    expected.map(row => ({ ...row, turn: 3, attempt: null })));
+});
+
+test('only a boundary evaluates untouched work, with no mandatory handling for a revisit', async () => {
+  const movement = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
+  const result = await run({ gaps: [], movement }, { prior: waiting, index: 1,
+    assess: () => ({ ...evaluation, progress: 'not_applicable', transition: 'not_applicable' }),
+    respond(stage, response) {
+      return stage === 'selection' ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
+    } });
+  assert.deepEqual(result.trace.evaluation?.evaluate, ['legs']);
+  assert.deepEqual(result.trace.selection.decide, []);
+  assert.equal(result.plan.root.kind, 'revisit');
+  assert.ok(result.payload.次の作業.指示.endsWith(prompts.V41_GENERATION_LINES.revisit));
+  assert.match(result.payload.次の作業.指示, /戻ること自体の宣言は不要/);
+  assert.deepEqual((await run({ gaps: [], movement: { ...movement, choose: 'none', figureId: b } },
+    { prior: waiting, index: 1 })).stages, ['recognition']);
+});
+
+test('B requires all seven categorical values and exactly one row per offered ID even under compression', () => {
+  const prepared = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(0),
+    own, observationMemo, prior: createTrialMemory(), previousAttention: null, maxChars: 2600 });
+  const fixture = { ...base, gaps: Array.from({ length: 5 }, (_, i) => ({ ...gap(), discrepancy: '判断材料'.repeat(100) + i })) };
+  const B = prepared.decode(JSON.stringify(stagedDecision(prepared.request, fixture))).evaluation!;
+  const ids = stageRows<string>(B.request.messages, 'evaluate');
+  assert.equal(ids.length, 5);
+  const rows = ids.map((id, i) => ({ id, ...evaluation,
+    progress: ['advanced', 'partial', 'none', 'unknown', 'not_applicable'][i],
+    transition: ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable'][i],
+    namingImpact: ['can_proceed', 'partly_hindered', 'hindered', 'unknown', 'unknown'][i] }));
+  for (const field of Object.keys(evaluation)) {
+    for (const bad of ['invalid', undefined]) {
+      assert.throws(() => B.decode(JSON.stringify({ evaluations: [{ ...rows[0], [field]: bad }, ...rows.slice(1)] })));
+    }
+  }
+  for (const invalid of [rows.slice(1), [...rows, rows[0]], [{ ...rows[0], id: 'absent' }, ...rows.slice(1)]]) {
+    assert.throws(() => B.decode(JSON.stringify({ evaluations: invalid })));
+  }
+  const C = B.decode(JSON.stringify({ evaluations: rows.reverse() })).request!;
+  assert.ok(C.inputBudget);
+  assert.deepEqual(stageRows<V41Evaluation>(C.messages, 'evaluations'), rows);
+  assert.deepEqual(stageRows<string>(C.messages, 'decide'), ids);
+});
+
+for (const stage of ['evaluation', 'selection'] as const) {
+  test(stage + ' retries invalid output once, skips transport retries and remains neutral on failure', async () => {
+    for (const failure of ['invalid_response', 'request_failed'] as const) {
+      const result = await run({}, { respond(s, response) {
+        if (s !== stage) return response;
+        if (failure === 'request_failed') throw Error('unavailable');
+        return {};
+      } });
+      assert.equal(result.stages.filter(s => s === stage).length, failure === 'request_failed' ? 1 : 2);
+      assert.equal(result.trace[stage]?.status, 'unavailable');
+      assert.equal(result.trace[stage]?.fallbackReason, failure);
+      assert.equal(result.plan.issues[0].action.kind, 'in_progress');
+      if (stage === 'evaluation') {
+        assert.ok(!result.stages.includes('selection'));
+        assert.equal(result.trace.selection.status, 'not_called');
+        assert.equal(result.memory.issues[0].evaluations, undefined);
+      } else {
+        assert.equal(result.trace.evaluation?.status, 'ok');
+        assert.equal(result.memory.issues[0].evaluations?.length, 1);
+      }
+    }
+  });
+}
+
+test('initial and consecutive AI holds remain C choices, with intervention only at execution', async () => {
+  let prior = createTrialMemory();
+  for (let index = 0; index < 4; index++) {
+    const fixture = { gaps: [gap(index, prior.issues[0]?.id)] };
+    const first = await run(fixture, { index, prior });
+    const repair = await run(fixture, { index, prior, strategy: 'repair-first' });
+    assert.deepEqual(first.calls, repair.calls);
+    assert.equal(first.plan.issues[0].action.kind, 'hold');
+    assert.equal(repair.plan.issues[0].action.kind, 'hold');
+    assert.equal(first.execution.issues[0].action.kind, 'hold');
+    assert.equal(repair.execution.issues[0].action.kind, 'repair_now');
+    const item = first.trace.selection.handling[0];
+    assert.ok('previousAiHold' in item && item.previousAiHold === (index > 0));
+    const text = first.payload.論点への指示[0].指示;
+    assert.ok(text.endsWith(prompts.V41_GENERATION_LINES.hold));
+    assert.equal(text.match(/・人「/gu)?.length, 5);
+    const replaced = repair.payload.論点への指示[0].指示;
+    assert.ok(replaced.endsWith(prompts.V41_GENERATION_LINES.repair_now));
+    assert.ok(!replaced.includes(prompts.V41_GENERATION_LINES.hold));
+    assert.match(replaced, /質問だけで修復しようとせず/);
+    const attempt = index ? { kind: 'hold', turn: index * 2 } : null;
+    if (index) for (const request of first.calls) {
+      const issue = material(request).issues[0];
+      assert.equal(issue.gap.origin, 'undetermined', request.stage);
+      assert.equal('aiHoldUsed' in issue, false);
+      assert.deepEqual(issue.lastAiAttempt, attempt);
+      assert.deepEqual(issue.evaluations, prior.issues[0].evaluations);
+    }
+    const saved = first.memory.issues[0].evaluations!;
+    assert.deepEqual(saved.map(row => row.turn), index ? [index * 2 - 1, index * 2 + 1] : [1]);
+    assert.deepEqual(saved.at(-1)?.attempt, attempt);
+    prior = JSON.parse(JSON.stringify(first.memory));
+  }
+});
+
+test('long material preserves D instructions and examples even when issue evidence is reduced', async () => {
+  const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(1600) + i }));
+  const { generation, payload } = await run({ gaps });
+  assert.ok(generation.inputBudget && generation.inputBudget.sentChars <= 16_000);
+  assert.equal(payload.論点への指示.length, gaps.length);
+  for (const { 指示 } of payload.論点への指示) {
+    assert.ok(指示.endsWith(prompts.V41_GENERATION_LINES.hold));
+    assert.equal(指示.match(/・人「/gu)?.length, 5);
+  }
+});
+
+test('two repair pairs without progress never force a movement or override the next selection', async () => {
+  let prior = createTrialMemory();
+  for (let index = 0; index < 4; index++) {
+    const result = await run({ gaps: [{ ...gap(index, prior.issues[0]?.id), action: 'repair_now' }] }, {
+      index, prior, assess: () => ({ ...evaluation, progress: 'none', transition: 'unchanged', benefitElsewhere: 'high' }) });
+    assert.equal(result.execution.issues[0].action.kind, 'repair_now');
+    assert.equal(result.execution.root.kind, 'stay');
+    if (index === 3) assert.deepEqual(material(result.calls[2]).issues[0].evaluations.map((e: Row) => e.attempt),
+      [{ kind: 'repair_now', turn: 2 }, { kind: 'repair_now', turn: 4 }]);
+    prior = result.memory;
+  }
+});
+
+test('AI carry is subject to intervention, human holds and moves are preserved, practical keeps its instruction', async () => {
+  for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
+    const result = await run({ gaps: [{ ...gap(), action: 'carry' }], movement: advance }, { strategy });
+    const actual = strategy === 'repair-first' ? 'repair_now' : 'carry';
+    assert.equal(result.plan.issues[0].action.kind, 'carry');
+    assert.equal(result.execution.issues[0].action.kind, actual);
+    assert.ok(result.payload.論点への指示[0].指示.endsWith(prompts.V41_GENERATION_LINES[actual]));
+    if (actual === 'carry') assert.match(result.payload.論点への指示[0].指示, /後で戻る予定を宣言する必要はありません/);
+    for (const action of ['hold', 'carry'] as const) {
+      const human = await run({ gaps: [{ ...gap(), action, origin: 'human', originQuoteId: quote(0) }],
+        movement: action === 'carry' ? { ...stay, kind: 'human', figureId: b, quoteId: quote(0) } : stay }, { strategy });
+      assert.deepEqual(human.stages, ['recognition']);
+      assert.equal(human.execution.issues[0].action.kind, action);
+      assert.deepEqual(human.memory.issues[0].attempts, []);
+      assert.deepEqual(human.payload.論点への指示, []);
+    }
+    const practical = await run({ gaps: [{ ...gap(), action: 'practical' }] }, { strategy });
+    assert.ok(practical.payload.論点への指示[0].指示.endsWith(prompts.V41_GENERATION_LINES.practical));
+    assert.match(practical.payload.論点への指示[0].指示, /この手番で名前を決める必要はありません/);
+  }
+});
