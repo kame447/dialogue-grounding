@@ -1,8 +1,8 @@
 {
   "schemaVersion": "parity_live_failure_capture_v1",
-  "baseCommit": "053a0e479b3960e9a96b40033ab5954daf82f2dd",
+  "baseCommit": "49e54b4882d8dd2e3d71f4747af1def0cbefde14",
   "execution": "mock",
-  "fixtureSha256": "45b53f797bcdb7813b1b3e5eb5efc782f58d85c893f82655841d8ca6ab0f9c26",
+  "fixtureSha256": "50cb929a46c1135c4852c8937dc031e8158895725818edd07e84e6b8702e3d65",
   "sourceFiles": {
     "dialogue-model/runtime/client.mjs": "5a45abbdf6f2b9978185075df7f11c3d2d898b2b0b2ecf70962fccb21136e0b7",
     "dialogue-model/runtime/config.mjs": "2b6a4ea7a18c088e6ca6bf519537ef51039d71e81872ef26b93eba3739aa98ca",
@@ -78,7 +78,7 @@
     "dialogue-model/runtime/jev-strategy-trial/v39-contract.ts": "08274524ee8465e062a13b59c5e5b79c0a3e65e47fbb0fab6c6518f9d002553d",
     "dialogue-model/runtime/jev-strategy-trial/v39-profile.ts": "853c3188228e9e846f9a12cda364ba8cf7d583a59da693e6305450507673d163",
     "dialogue-model/runtime/jev-strategy-trial/v40-profile.ts": "73ff51266baf69d1ab4c04fd3674e55c575a0e85323007cbb77d3df6d4b57048",
-    "dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts": "144506d88be8812fccabdb6706961fb3f7fb6b24e217287510f2380085647437",
+    "dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts": "661d0ff557977cb104732b866384fa1a2c4c1d18b12f3ffa55cd4c0849d7ef62",
     "dialogue-model/runtime/jev-strategy-trial/v41-profile.ts": "e54bc5cbbfb7e59132416ecc49f82fd584c78563e0c53ea8110d5060fa0aa6e6",
     "dialogue-model/runtime/jev-strategy-trial/visual-contract.ts": "02a136dff67d3fd1caf75c9d37055eca2add4e16fe75e29f5f35eac27ecb1fd0",
     "dialogue-model/runtime/jev-strategy-trial/visual-decision.ts": "25e3ec9d50c46b4c5d680882c4e0186ea8cfaeb7c3f8f704521cc823beb33601",
