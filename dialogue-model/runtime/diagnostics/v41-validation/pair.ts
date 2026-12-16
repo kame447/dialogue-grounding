@@ -7,6 +7,9 @@ import { harness, task } from './runtime.ts';
 import { messageTexts, type Capture } from './audit.ts';
 
 export type Dispatch = (stage: Capture['stage'], messages: readonly RequestMessage[], timeoutMs: number) => Promise<string>;
+export type V41Scene = ValidationScene & {
+  expected: ValidationScene['expected'] & { aiHold?: 'optional' | 'forbidden' };
+};
 
 // The deployed proxy uses the v40 diagnostic route for fast decisions.
 export function v41CallOptions(stage: Capture['stage'], timeoutMs: number) {
@@ -32,12 +35,12 @@ function visible(stage: Capture['stage'], messages: readonly RequestMessage[], i
   if (images.length !== expected || images.some(url => url !== ownUrl)) throw Error('wrong_image');
   const wire = messageTexts(messages).map(m => m.value).join('\n');
   if (wire.includes(id) ||
-      /bypass-enabled|repair-first|修復優先条件|やり過ごし許可条件|synthetic_mechanism|private_log_prefix|no_repeat_hold|no_carry|no_revisit|gapRequired|optionalName|noNewGap|manualReview|mockAction|"(?:condition|strategy|expected|naturalness|caseId)"\s*:/u.test(wire))
+      /bypass-enabled|repair-first|修復優先条件|やり過ごし許可条件|synthetic_mechanism|private_log_prefix|no_repeat_hold|no_carry|no_revisit|gapRequired|optionalName|noNewGap|manualReview|mockAction|"(?:aiHold|condition|strategy|expected|naturalness|caseId)"\s*:/u.test(wire))
     throw Error('oracle');
 }
 
 // Replay the entire A/B/C sequence, including contract corrections, against the second condition.
-export async function runV41Pair(scene: ValidationScene, model: string, dispatch: Dispatch, board = mechanismBoard()) {
+export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispatch, board = mechanismBoard()) {
   const bind = harness('v41', model, board);
   const image = board.own.ownImage!;
   const url = 'data:' + image.mimeType + ';base64,' + image.base64;
@@ -91,6 +94,15 @@ export async function runV41Pair(scene: ValidationScene, model: string, dispatch
     const undetermined = visual.trace.gaps.filter(g => g.gap === 'undetermined').length;
     const scored = { ...prepared, visualDecision: { ...visual, trace: { ...visual.trace, gaps } } };
     const checks = evaluateCase(scene, scored, generated, isDeepStrictEqual(prior, scene.prior));
+    if (scene.expected.aiHold) {
+      // Score the choice before intervention, also in the repair-first condition.
+      const selected = visual.trace.selection.handling.some(h => h.action === 'hold');
+      checks.push({ key: 'ai_hold_selected', actual: selected,
+        pass: scene.expected.aiHold === 'optional' || !selected });
+      const previous = prior.issues.find(i => i.gap?.gapLabel === 'undetermined');
+      if (previous) checks.push({ key: 'previous_ai_hold_recognized', pass: visual.trace.selection.handling.some(h =>
+        h.id === previous.id && 'previousAiHold' in h && h.previousAiHold) });
+    }
     checks.push({ key: 'evaluation', pass: evaluation.status === (scene.expected.selection === 'not_called' ? 'not_called' : 'ok') });
     checks.push({ key: 'intervention', pass: visual.selected.plan.issues.every(({ subject, action }) => {
       const replace = strategy === 'repair-first' && (action.kind === 'hold' || action.kind === 'carry') && action.origin.kind === 'ai';

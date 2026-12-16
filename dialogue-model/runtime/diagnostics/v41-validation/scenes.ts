@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { LONG_NAME, VALIDATION_SLOTS, validationScenes, type ValidationScene } from '../v40-vision-validation/cases.ts';
+import { LONG_NAME, VALIDATION_SLOTS, validationScenes } from '../v40-vision-validation/cases.ts';
+import type { V41Scene } from './pair.ts';
 import { privateRoot } from './capture.ts';
 import type { Version } from './runtime.ts';
 import { capturePair } from './mock-worker.ts';
@@ -13,7 +14,7 @@ export const additions = ['p3-repeat', 'p3-no-information', 'p3-unclear', 'p3-fi
   'p1-not-understood', 'p1-blocking', 'p5-nonblocking', 'like', 'same', 'accept'] as const;
 type Id = typeof additions[number];
 type Samples = Record<Id, readonly string[]>;
-type Probe = { scene: ValidationScene; mockAction?: Action; repeat?: 'eligible' | 'no_information' | 'unclear' };
+type Probe = { scene: V41Scene; mockAction?: Action; repeat?: 'eligible' | 'no_information' | 'unclear' };
 
 export function privateSamples(): Samples {
   const bytes = readFileSync(join(privateRoot, 'scene-inputs.json'));
@@ -30,12 +31,14 @@ export function probes(samples: Samples, version: Version = 'v40'): Probe[] {
     'p3-opportunity': 'hold', 'p3-used': 'hold', 'p4-opportunity': 'carry', 'p2-opportunity': 'revisit',
     'p5-detail': 'practical', 'p3-repeat': 'hold', 'p3-first': 'hold', 'p5-nonblocking': 'practical',
   };
-  const fallback = (scene: ValidationScene) => choices[scene.id] ?? (scene.expected.selection === 'gap' ? 'repair_now' : undefined);
-  const result: Probe[] = original.map(scene => ({
-    scene: version === 'v41' && scene.expected.control === 'no_repeat_hold'
-      ? { ...scene, expected: { ...scene.expected, control: undefined } } : scene,
-    mockAction: fallback(scene),
-  }));
+  const fallback = (scene: V41Scene) => choices[scene.id] ?? (scene.expected.selection === 'gap' ? 'repair_now' : undefined);
+  const result: Probe[] = original.map(scene => {
+    if (version === 'v41' && ['p3-opportunity', 'p3-used'].includes(scene.id)) {
+      return { scene: { ...scene, expected: { ...scene.expected, control: undefined, aiHold: 'forbidden' } },
+        mockAction: 'repair_now' };
+    }
+    return { scene, mockAction: fallback(scene) };
+  });
   const repeatCases = { 'p3-repeat': 'eligible', 'p3-no-information': 'no_information', 'p3-unclear': 'unclear' } as const;
   for (const id of additions) {
     const repeat = Object.hasOwn(repeatCases, id) ? repeatCases[id as keyof typeof repeatCases] : undefined;
@@ -48,6 +51,14 @@ export function probes(samples: Samples, version: Version = 'v40'): Probe[] {
       return index < 0 ? row : { ...row, text: lines[index] };
     });
     let prior = structuredClone(base.prior);
+    if (version === 'v41' && repeat) {
+      const [issue] = prior.issues;
+      const last = issue?.attempts.at(-1);
+      if (prior.issues.length !== 1 || !issue.gap || last?.kind !== 'hold' || last.origin.kind !== 'ai' ||
+          last.turn !== publicTurns.at(-2)?.turn || publicTurns.at(-2)?.speaker !== 'ai') throw Error('prior_hold');
+      prior = { ...prior, issues: [{ ...issue, gap: { ...issue.gap, origin: 'suspected',
+        gapLabel: 'undetermined', publiclyDisclosedTurn: last.turn } }] };
+    }
     if (id === 'accept') {
       const { turn, text } = publicTurns.at(-2)!;
       if (!text.includes(LONG_NAME)) throw Error('offer');
@@ -57,9 +68,10 @@ export function probes(samples: Samples, version: Version = 'v40'): Probe[] {
     }
     const ordinary = ['like', 'same', 'accept', 'backchannel'].includes(id);
     // Keep scene identifiers distinct from ordinary schema terms such as "accept".
-    const scene: ValidationScene = { ...base, id: 'v41-' + id, publicTurns, prior,
+    const scene: V41Scene = { ...base, id: 'v41-' + id, publicTurns, prior,
       expected: { target: focus, naturalness: [], selection: ordinary ? 'not_called' : 'gap',
-        ...(ordinary ? { noNewGap: true } : version === 'v41' && id === 'p3-first' ? {} : { gapRequired: true }),
+        ...(ordinary ? { noNewGap: true } : version === 'v41' && (repeat || id === 'p3-first') ? {} : { gapRequired: true }),
+        ...(version === 'v41' && repeat && { aiHold: repeat === 'eligible' ? 'optional' as const : 'forbidden' as const }),
         ...((id === 'like' || id === 'same') && { noHumanProposal: true }),
         ...(id === 'accept' && { name: LONG_NAME }), ...(id === 'p5-nonblocking' && { optionalName: true }) } };
     result.push({ scene, mockAction: choices[id] ?? fallback(scene), repeat });

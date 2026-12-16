@@ -58,7 +58,9 @@ export async function capturePair(scene: ValidationScene, action?: Action, versi
   const turn = scene.publicTurns.at(-1)!;
   const prior = scene.prior.issues[0]?.id;
   const recognition = recognize(focus, turn, !!action && action !== 'revisit', prior ?? null);
-  if (version === 'v41' && scene.id === 'v41-p3-first') recognition.gaps[0].gap = 'undetermined';
+  if (version === 'v41' && recognition.gaps.length &&
+      (scene.id === 'v41-p3-first' || scene.prior.issues[0]?.gap?.gapLabel === 'undetermined'))
+    recognition.gaps[0].gap = 'undetermined';
   if (action === 'practical') recognition.proposeNamesFor = [focus];
   let publication = 'mock';
   if (scene.expected.name) {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { LONG_NAME } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
 import { additions, probes, runMockScenes } from '../dialogue-model/runtime/diagnostics/v41-validation/scenes.ts';
 import { runV41Pair, v41CallOptions } from '../dialogue-model/runtime/diagnostics/v41-validation/pair.ts';
-import { mockModel, recognize, evaluate, select } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
+import { capturePair, mockModel, recognize, evaluate, select } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
 
 const samples = {} as Parameters<typeof probes>[0];
 for (const id of additions) samples[id] = id.startsWith('p3-') ? ['fixture_' + id]
@@ -41,9 +41,46 @@ test('v41 replays A/B/C and intervenes on repeated holds while controls remain u
   assert.equal(rows.length, 24);
   assert.deepEqual(rows.filter(r => !r.pass || !r.equalDecisions).map(r => r.id), []);
   assert.deepEqual(rows.filter(r => r.changed).map(r => r.id).sort(),
-    ['p3-opportunity', 'p3-used', 'p4-opportunity', 'v41-p3-first', 'v41-p3-repeat']);
+    ['p4-opportunity', 'v41-p3-first', 'v41-p3-repeat']);
   assert.deepEqual(rows.filter(r => r.repeat).map(r => r.changed), [true, false, false]);
   assert.deepEqual(rows.find(r => r.repeat === 'eligible')?.executed, [['hold'], ['repair_now']]);
+});
+
+test('v41 repeat probes preserve the transcript and only allow a hold in the eligible case', async () => {
+  const original = probes(samples, 'v40');
+  const cases = probes(samples, 'v41');
+  assert.deepEqual(cases.map(p => p.scene.publicTurns), original.map(p => p.scene.publicTurns));
+  const repeats = cases.filter(p => p.repeat);
+  assert.equal(repeats.length, 3);
+  for (const { scene, repeat } of repeats) {
+    const issue = scene.prior.issues[0];
+    const last = issue.attempts.at(-1);
+    assert.equal(issue.gap?.origin, 'suspected');
+    assert.equal(issue.gap?.gapLabel, 'undetermined');
+    assert.equal(issue.gap?.publiclyDisclosedTurn, scene.publicTurns.at(-2)?.turn);
+    assert.ok(last?.kind === 'hold' && last.origin.kind === 'ai' && last.turn === scene.publicTurns.at(-2)?.turn);
+    assert.deepEqual(scene.prior, repeats[0].scene.prior);
+    assert.equal(scene.expected.gapRequired, undefined);
+    for (const action of ['repair_now', 'hold'] as const) {
+      const { result } = await capturePair(scene, action, 'v41');
+      const pass = action !== 'hold' || repeat === 'eligible';
+      assert.equal(result.pass, pass);
+      for (const c of result.conditions) {
+        assert.ok(c.status === 'published' && 'undetermined' in c);
+        assert.equal(c.undetermined, 1);
+        assert.equal(c.discrepancies, 0);
+        assert.deepEqual(c.checks.find(check => check.key === 'ai_hold_selected'),
+          { key: 'ai_hold_selected', actual: action === 'hold', pass });
+        assert.ok(c.checks.find(check => check.key === 'previous_ai_hold_recognized')?.pass);
+      }
+    }
+  }
+  for (const id of ['p3-opportunity', 'p3-used']) {
+    const { scene } = cases.find(p => p.scene.id === id)!;
+    assert.equal(scene.expected.gapRequired, true);
+    assert.equal((await capturePair(scene, 'hold', 'v41')).result.pass, false);
+    assert.equal((await capturePair(scene, 'repair_now', 'v41')).result.pass, true);
+  }
 });
 
 test('a leaked scene identifier or a transport failure stops before the next dispatch', async () => {
