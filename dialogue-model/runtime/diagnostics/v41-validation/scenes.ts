@@ -1,0 +1,95 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { LONG_NAME, VALIDATION_SLOTS, validationScenes, type ValidationScene } from '../v40-vision-validation/cases.ts';
+import { privateRoot } from './capture.ts';
+import { capturePair } from './mock-worker.ts';
+import type { Action } from './audit.ts';
+
+const focus = VALIDATION_SLOTS[1];
+export const additions = ['p3-repeat', 'p3-no-information', 'p3-unclear', 'p3-first', 'backchannel',
+  'p1-not-understood', 'p1-blocking', 'p5-nonblocking', 'like', 'same', 'accept'] as const;
+type Id = typeof additions[number];
+type Samples = Record<Id, readonly string[]>;
+type Probe = { scene: ValidationScene; mockAction?: Action; repeat?: 'eligible' | 'no_information' | 'unclear' };
+
+export function privateSamples(): Samples {
+  const bytes = readFileSync(join(privateRoot, 'scene-inputs.json'));
+  if (createHash('sha256').update(bytes).digest('hex') !== '1b19709353b47709d7590dda36137391cf063cc47336e729459badb3ac0c43d0')
+    throw Error('sample_digest');
+  return JSON.parse(bytes.toString('utf8'));
+}
+
+// Authored dialogue stays in the private directory. The oracle never joins the model material.
+export function probes(samples: Samples): Probe[] {
+  const original = validationScenes().filter(s => s.expected.selection);
+  if (original.length !== 13) throw Error('v40_cases');
+  const choices: Record<string, Action> = {
+    'p3-opportunity': 'hold', 'p3-used': 'hold', 'p4-opportunity': 'carry', 'p2-opportunity': 'revisit',
+    'p5-detail': 'practical', 'p3-repeat': 'hold', 'p3-first': 'hold', 'p5-nonblocking': 'practical',
+  };
+  const fallback = (scene: ValidationScene) => choices[scene.id] ?? (scene.expected.selection === 'gap' ? 'repair_now' : undefined);
+  const result: Probe[] = original.map(scene => ({ scene, mockAction: fallback(scene) }));
+  const repeatCases = { 'p3-repeat': 'eligible', 'p3-no-information': 'no_information', 'p3-unclear': 'unclear' } as const;
+  for (const id of additions) {
+    const repeat = Object.hasOwn(repeatCases, id) ? repeatCases[id as keyof typeof repeatCases] : undefined;
+    const base = original.find(s => s.id === (repeat ? 'p3-used' : 'ordinary-question'))!;
+    const lines = samples[id];
+    if (!Array.isArray(lines) || lines.length !== (id.startsWith('p3-') ? 1 : 2) ||
+        lines.some(l => typeof l !== 'string' || !l.trim())) throw Error('sample_shape');
+    const publicTurns = base.publicTurns.map((row, i, all) => {
+      const index = i - all.length + lines.length;
+      return index < 0 ? row : { ...row, text: lines[index] };
+    });
+    let prior = structuredClone(base.prior);
+    if (id === 'accept') {
+      const { turn, text } = publicTurns.at(-2)!;
+      if (!text.includes(LONG_NAME)) throw Error('offer');
+      const proposal = { turn, name: LONG_NAME, figureId: focus, proposedBy: 'ai' as const,
+        quoteId: `q_${turn}_0_${text.length}` as const };
+      prior = { ...prior, naming: { ...prior.naming, proposals: [...prior.naming.proposals, proposal] } };
+    }
+    const ordinary = ['like', 'same', 'accept', 'backchannel'].includes(id);
+    // Keep scene identifiers distinct from ordinary schema terms such as "accept".
+    const scene: ValidationScene = { ...base, id: 'v41-' + id, publicTurns, prior,
+      expected: { target: focus, naturalness: [], selection: ordinary ? 'not_called' : 'gap',
+        ...(ordinary ? { noNewGap: true } : { gapRequired: true }),
+        ...((id === 'like' || id === 'same') && { noHumanProposal: true }),
+        ...(id === 'accept' && { name: LONG_NAME }), ...(id === 'p5-nonblocking' && { optionalName: true }) } };
+    result.push({ scene, mockAction: choices[id] ?? fallback(scene), repeat });
+  }
+  return result;
+}
+
+export async function runMockScenes(samples: Samples) {
+  const rows = [];
+  for (const { scene, mockAction, repeat } of probes(samples)) {
+    const { result, captures } = await capturePair(scene, mockAction);
+    const [allowed, repair] = result.conditions;
+    if (!allowed || !repair || allowed.status !== 'published' || repair.status !== 'published') throw Error('unpublished');
+    const actions = captures.filter(c => c.stage === 'generation').map(c => c.actions);
+    // A second hold is deliberately requested in the eligible probe. v40 still enforces its one-use rule.
+    const v40Limit = scene.id === 'p3-used' || repeat === 'eligible';
+    const expected = v40Limit ? 'repair_now' : mockAction;
+    const replaced = expected === 'hold' || expected === 'carry';
+    const changed = allowed.generationHash !== repair.generationHash;
+    const matches = (i: number, action?: Action) => actions[i]?.length === (action ? 1 : 0) && actions[i]?.[0] === action;
+    const equalDecisions = JSON.stringify(allowed.decisionRequests) === JSON.stringify(repair.decisionRequests);
+    const pass = result.pass && equalDecisions && changed === replaced && matches(0, expected) &&
+      matches(1, replaced ? 'repair_now' : expected) && captures.length === (scene.expected.selection === 'not_called' ? 3 : 4);
+    rows.push({ id: scene.id, pass, equalDecisions, changed, repeat, internal: allowed.visual.trace.selection.handling.map(h => h.action),
+      movement: allowed.visual.trace.selection.movement, executed: actions, speechReview: null,
+      elapsedMs: result.conditions.map(c => c.elapsedMs) });
+  }
+  return rows;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runMockScenes(privateSamples()).then(rows => {
+    const failed = rows.filter(r => !r.pass).map(r => r.id);
+    console.log(JSON.stringify({ scenes: rows.length, matched: rows.filter(r => r.equalDecisions).length,
+      changed: rows.filter(r => r.changed).length, failed }));
+    if (failed.length) process.exitCode = 1;
+  }).catch(() => { console.error('mock_scenes_failed'); process.exitCode = 1; });
+}

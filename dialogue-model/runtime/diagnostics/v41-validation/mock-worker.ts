@@ -59,11 +59,12 @@ export async function capturePair(scene: ValidationScene, action?: Action) {
   if (scene.expected.name) {
     const { name, correctedSourceQuoteId, previousNameInHistory } = scene.expected;
     const quoteId = recognition.references[0].quoteId;
-    recognition.naming = [{ kind: correctedSourceQuoteId ? 'correct' : previousNameInHistory ? 'rename' : 'propose', quoteId, figureId: focus,
-      name: correctedSourceQuoteId ? null : name, priorQuoteId: correctedSourceQuoteId ?? null,
+    const offer = scene.prior.naming.proposals.find(p => p.figureId === focus && p.proposedBy === 'ai' && p.name === name);
+    recognition.naming = [{ kind: offer ? 'accept' : correctedSourceQuoteId ? 'correct' : previousNameInHistory ? 'rename' : 'propose', quoteId, figureId: focus,
+      name: correctedSourceQuoteId || offer ? null : name, priorQuoteId: correctedSourceQuoteId ?? offer?.quoteId ?? null,
       handling: 'adopt', mode: 'full', correctReferent: !!correctedSourceQuoteId }];
     const withdrawal = previousNameInHistory ? '\n##撤回 ' + quoteId + ' ' + focus + ' ' + previousNameInHistory : '';
-    publication = name + withdrawal + '\n##採用 ' + (correctedSourceQuoteId ?? quoteId) + ' ' + focus + ' ' + name;
+    publication = name + withdrawal + (offer ? '\n##合意 ' : '\n##採用 ') + (correctedSourceQuoteId ?? quoteId) + ' ' + focus + ' ' + name;
   }
   const reject = async (): Promise<never> => { throw Error('unexpected_route'); };
   const proxy: ParticipantService = {
