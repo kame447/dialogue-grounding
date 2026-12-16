@@ -31,9 +31,10 @@ import { v26FailedDeferredExtraction } from "../v26/deferred.ts";
 import { consumeV26DeferredQaAnswer } from "../v26/state.ts";
 import { createV26TurnRuntime } from "../v26/turn.ts";
 import { savedV40Snapshot, v40SnapshotHeader } from "../jev-strategy-trial/v40-wiring-contract.ts";
+import { savedV41Snapshot, v41SnapshotHeader } from "../jev-strategy-trial/v41-wiring-contract.ts";
 import { V39_RESEARCH_VERSION } from "../jev-strategy-trial/v39-contract.ts";
 import { savedV39Snapshot, v39SnapshotHeader } from "../jev-strategy-trial/extraction-contract.ts";
-import { createV40TurnRuntime, v40RecordOptions, createV39TurnRuntime, v39RecordOptions, createV36TurnRuntime, MAX_V36_TRANSIENT_AUTO_RETRIES, V36TurnPaused, v36RecordOptions } from "../jev-strategy-trial/participant-runtime.ts";
+import { createV41TurnRuntime, v41RecordOptions, createV40TurnRuntime, v40RecordOptions, createV39TurnRuntime, v39RecordOptions, createV36TurnRuntime, MAX_V36_TRANSIENT_AUTO_RETRIES, V36TurnPaused, v36RecordOptions } from "../jev-strategy-trial/participant-runtime.ts";
 import { V38_PARTICIPANT_PROFILE, V38_RUNTIME_VERSION } from "../jev-strategy-trial/contract.ts";
 import { settleV38Publications } from "../jev-strategy-trial/turn.ts";
 
@@ -168,7 +169,7 @@ export async function createNamingTaskV2({
     ? (restore?.queueState?.events?.[0]?.text === LEGACY_SCRIPTED_OPENING_TEXT ? LEGACY_SCRIPTED_OPENING_TEXT : SCRIPTED_OPENING_TEXT)
     : SCRIPTED_OPENING;
   const generatedOpening = openingMode === undefined && isGenerationV17(jev?.generationRetryVersion);
-  const dialogueRecoveryEnabled = !!jev && (Boolean(jev.v36 || jev.v39 || jev.v40) || !allowsOrientationFallback(jev.generationRetryVersion));
+  const dialogueRecoveryEnabled = !!jev && (Boolean(jev.v36 || jev.v39 || jev.v40 || jev.v41) || !allowsOrientationFallback(jev.generationRetryVersion));
   let dialogueInterruption = restore?.dialogueInterruption;
   if (restore && Object.hasOwn(restore, "dialogueInterruption") &&
       ((!dialogueRecoveryEnabled && !(legacyMeter && dialogueInterruption === "budget_exhausted")) ||
@@ -215,7 +216,8 @@ export async function createNamingTaskV2({
   const v36 = jev?.v36;
   const v39 = jev?.v39;
   const v40 = jev?.v40;
-  const candidate = v40 ?? v39;
+  const v41 = jev?.v41;
+  const candidate = v41 ?? v40 ?? v39;
   const strategyTrial = Boolean(v36 || candidate);
   const publicationDetails = Boolean(candidate || v36?.participantDialogueProfile === V38_PARTICIPANT_PROFILE);
   if (candidate && (candidate.resolved.manifest.rotationMode !== rotation.mode || openingMode !== SCRIPTED_OPENING_MODE ||
@@ -330,7 +332,11 @@ export async function createNamingTaskV2({
     await persist();
     checkAdminInterruption();
   }
-  const dialogue = v40 ? createV40TurnRuntime({
+  const dialogue = v41 ? createV41TurnRuntime({
+    ...strategyPorts, resolved: v41.resolved,
+    ...(v41.decideVisual ? { decideVisual: v41.decideVisual } : {}),
+    onPersistInFlight: persistCandidateFlight,
+  }) : v40 ? createV40TurnRuntime({
     ...strategyPorts, resolved: v40.resolved,
     ...(v40.decideVisual ? { decideVisual: v40.decideVisual } : {}),
     onPersistInFlight: persistCandidateFlight,
@@ -384,7 +390,8 @@ export async function createNamingTaskV2({
   if (jev && restore) {
     try {
       if (strategyTrial) {
-        const saved = v40 ? savedV40Snapshot(restore.v40Snapshot, restore.queueState.privateState, v40.resolved.pin)
+        const saved = v41 ? savedV41Snapshot(restore.v41Snapshot, restore.queueState.privateState, v41.resolved.pin)
+          : v40 ? savedV40Snapshot(restore.v40Snapshot, restore.queueState.privateState, v40.resolved.pin)
           : v39 ? savedV39Snapshot(restore.v39Snapshot, restore.queueState.privateState, v39.resolved.pin)
           : restore.queueState.privateState;
         initialPrivateState = dialogue.restorePrivateState(saved, restore.queueState.events, restore.initialObservation?.memoSha256);
@@ -401,6 +408,7 @@ export async function createNamingTaskV2({
   } else initialPrivateState = dialogue.initialPrivateState();
   const v39Snapshot = v39 && v39SnapshotHeader(dialogue.snapshot(initialPrivateState));
   const v40Snapshot = v40 && v40SnapshotHeader(dialogue.snapshot(initialPrivateState));
+  const v41Snapshot = v41 && v41SnapshotHeader(dialogue.snapshot(initialPrivateState));
   async function timedAiTurn(input) {
     const attemptIndex = dialogue.getAttempts().length;
     const timing = { requestSeq: input.requestSeq, lastEventId: input.lastEventId, pendingEventIds: input.pendingHumanEvents.map((event) => event.id),
@@ -783,7 +791,9 @@ export async function createNamingTaskV2({
         // Present only when on, so default-off records keep their previous shape.
         ...(grounding ? { groundingShadow: true } : {}), ...(local ? { localGrounding: true } : {}),
         ...(!jev && restore?.options?.jevResearch === false ? { jevResearch: false } : {}),
-        ...(v40 ? { jevResearch: true, participantDialogueProfile: v40.participantDialogueProfile,
+        ...(v41 ? { jevResearch: true, participantDialogueProfile: v41.participantDialogueProfile,
+          profileSha256: v41.resolved.pin.profileSha256, ...v41RecordOptions,
+        } : v40 ? { jevResearch: true, participantDialogueProfile: v40.participantDialogueProfile,
           profileSha256: v40.resolved.pin.profileSha256, ...v40RecordOptions,
         } : v39 ? { jevResearch: true, participantDialogueProfile: v39.participantDialogueProfile,
           profileSha256: v39.resolved.pin.profileSha256, ...v39RecordOptions,
@@ -811,6 +821,7 @@ export async function createNamingTaskV2({
       ...(referenceMemory ? { referenceGraph: candidate ? dialogue.snapshotGraph(privateState, durableQueue.events) : dialogue.snapshotGraph(privateState) } : {}),
       ...(v39 && { v39Snapshot: clone(v39Snapshot), v39Research: v39Research(privateState) }),
       ...(v40 && { v40Snapshot: clone(v40Snapshot) }),
+      ...(v41 && { v41Snapshot: clone(v41Snapshot) }),
       ...(jev ? { jevTraces: publicationDetails
         ? settleV38Publications(settled, privateState) : settled, aiPublicSettlement: clone(aiPublicSettlement),
         initialObservation: clone(initialObservation), jevLedger: jev.ledger.snapshot() } : {}),
