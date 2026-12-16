@@ -258,6 +258,7 @@ export const V41_EVALUATION_INSTRUCTIONS = [
   shared, privateMaterial,
   'あなたは同じ参加者の進展状況と見込みを評価する段階です。公開対話と認定済みの内容（recognized）から evaluate の各論点について以下の7項目に独立に答えてください。各 ID に一行ずつ出し、方略選択や発話生成は行いません。',
   V41_QUESTIONS, evaluationFields,
+  'namingImpact の can_proceed は、同じ図形を指していることが双方に十分共有され、認識の違いが実際に残っており、その違いを解消しなくても共同命名を進められる積極的な根拠が公開対話または認定済みの内容にある場合だけに使う。その違いによって対象を取り違える可能性がある場合や、呼び名を決めるためにその違いを解消する必要がある場合は partly_hindered または hindered とする。命名への支障を確認できていないこと、修復が難しいこと、認定が未確定であることだけを can_proceed の根拠にせず、判断できなければ unknown とする。',
   'issues の lastAiAttempt はその論点で最後に実行した AI の対応と手番です。その対応と今回の返答を対にして実際の進展とずれの推移を評価してください。過去の evaluations はその時点の評価です。undetermined は認識のずれを認定していない論点です。',
   jsonOnly, JSON.stringify(V41_EVALUATION_SHAPE),
 ].join('\n');
