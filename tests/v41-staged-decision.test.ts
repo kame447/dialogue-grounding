@@ -200,6 +200,7 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
     const attempt = index ? { kind: 'hold', turn: index * 2 } : null;
     if (index) for (const request of first.calls) {
       const issue = material(request).issues[0];
+      assert.equal(issue.gap.origin, 'undetermined', request.stage);
       assert.equal('aiHoldUsed' in issue, false);
       assert.deepEqual(issue.lastAiAttempt, attempt);
       assert.deepEqual(issue.evaluations, prior.issues[0].evaluations);
