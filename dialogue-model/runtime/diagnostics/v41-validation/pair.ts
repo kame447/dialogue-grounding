@@ -28,7 +28,7 @@ export function material<T>(messages: readonly RequestMessage[], key: string) {
   return result;
 }
 
-function visible(stage: Capture['stage'], messages: readonly RequestMessage[], id: string, ownUrl: string) {
+export function visible(stage: Capture['stage'], messages: readonly RequestMessage[], id: string, ownUrl: string) {
   const images = messages.flatMap(m => typeof m.content === 'string' ? [] :
     m.content.flatMap(p => p.type === 'image_url' ? [p.image_url.url] : []));
   const expected = stage === 'recognition' || stage === 'generation' ? 1 : 0;

@@ -6,25 +6,42 @@ import type { Dispatch } from './pair.ts';
 
 export const sourceRun = 'live-20261216-195107';
 export const evaluationRun = 'live-20261216-201754';
+export const comparisonRun = 'live-20261216-204205';
 type Trial = { trial: number; id: string; repeat: number };
-type ReusedStage = 'recognition' | 'evaluation';
+type ReusedStage = 'recognition' | 'evaluation' | 'selection' | 'generation';
 
-export function loadReplay(privateRoot: string, stage: ReusedStage) {
+export function loadReplay(privateRoot: string, stage: ReusedStage, condition: 1 | 2 | null = null) {
   function lines(name: string) {
-    const path = join(privateRoot, stage === 'recognition' ? sourceRun : evaluationRun, name + '.jsonl');
+    const run = stage === 'recognition' ? sourceRun : stage === 'evaluation' ? evaluationRun : comparisonRun;
+    const path = join(privateRoot, run, name + '.jsonl');
     if (realpathSync(path) !== path) throw new ValidationTransportError('replay_path');
     return readFileSync(path, 'utf8').split('\n').filter(Boolean);
   }
-  return stageReplay(lines('requests'), lines('responses'), lines('usage'), stage);
+  return stageReplay(lines('requests'), lines('responses'), lines('usage'), stage, condition);
 }
 
-// D13 had one A per trial; D14 had zero or one B. Never dispatch a reused stage, even for a correction.
-export function stageReplay(requests: string[], responses: string[], usage: string[], saved: ReusedStage = 'recognition') {
+// D16 has two independently sampled replies, even on trials with identical D messages.
+export function loadTerraSide(root: string) {
+  const a = loadReplay(root, 'recognition'), b = loadReplay(root, 'evaluation'), c = loadReplay(root, 'selection');
+  const generation = [loadReplay(root, 'generation', 1), loadReplay(root, 'generation', 2)];
+  return (key: Trial): Dispatch => {
+    const unexpected = async (): Promise<never> => { throw new ValidationTransportError('extra_generation'); };
+    const d = generation.map(replay => replay(key, unexpected));
+    return a(key, b(key, c(key, (...args) => (d.shift() ?? unexpected)(...args))));
+  };
+}
+
+// Never dispatch a reused stage, even for a correction.
+export function stageReplay(requests: string[], responses: string[], usage: string[], saved: ReusedStage = 'recognition',
+  condition: 1 | 2 | null = null) {
+  const sequences = new Set<number>();
   const index = (lines: string[], ledger = false) => {
     const rows = new Map<number, string>();
     for (const line of lines) {
       const row = JSON.parse(line);
       if (row.stage !== saved || row.cohort !== 'main' || (ledger && row.event !== 'settle')) continue;
+      if (condition !== null && (ledger ? !sequences.has(row.seq) : row.condition !== condition)) continue;
+      if (!ledger) sequences.add(row.seq);
       const trial = ledger ? row.done + 1 : row.trial;
       if (rows.has(trial)) throw new ValidationTransportError('duplicate_' + saved);
       rows.set(trial, line);
@@ -33,9 +50,9 @@ export function stageReplay(requests: string[], responses: string[], usage: stri
   };
   const sent = index(requests), received = index(responses), settled = index(usage, true);
   return ({ trial, id, repeat }: Trial, dispatch: Dispatch): Dispatch => {
-    if (saved === 'evaluation' && !sent.has(trial) && !received.has(trial) && !settled.has(trial)) {
+    if ((saved === 'evaluation' || saved === 'selection') && !sent.has(trial) && !received.has(trial) && !settled.has(trial)) {
       return async (stage, messages, timeoutMs) => {
-        if (stage !== 'generation') throw new ValidationTransportError('unexpected_evaluation_path');
+        if (stage !== 'generation') throw new ValidationTransportError('unexpected_' + saved + '_path');
         return dispatch(stage, messages, timeoutMs);
       };
     }
@@ -52,7 +69,7 @@ export function stageReplay(requests: string[], responses: string[], usage: stri
         return dispatch(stage, messages, timeoutMs);
       }
       // Compare the original JSONL bytes (including key order) and the actual RPC payload digest.
-      const line = JSON.stringify({ trial, id, repeat, stage, cohort: 'main', seq: log.seq, condition: null, messages });
+      const line = JSON.stringify({ trial, id, repeat, stage, cohort: 'main', seq: log.seq, condition, messages });
       const hash = createHash('sha256').update(JSON.stringify({ purpose: 'dialogue_turn', messages })).digest('hex');
       if (matched || line !== sent.get(trial) || hash !== log.requestSha256)
         throw new ValidationTransportError(saved + '_mismatch');

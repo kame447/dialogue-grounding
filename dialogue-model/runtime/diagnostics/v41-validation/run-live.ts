@@ -3,6 +3,7 @@
 // node dialogue-model/runtime/diagnostics/v41-validation/run-live.ts --execute-live live-YYYYMMDD-HHMMSS --tree <reviewed Git tree>
 // D14 only: append --replay-a to reuse D13 recognition and call only B/C/D, without self-evaluation.
 // D15 only: append --replay-ab to also reuse D14 evaluation and call only C/D.
+// Jev comparison: append --jev-scenes <agreed-file> (D16) or --jev-repeat <agreed-file> (new P3).
 // The 2026-12-16 stdin run used tree 2de5f88208fdf48263ce28b320a90f10f9254f6c (2e230270).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,6 +12,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runV41Pair, v41CallOptions, type Dispatch } from './pair.ts';
 import { evaluationRun, loadReplay, sourceRun } from './replay-a.ts';
+import { runJevScenes } from './jev-scenes.ts';
 import { privateSamples, probes } from './scenes.ts';
 import { privateRoot } from './capture.ts';
 import type { Capture } from './audit.ts';
@@ -26,9 +28,10 @@ function stop(code: string): never { throw new ValidationTransportError(code); }
 
 async function main(args: string[]) {
   const [mode, directory, flag, tree] = args;
+  const jev = args.length === 6 && (args[4] === '--jev-scenes' || args[4] === '--jev-repeat') ? args[4] : null;
   const reuseB = args.length === 5 && args[4] === '--replay-ab';
   const reuseA = reuseB || (args.length === 5 && args[4] === '--replay-a');
-  if ((!reuseA && args.length !== 4) || mode !== '--execute-live' || !/^live-\d{8}-\d{6}$/u.test(directory) ||
+  if ((!reuseA && !jev && args.length !== 4) || mode !== '--execute-live' || !/^live-\d{8}-\d{6}$/u.test(directory) ||
       flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree)) stop('explicit_mode');
   const cases = probes(privateSamples(), 'v41');
   if (cases.length !== 24 || execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim() !== tree ||
@@ -42,6 +45,7 @@ async function main(args: string[]) {
     writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
   const log = (file: string, row: unknown) =>
     appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
+  if (jev) return runJevScenes(jev, root, args[5], log);
   const state = { done: 0, id: null, repeat: null, stage: null, cohort: null };
   const ledgers = {} as Record<Cohort, Ledger>;
   const status = (code: string) => console.log(JSON.stringify({ ...state, code,
