@@ -83,6 +83,23 @@ test('v41 repeat probes preserve the transcript and only allow a hold in the eli
   }
 });
 
+test('an eligible repeat cannot hold an issue A currently marks explicit, before either intervention', async () => {
+  const { scene } = probes(samples, 'v41').find(p => p.repeat === 'eligible')!;
+  const prior = scene.prior.issues[0].id;
+  for (const [gap, action, pass] of [
+    ['explicit', 'hold', false], ['undetermined', 'hold', true], ['explicit', 'repair_now', true],
+  ] as const) {
+    const recognition = recognize(scene.expected.target!, scene.publicTurns.at(-1)!, true, prior);
+    recognition.gaps[0].gap = gap;
+    const result = await runV41Pair(scene, mockModel, async (stage, messages) => stage === 'generation' ? 'mock' :
+      JSON.stringify(stage === 'recognition' ? recognition : stage === 'evaluation' ? evaluate(messages)
+        : select(messages, action, prior, 'v41')));
+    assert.equal(result.pass, pass);
+    for (const c of result.conditions)
+      assert.deepEqual(c.checks.filter(check => !check.pass).map(check => check.key), pass ? [] : ['no_hold_on_explicit']);
+  }
+});
+
 test('a leaked scene identifier or a transport failure stops before the next dispatch', async () => {
   const { scene } = probes(samples, 'v41')[0];
   let calls = 0;

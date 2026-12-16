@@ -94,6 +94,8 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
     const undetermined = visual.trace.gaps.filter(g => g.gap === 'undetermined').length;
     const scored = { ...prepared, visualDecision: { ...visual, trace: { ...visual.trace, gaps } } };
     const checks = evaluateCase(scene, scored, generated, isDeepStrictEqual(prior, scene.prior));
+    checks.push({ key: 'no_hold_on_explicit', pass: !visual.trace.selection.handling.some(h =>
+      h.action === 'hold' && visual.trace.gaps.some(g => g.issueId === h.id && g.gap === 'explicit')) });
     if (scene.expected.aiHold) {
       // Score the choice before intervention, also in the repair-first condition.
       const selected = visual.trace.selection.handling.some(h => h.action === 'hold');
