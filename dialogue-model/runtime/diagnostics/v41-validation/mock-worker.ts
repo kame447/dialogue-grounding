@@ -1,11 +1,13 @@
-import { createWorkerParticipantRuntime, resolveWorkerV40, type ParticipantService } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
+import { createWorkerParticipantRuntime, resolveWorkerV40, resolveWorkerV41, type ParticipantService } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
 import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../../observation/initial-observation-generation.ts';
 import { ParticipantUsageLedger, type ParticipantUsageSnapshot } from '../../web/participant-usage.ts';
 import { TERRA_TIER_PRE_PUBLICATION_FAST_V1 } from '../../web/terra-service-tier.ts';
-import { V40_PARTICIPANT_PROFILE } from '../../jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V41_PARTICIPANT_PROFILE, type V41Evaluation } from '../../jev-strategy-trial/visual-contract.ts';
 import { mechanismBoard, VALIDATION_SLOTS, type ValidationScene } from '../v40-vision-validation/cases.ts';
 import { runCasePair } from '../v40-vision-validation/run-cases.ts';
 import { visualStage } from '../v40-vision-validation/transport.ts';
+import { material, runV41Pair } from './pair.ts';
+import type { Version } from './runtime.ts';
 import type { Action, Capture } from './audit.ts';
 
 export const mockModel = 'gpt-6.1-terra';
@@ -24,26 +26,28 @@ export function recognize(focus: string, turn: { turn: number; text: string }, g
   };
 }
 
-export function select(messages: Capture['messages'], action?: Action, issueId?: string) {
-  const ids: string[] = [];
-  for (const { content } of messages) {
-    if (typeof content !== 'string' || !content.startsWith('{')) continue;
-    const part = JSON.parse(content);
-    if (Array.isArray(part.decide)) ids.push(...part.decide);
-    if (part.path?.[0] === 'decide') ids.push(...part.material);
-  }
-  return { handling: ids.map(id => ({ id, action: action ?? 'in_progress', actual: 'unknown',
-    transition: 'unknown', continueHere: 'partner_detail', benefitElsewhere: 'unknown' })),
+export function evaluate(messages: Capture['messages']) {
+  return { evaluations: material<string>(messages, 'evaluate').map((id): V41Evaluation => ({
+    id, progress: 'partial', transition: 'narrowed', partnerContinuation: 'high', ownExplanationChange: 'medium',
+    continuation: 'unknown', benefitElsewhere: 'low', namingImpact: 'partly_hindered',
+  })) };
+}
+
+export function select(messages: Capture['messages'], action?: Action, issueId?: string, version: Version = 'v40') {
+  const ids = material<string>(messages, 'decide');
+  return { handling: ids.map(id => ({ id, action: action ?? 'in_progress', ...(version === 'v40' && { actual: 'unknown',
+    transition: 'unknown', continueHere: 'partner_detail', benefitElsewhere: 'unknown' }) })),
     movement: action === 'carry' ? { ...stay, kind: 'advance', choose: 'ai' }
       : action === 'revisit' ? { ...stay, kind: 'revisit', issueId } : stay };
 }
 
 // Exercise the Worker chat client, metering and service binding. Only the binding is a mock.
-export async function capturePair(scene: ValidationScene, action?: Action) {
+export async function capturePair(scene: ValidationScene, action?: Action, version: Version = 'v40') {
   const board = mechanismBoard();
   const pin = { schemaVersion: 'participant_model_pin_v3' as const, terraModelId: mockModel, jevModelId: 'typesafe/jev-1.14-20261014' };
   const policy = TERRA_TIER_PRE_PUBLICATION_FAST_V1;
-  const v40Resolved = resolveWorkerV40({ modelPin: pin, rotationMode: 'relative_90_180_270', terraServiceTierPolicy: policy });
+  const params = { modelPin: pin, rotationMode: 'relative_90_180_270', terraServiceTierPolicy: policy } as const;
+  let currentStage: Capture['stage'] | undefined;
   let saved: ParticipantUsageSnapshot | undefined;
   const usage = await ParticipantUsageLedger.open({
     async read() { return structuredClone(saved); },
@@ -54,6 +58,7 @@ export async function capturePair(scene: ValidationScene, action?: Action) {
   const turn = scene.publicTurns.at(-1)!;
   const prior = scene.prior.issues[0]?.id;
   const recognition = recognize(focus, turn, !!action && action !== 'revisit', prior ?? null);
+  if (version === 'v41' && scene.id === 'v41-p3-first') recognition.gaps[0].gap = 'undetermined';
   if (action === 'practical') recognition.proposeNamesFor = [focus];
   let publication = 'mock';
   if (scene.expected.name) {
@@ -73,18 +78,24 @@ export async function capturePair(scene: ValidationScene, action?: Action) {
     async participantUsageGeneration(payload, expected, tier) {
       if (expected !== mockModel || !tier || !['visual_decision', 'generation'].includes(tier.phase)) return reject();
       const { messages } = payload as Pick<Capture, 'messages'>;
-      const stage = tier.phase === 'generation' ? 'generation' : visualStage(messages);
+      const stage = tier.phase === 'generation' ? 'generation' : currentStage ?? visualStage(messages);
       captures.push({ stage, actions: [], messages });
       const content = stage === 'generation' ? publication : JSON.stringify(stage === 'recognition'
-        ? recognition : select(messages, action, prior));
+        ? recognition : stage === 'evaluation' ? evaluate(messages) : select(messages, action, prior, version));
       return { status: 200, data: { model: mockModel, choices: [{ message: { content }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 100, completion_tokens: 20 }, serviceTier: { requested: 'fast', served: 'fast' }, service_tier: 'fast' } };
     },
   };
-  const { client } = createWorkerParticipantRuntime({ pin, proxy, usage, own: board.own, v40Resolved,
-    participantDialogueProfile: V40_PARTICIPANT_PROFILE, initialObservationGeneration: INITIAL_OBSERVATION_STRUCTURED_V2,
+  const { client } = createWorkerParticipantRuntime({ pin, proxy, usage, own: board.own,
+    ...(version === 'v41' ? { participantDialogueProfile: V41_PARTICIPANT_PROFILE, v41Resolved: resolveWorkerV41(params) }
+      : { participantDialogueProfile: V40_PARTICIPANT_PROFILE, v40Resolved: resolveWorkerV40(params) }),
+    initialObservationGeneration: INITIAL_OBSERVATION_STRUCTURED_V2,
     terraServiceTier: { policy, calls: [] }, cache: { async read() { return undefined; }, async putIfAbsent(_key, entry) { return entry; } } });
-  const result = await runCasePair(scene, {
+  const result = version === 'v41' ? await runV41Pair(scene, mockModel, async (stage, messages, timeoutMs) => {
+    currentStage = stage;
+    const phase = stage === 'generation' ? 'generation' : 'visual_decision';
+    return (await client.complete([...messages], { phase, timeoutMs })).text;
+  }, board) : await runCasePair(scene, {
     get calls() { return captures.length; }, stopped: null, usage: { inputTokens: 0, outputTokens: 0, unknownUsage: 0 }, async flush() {},
     async complete({ messages }, options) {
       const { text } = await client.complete([...(messages as Capture['messages'])], { phase: options.phase, timeoutMs: 30000 });

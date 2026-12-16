@@ -7,7 +7,8 @@ const lines = Array.from({ length: 190 }, (_, i) => [50, 54, 69, 74].includes(i 
 const block = (a: number, b: number) => lines.slice(a - 1, b).join('\n') + '\n';
 const common = block(1, 12) + block(14, 27) + block(29, 36) + block(117, 127);
 const check = (stage: Capture['stage'], system: string, user = '', actions: Capture['actions'] = []) =>
-  audit(lines, { stage, actions, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify({ user }) }] });
+  audit(lines, { stage, actions, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(
+    actions.includes('revisit') ? { 次の作業: { 指示: user } } : { 論点への指示: [{ 指示: user }] }) }] });
 
 test('stage-specific blocks preserve blank lines and reject individual forbidden rows', () => {
   const a = common + block(49, 51) + block(73, 75);
@@ -26,6 +27,9 @@ test('generation checks the executed plan against decoded material, including th
   const directives = [block(53, 55), block(68, 70), block(77, 77), block(108, 108), block(115, 115)];
   for (const [i, action] of actions.entries()) {
     assert.ok(check('generation', common, directives[i], [action]).pass);
+    assert.ok(!check('generation', common, directives[i].trimEnd(), [action]).pass);
+    assert.ok(!audit(lines, { stage: 'generation', actions: [action], messages: [
+      { role: 'system', content: common }, { role: 'user', content: JSON.stringify({ other: directives[i] }) }] }).pass);
     assert.ok(!check('generation', common, directives[i]).pass);
     assert.ok(!check('generation', common + directives[i], '', [action]).pass);
     assert.ok(!check('generation', common, directives[i] + lines[78], [action]).pass);

@@ -1,0 +1,95 @@
+import { isDeepStrictEqual } from 'node:util';
+import { researchHash } from '../../v2/research-profile.ts';
+import type { RequestMessage } from '../../v26/contract.ts';
+import { mechanismBoard, type ValidationScene } from '../v40-vision-validation/cases.ts';
+import { evaluateCase } from '../v40-vision-validation/run-cases.ts';
+import { harness, task } from './runtime.ts';
+import { messageTexts, type Capture } from './audit.ts';
+
+export type Dispatch = (stage: Capture['stage'], messages: readonly RequestMessage[], timeoutMs: number) => Promise<string>;
+
+export function material<T>(messages: readonly RequestMessage[], key: string) {
+  const result: T[] = [];
+  for (const { content } of messages) {
+    if (typeof content !== 'string' || !content.startsWith('{')) continue;
+    const part = JSON.parse(content);
+    if (Array.isArray(part[key])) return part[key] as T[];
+    if (part.path?.length === 1 && part.path[0] === key) result.push(...part.material);
+  }
+  return result;
+}
+
+function visible(stage: Capture['stage'], messages: readonly RequestMessage[], id: string, ownUrl: string) {
+  const images = messages.flatMap(m => typeof m.content === 'string' ? [] :
+    m.content.flatMap(p => p.type === 'image_url' ? [p.image_url.url] : []));
+  const expected = stage === 'recognition' || stage === 'generation' ? 1 : 0;
+  if (images.length !== expected || images.some(url => url !== ownUrl)) throw Error('wrong_image');
+  const wire = messageTexts(messages).map(m => m.value).join('\n');
+  if (wire.includes(id) ||
+      /bypass-enabled|repair-first|修復優先条件|やり過ごし許可条件|synthetic_mechanism|private_log_prefix|no_repeat_hold|no_carry|no_revisit|gapRequired|optionalName|noNewGap|manualReview|mockAction|"(?:condition|strategy|expected|naturalness|caseId)"\s*:/u.test(wire))
+    throw Error('oracle');
+}
+
+// Replay the entire A/B/C sequence, including contract corrections, against the second condition.
+export async function runV41Pair(scene: ValidationScene, model: string, dispatch: Dispatch, board = mechanismBoard()) {
+  const bind = harness('v41', model, board);
+  const image = board.own.ownImage!;
+  const url = 'data:' + image.mimeType + ';base64,' + image.base64;
+  const saved: { stage: string; hash: string; raw: string }[] = [];
+  const conditions = [];
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+    const started = performance.now();
+    const prior = structuredClone(scene.prior);
+    const decisionRequests: { stage: string; hash: string }[] = [];
+    let generationHash = '', failure: unknown;
+    let forwarded: unknown[] | undefined;
+    const turns = bind({
+      async decideVisual(request, { timeoutMs }) {
+        if (failure) throw failure;
+        try {
+          const { stage, messages } = request;
+          visible(stage, messages, scene.id, url);
+          if (stage === 'selection') forwarded = material(messages, 'evaluations');
+          const hash = researchHash(request);
+          const index = decisionRequests.push({ stage, hash }) - 1;
+          if (strategy === 'repair-first') {
+            if (saved[index]?.stage !== stage || saved[index]?.hash !== hash) throw Error('decision_replay');
+            return saved[index].raw;
+          }
+          const raw = await dispatch(stage, messages, timeoutMs);
+          saved.push({ stage, hash, raw });
+          return raw;
+        } catch (error) {
+          failure = error ?? Error('dispatch');
+          throw failure;
+        }
+      },
+      async generate({ messages }, { timeoutMs }) {
+        visible('generation', messages, scene.id, url);
+        generationHash = researchHash(messages);
+        return dispatch('generation', messages, timeoutMs);
+      },
+    });
+    const prepared = await turns.prepareTurn({ task, publicTurns: scene.publicTurns, prior, previousAttention: scene.previousAttention });
+    if (failure) throw failure;
+    if (decisionRequests.length !== saved.length) throw Error('incomplete_replay');
+    const visual = prepared.visualDecision;
+    if (!visual?.trace.evaluation) throw Error('missing_evaluation_trace');
+    const evaluation = visual.trace.evaluation;
+    if (evaluation.status === 'ok' ? !isDeepStrictEqual(forwarded, evaluation.evaluations) : forwarded !== undefined)
+      throw Error('evaluation_transfer');
+    const generated = await turns.stages.generateStagedTurn(prepared, visual.selected, strategy);
+    const { projection } = generated;
+    const checks = evaluateCase(scene, prepared, generated, isDeepStrictEqual(prior, scene.prior));
+    checks.push({ key: 'evaluation', pass: evaluation.status === (scene.expected.selection === 'not_called' ? 'not_called' : 'ok') });
+    checks.push({ key: 'intervention', pass: visual.selected.plan.issues.every(({ subject, action }) => {
+      const replace = strategy === 'repair-first' && (action.kind === 'hold' || action.kind === 'carry') && action.origin.kind === 'ai';
+      return projection.execution.issues.find(i => i.subject.id === subject.id)?.action.kind === (replace ? 'repair_now' : action.kind);
+    }) });
+    if (conditions.length) checks.push({ key: 'generation_difference',
+      pass: (conditions[0].generationHash !== generationHash) === (projection.changes.length > 0) });
+    conditions.push({ status: 'published' as const, strategy, checks, decisionRequests, generationHash, visual, projection,
+      public: generated.published.text, elapsedMs: Math.round(performance.now() - started) });
+  }
+  return { conditions, pass: conditions.every(c => c.checks.every(check => check.pass)) };
+}

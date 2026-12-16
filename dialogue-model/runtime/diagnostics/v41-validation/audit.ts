@@ -32,17 +32,27 @@ const blocks: readonly Block[] = [
 
 // Decode escaped newlines in structured materials. Never concatenate separate fields to make a match.
 export function messageTexts(messages: readonly RequestMessage[]) {
-  const fields: { system: boolean; value: string }[] = [];
-  function visit(value: unknown, system: boolean) {
-    if (typeof value === 'string') fields.push({ system, value });
-    else if (value && typeof value === 'object') Object.values(value).forEach(item => visit(item, system));
+  const fields: { system: boolean; value: string; directive: 'issue' | 'destination' | null }[] = [];
+  function visit(value: unknown, system: boolean, path: string[] = []) {
+    if (typeof value === 'string') {
+      const directive = path.at(-1) !== '指示' ? null : path[0] === '次の作業' ? 'destination'
+        : path[0].endsWith('論点への指示') ? 'issue' : null;
+      fields.push({ system, value, directive });
+    } else if (value && typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) visit(item, system, [...path, key]);
+    }
   }
   for (const { role, content } of messages) {
     const texts = typeof content === 'string' ? [content] : content.flatMap(p => p.type === 'text' ? [p.text] : []);
     for (const text of texts) {
       visit(text, role === 'system');
       if (/^\s*[[{]/u.test(text)) {
-        try { visit(JSON.parse(text), role === 'system'); } catch { /* unstructured text */ }
+        try {
+          const parsed = JSON.parse(text);
+          if (Array.isArray(parsed?.path) && Object.hasOwn(parsed, 'material')) {
+            visit(parsed.material, role === 'system', parsed.path.map(String));
+          } else visit(parsed, role === 'system');
+        } catch { /* unstructured text */ }
       }
     }
   }
@@ -60,7 +70,8 @@ export function audit(lines: readonly string[], request: Capture) {
       : stage === 'recognition' ? a : stage === 'generation' && d && request.actions.includes(d[0]) ? [d[1], d[2]] : undefined;
     const directive = stage === 'generation' && rule === 'selection';
     const block = required && lines.slice(required[0] - 1, required[1]).join('\n');
-    const missing = !!block && !fields.some(f => f.system !== directive && f.value.includes(block + (directive ? '' : '\n')));
+    const missing = !!block && !fields.some(f => f.system !== directive && f.value.includes(block + '\n') &&
+      (!directive || f.directive === (d?.[0] === 'revisit' ? 'destination' : 'issue')));
     const forbidden: number[] = [];
     for (let n = start; n <= end; n++) {
       const line = lines[n - 1];
@@ -76,9 +87,9 @@ export function audit(lines: readonly string[], request: Capture) {
   return { stage: request.stage, actions: request.actions, rows, pass: rows.every(row => row.pass) };
 }
 
-export function auditTable(reports: ReturnType<typeof audit>[]) {
+export function auditTable(reports: ReturnType<typeof audit>[], labels?: string[]) {
   if (!reports.length) throw Error('no_requests');
-  const columns = reports.map(r => [r.stage, ...r.actions].join('/'));
+  const columns = labels ?? reports.map(r => [r.stage, ...r.actions].join('/'));
   return [['lines', ...columns], ['---', ...columns.map(() => '---')], ...blocks.map(([start, end], i) =>
     [start + '-' + end, ...reports.map(({ rows }) => {
       const { required, missing, forbidden } = rows[i];

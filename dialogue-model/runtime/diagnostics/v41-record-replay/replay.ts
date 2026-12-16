@@ -1,14 +1,10 @@
-import { resolveWorkerV40 } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
-import { createTrialTurns, type TrialTurnState } from '../../jev-strategy-trial/turn.ts';
-import { V38_DEFAULT_VARIANT, v38Context } from '../../jev-strategy-trial/v38-variant.ts';
-import { buildRotationMemoryComparisonIndex } from '../../jev-strategy-trial/rotation-memory-comparison.ts';
-import { TERRA_TIER_PRE_PUBLICATION_FAST_V1 } from '../../web/terra-service-tier.ts';
+import { harness, task, type Version } from '../v41-validation/runtime.ts';
+import type { TrialTurnState } from '../../jev-strategy-trial/turn.ts';
 import { researchHash } from '../../v2/research-profile.ts';
 import type { RequestMessage } from '../../v26/contract.ts';
 import type { ReplayInput, AuditOnly } from './record.ts';
 import type { Check, Stage } from './inspect.ts';
 
-const task = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。相手の画面では、図形の向きが自分の画面と異なる。ある一枚で分かった向きの違いを、別の図形に当てはめない。';
 const recovery = 'この手番の公開発話は次のとおり確定しているので、書き換えずに、この発話で実際に行った命名操作だけを私用行に記録してください。';
 export type Complete = (stage: Stage, messages: readonly RequestMessage[], timeoutMs: number) =>
   Promise<{ text: string; inputTokens: number; outputTokens: number }>;
@@ -18,17 +14,9 @@ export function attachReports(published: string, response: string) {
   return [published, ...reports].join('\n');
 }
 
-export async function replay(input: ReplayInput, check: Check, model: string, complete: Complete) {
-  const { own, observationMemo: memo, events } = input;
-  const rotationMode = 'relative_90_180_270';
-  const { binding, pin } = resolveWorkerV40({ rotationMode, terraServiceTierPolicy: TERRA_TIER_PRE_PUBLICATION_FAST_V1,
-    modelPin: { schemaVersion: 'participant_model_pin_v3', terraModelId: model, jevModelId: 'typesafe/jev-1.14-20261014' } });
-  const mode = { namingAuthority: 'jev_permit', planStateMode: 'compact_with_evidence', progressMode: 'facts_and_judgment',
-    strictPrestage: true, disableAutoMerge: true, agreedFixes: true } as const;
-  const trial = { own, observationMemo: memo, comparisonIndex: buildRotationMemoryComparisonIndex(memo),
-    approval: { ...mode, sha256: researchHash({ profileSha256: pin.profileSha256, memo }),
-      timeouts: { localMs: 45_000, decisionMs: 15_000, observationMs: 85_000, generationMs: 40_000 } } };
-  const reject = async (): Promise<never> => { throw Error('unexpected_port'); };
+export async function replay(input: ReplayInput, check: Check, model: string, complete: Complete, version: Version = 'v40') {
+  const { events } = input;
+  const bind = harness(version, model, input);
   const rows = [];
   let priorState: TrialTurnState | undefined;
   for (const historical of events.slice(2).filter(event => event.speaker === 'ai')) {
@@ -53,8 +41,7 @@ export async function replay(input: ReplayInput, check: Check, model: string, co
     }
     async function pass(state: boolean) {
       let replayed = 0;
-      const turns = createTrialTurns(trial, {
-        jev: reject, extractSemanticUnits: reject,
+      const turns = bind({
         async decideVisual(request, { timeoutMs }) {
           const { stage, messages } = request;
           if (state && stage !== 'recognition') throw Error('neutral_selection');
@@ -75,8 +62,7 @@ export async function replay(input: ReplayInput, check: Check, model: string, co
             { role: 'user', content: recovery + '\n' + historical.text }], timeoutMs);
           return attachReports(historical.text, response);
         },
-      }, { ...mode, v38: { ...v38Context(V38_DEFAULT_VARIANT, rotationMode), participantV39: true, combo: binding.text },
-        historyLimits: { maxMessages: 120, maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 } });
+      });
       const prepared = await turns.prepareTurn({ task, publicTurns, priorState });
       // The runtime recovers from decision transport errors. The harness must still stop before D.
       if (failure) throw failure;
@@ -89,7 +75,7 @@ export async function replay(input: ReplayInput, check: Check, model: string, co
     const restored = await pass(true);
     const { published, state } = restored.generated;
     if (published.text !== historical.text || published.turn !== turn || state.turn !== turn ||
-        restored.visual.trace.selection.status === 'ok') throw Error('neutral_state');
+        restored.visual.trace.selection.status === 'ok' || restored.visual.trace.evaluation?.status === 'ok') throw Error('neutral_state');
     priorState = state;
     rows.push({ turn, calls, elapsedMs: calls.reduce((sum, c) => sum + (c.stage === 'recovery' ? 0 : c.elapsedMs), 0),
       trace: evaluation.visual.trace, execution: evaluation.generated.projection.execution,

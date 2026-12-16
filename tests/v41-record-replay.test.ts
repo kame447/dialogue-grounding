@@ -54,6 +54,17 @@ test('a failed or blocked recognition cannot fall through to another dispatch', 
   assert.equal(attempts, 1);
 });
 
+test('v41 sends B and C once, restores a neutral history and accounts for recovery separately', async () => {
+  const rows = await replay(input, check, mockModel, mockPort(input, 'v41'), 'v41');
+  assert.deepEqual(rows.map(r => r.calls.map(c => c.stage)), [
+    ['recognition', 'evaluation', 'selection', 'generation', 'recovery'], ['recognition', 'generation', 'recovery'],
+  ]);
+  assert.equal(rows[0].trace.evaluation?.evaluations.length, 1);
+  assert.equal(rows[0].execution.issues[0].action.kind, 'hold');
+  assert.deepEqual(rows[0].attempts, ['in_progress']);
+  assert.equal(rows[1].trace.evaluation?.status, 'not_called');
+});
+
 test('replays a repaired A without calling it again, and validates only reports for the exact historical speech', async () => {
   const board = { ...input, events: input.events.slice(0, 3) };
   const focus = board.own.ownAnchors[0].id;
