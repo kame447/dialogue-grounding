@@ -276,6 +276,7 @@ export const V41_SELECTION_INSTRUCTIONS = [
   'P1 は repair_now、P2 は revisit（issueId を指定する）、P3 は hold、P4 は carry、P5 は practical。方略を指定せず続ける場合は in_progress。',
   'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。',
   'practical の「対象の共有が十分」は、recognized の命名の根拠（合意済みの名前、今回の採用、proposeNamesFor）に従い、ここで判定し直さない。',
+  'practical は、その論点の evaluations の namingImpact が can_proceed の場合に限って選ぶ。unknown・partly_hindered・hindered は、共同命名に支障をきたさないことの根拠にならない。命名への支障を確認できていないこと、修復が難しいこと、認定が未確定であることだけを practical の根拠にしない。',
   'movement の advance は未決の持ち越しを伴う移行、revisit はいったん離れた問題への再訪。比較だけでは移行しない。普通の命名後に次を紹介することは生成段階でもでき、未決の持ち越しと同一視しない。',
   'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。持ち越して新図形へ進む場合は choose=ai、figureId=null。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。movement.issueId は移動先の論点であり、持ち越す元論点のIDは handling[].id に残す。stay は移動先なしでよい。',
   jsonOnly, JSON.stringify(V41_SELECTION_SHAPE),
