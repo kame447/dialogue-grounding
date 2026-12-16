@@ -2,6 +2,7 @@
 // node dialogue-model/runtime/diagnostics/v40-vision-validation/preflight.ts --check --out <private preflight directory>
 // node dialogue-model/runtime/diagnostics/v41-validation/run-live.ts --execute-live live-YYYYMMDD-HHMMSS --tree <reviewed Git tree>
 // D14 only: append --replay-a to reuse D13 recognition and call only B/C/D, without self-evaluation.
+// D15 only: append --replay-ab to also reuse D14 evaluation and call only C/D.
 // The 2026-12-16 stdin run used tree 2de5f88208fdf48263ce28b320a90f10f9254f6c (2e230270).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -9,7 +10,7 @@ import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runV41Pair, v41CallOptions, type Dispatch } from './pair.ts';
-import { loadRecognition, sourceRun } from './replay-a.ts';
+import { evaluationRun, loadReplay, sourceRun } from './replay-a.ts';
 import { privateSamples, probes } from './scenes.ts';
 import { privateRoot } from './capture.ts';
 import type { Capture } from './audit.ts';
@@ -25,14 +26,16 @@ function stop(code: string): never { throw new ValidationTransportError(code); }
 
 async function main(args: string[]) {
   const [mode, directory, flag, tree] = args;
-  const reuseA = args.length === 5 && args[4] === '--replay-a';
+  const reuseB = args.length === 5 && args[4] === '--replay-ab';
+  const reuseA = reuseB || (args.length === 5 && args[4] === '--replay-a');
   if ((!reuseA && args.length !== 4) || mode !== '--execute-live' || !/^live-\d{8}-\d{6}$/u.test(directory) ||
       flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree)) stop('explicit_mode');
   const cases = probes(privateSamples(), 'v41');
   if (cases.length !== 24 || execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim() !== tree ||
       execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) stop('tree');
   if (realpathSync(privateRoot) !== privateRoot) stop('private_directory');
-  const replay = reuseA ? loadRecognition(privateRoot) : undefined;
+  const replay = reuseA ? loadReplay(privateRoot, 'recognition') : undefined;
+  const evaluation = reuseB ? loadReplay(privateRoot, 'evaluation') : undefined;
   const root = join(privateRoot, directory);
   mkdirSync(root, { mode: 0o700 });
   for (const file of ['usage.jsonl', 'requests.jsonl', 'responses.jsonl', 'results.jsonl', 'review.jsonl'])
@@ -48,7 +51,8 @@ async function main(args: string[]) {
     if (remote.model !== 'gpt-6.1-terra') stop('model');
     for (const cohort of ['main', 'self'] as const) {
       if (replay && cohort === 'self') continue;
-      const [maxCalls, input, output] = replay ? [300, 1_200_000, 80_000] : limits[cohort];
+      const [maxCalls, input, output] = evaluation ? [250, 1_200_000, 60_000] :
+        replay ? [300, 1_200_000, 80_000] : limits[cohort];
       ledgers[cohort] = createValidationTransport({ proxy: remote.proxy, expectedModel: remote.model,
         maxCalls, tokenLimits: { input, output }, record: row => log('usage.jsonl', { ...state, ...row }) });
     }
@@ -77,10 +81,12 @@ async function main(args: string[]) {
         return invoke('main', stage, messages, timeoutMs);
       };
       const key = { trial, id: scene.id, repeat };
-      const result = await runV41Pair(scene, remote.model, replay ? replay(key, dispatch) : dispatch);
+      const afterA = evaluation ? evaluation(key, dispatch) : dispatch;
+      const result = await runV41Pair(scene, remote.model, replay ? replay(key, afterA) : dispatch);
       if (generation !== 2 || result.conditions.length !== 2 ||
           sha(result.conditions[0].decisionRequests) !== sha(result.conditions[1].decisionRequests)) stop('replay_mismatch');
-      log('results.jsonl', { ...key, ...(replay && { recognitionSource: sourceRun }), result });
+      log('results.jsonl', { ...key, ...(replay && { recognitionSource: sourceRun }),
+        ...(evaluation && { evaluationSource: evaluationRun }), result });
       log('review.jsonl', { trial, id: scene.id, repeat,
         events: repeat === 1 ? scene.publicTurns.slice(-5).map(t => [t.speaker, t.text]) : undefined,
         d: result.conditions.map(c => c.public) });
