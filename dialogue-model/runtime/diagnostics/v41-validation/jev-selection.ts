@@ -1,0 +1,173 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { MODEL_CONTRACT_V2 } from '../../model-identity-contract.ts';
+import { splitTerraFixedMaterial } from '../../jev-strategy-trial/generation.ts';
+import { readV41Evaluations } from '../../jev-strategy-trial/visual-decision.ts';
+import { V41_P1, V41_P2, V41_P3, V41_P4, V41_P5, V41_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import { audit, messageTexts, type Capture } from './audit.ts';
+
+export type JevProxy = {
+  participantUsageChoices(payload: unknown, expectedModel: string): Promise<{ status: number; data?: unknown; verifiedUsage?: unknown }>;
+};
+export type JevQuestion = { type: 'choice'; instructions: string; criteria: Record<string, string> };
+export type JevAnswer = { type: 'choice'; choice: string; probabilities: Record<string, number>; confidence?: number | null };
+type Usage = { cost: number | null; prompt_tokens: number | null; completion_tokens: number | null };
+export type JevRecord = {
+  request: { model: string; state: string; questions: Record<string, JevQuestion> };
+  requestSha256: string; elapsedMs: number; status: number | null; model: string | null; id: string | null;
+  usage: Usage | null; answers: Record<string, JevAnswer> | null; unusable?: string;
+};
+export type JevRecorder = {
+  lines: readonly string[];
+  check: (messages: Capture['messages']) => void;
+  write: (row: JevRecord) => void | Promise<void>;
+};
+export type JevResult = { text: string; inputTokens: number | null; outputTokens: number | null } | { unusable: string };
+
+type Row = Record<string, unknown>;
+function object(value: unknown): value is Row {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function verify(ok: unknown): asserts ok {
+  if (!ok) throw Error('jev_selection_audit');
+}
+
+// Invert the path, startIndex and startOffset fragments emitted by splitTerraFixedMaterial.
+// Re-splitting below also checks offsets, order, roles and exact JSON bytes.
+function reassemble(parts: Capture['messages']): Row {
+  const state: Row = Object.create(null);
+  for (const { role, content } of parts) {
+    verify(typeof content === 'string');
+    let part: unknown;
+    try { part = JSON.parse(content); } catch { throw Error('jev_material_json'); }
+    verify(object(part));
+    if (role === 'user' && parts.length === 1) return part;
+    const { path, material, startIndex, startOffset } = part;
+    verify(role === 'system' && Array.isArray(path) && path.length);
+    let node = state;
+    for (const [i, key] of path.entries()) {
+      verify(typeof key === 'string' || Number.isSafeInteger(key));
+      if (i < path.length - 1) {
+        if (!Object.hasOwn(node, key)) node[key] = typeof path[i + 1] === 'number' ? [] : Object.create(null);
+        node = node[key] as Row;
+      } else if (startIndex !== undefined) {
+        const items = node[key] ?? [];
+        verify(Array.isArray(items) && items.length === startIndex && Array.isArray(material));
+        node[key] = items.concat(material);
+      } else if (startOffset !== undefined) {
+        const text = node[key] ?? '';
+        verify(typeof text === 'string' && text.length === startOffset && typeof material === 'string');
+        node[key] = text + material;
+      } else node[key] = material;
+    }
+  }
+  return state;
+}
+
+function ids(value: unknown): string[] {
+  verify(Array.isArray(value) && value.every(id => typeof id === 'string' && id.length) && new Set(value).size === value.length);
+  return value;
+}
+
+const handling = { repair_now: V41_P1, hold: V41_P3, carry: V41_P4, practical: V41_P5, in_progress: '方略を指定せず続ける場合。' };
+const questionFor = (id: string) => 'この質問では、decide の論点 ' + id + ' への対応を一つ選んでください。';
+const revisit = 'この質問では、revisitCandidates の論点へ再訪するかどうかを選んでください。';
+const handlingKey = (i: number) => 'handling_' + (i + 1);
+const revisitKey = (i: number) => 'revisit_' + (i + 1);
+
+function prepare(messages: Capture['messages'], record: JevRecorder) {
+  const [system, ...parts] = messages;
+  verify(system?.role === 'system' && system.content === V41_SELECTION_INSTRUCTIONS);
+  const prefix = system.content.split('\n').slice(0, -2).join('\n') + '\n';
+  const state = reassemble(parts);
+  verify(isDeepStrictEqual(splitTerraFixedMaterial(state), parts));
+  const decide = ids(state.decide), candidates = ids(state.revisitCandidates), evaluate = ids(state.evaluate);
+  verify(evaluate.length && isDeepStrictEqual(evaluate, decide.length ? decide : candidates));
+  readV41Evaluations(state.evaluations, evaluate);
+  const questions: Record<string, JevQuestion> = {};
+  decide.forEach((id, i) => {
+    questions[handlingKey(i)] = { type: 'choice', instructions: prefix + questionFor(id), criteria: { ...handling } };
+  });
+  if (candidates.length) {
+    const criteria: Record<string, string> = { stay: '再訪しない。' };
+    candidates.forEach((id, i) => { criteria[revisitKey(i)] = V41_P2 + '再訪する論点：' + id; });
+    questions.movement = { type: 'choice', instructions: prefix + revisit, criteria };
+  }
+  const request = { model: MODEL_CONTRACT_V2.requested, state: JSON.stringify(state), questions };
+  const expected = V41_SELECTION_INSTRUCTIONS.split('\n').slice(0, -2).join('\n') + '\n';
+  verify(Object.keys(questions).length === decide.length + Number(!!candidates.length));
+  decide.forEach((id, i) => {
+    const q = questions[handlingKey(i)];
+    verify(q.instructions === expected + questionFor(id) &&
+      isDeepStrictEqual(Object.keys(q.criteria), ['repair_now', 'hold', 'carry', 'practical', 'in_progress']));
+  });
+  if (candidates.length) {
+    const q = questions.movement;
+    verify(q.instructions === expected + revisit && Object.keys(q.criteria).length === candidates.length + 1);
+    candidates.forEach((id, i) => verify(q.criteria[revisitKey(i)] === V41_P2 + '再訪する論点：' + id));
+  }
+  const wire: Capture['messages'] = [
+    ...Object.values(questions).flatMap(q => [q.instructions, ...Object.values(q.criteria)]
+      .map(content => ({ role: 'system' as const, content }))),
+    { role: 'user', content: request.state },
+  ];
+  const text = messageTexts(wire).map(f => f.value).join('\n');
+  verify(!/bypass-enabled|repair-first|修復優先条件|やり過ごし許可条件|synthetic_mechanism|private_log_prefix|no_repeat_hold|no_carry|no_revisit|gapRequired|optionalName|noNewGap|manualReview|mockAction|"(?:aiHold|condition|strategy|expected|naturalness|caseId|image_url)"\s*:|data\s*:\s*image\//u.test(text));
+  verify(!/\b(?:jevTraces|jevLedger|routeChoices|detailChoices|jevPermittedNames|v39Snapshot|v39Research|queueState|privateState|trialState|ownLedger|reobservations?|initialObservation|rotationMemory|questionnaire|scoring|humanSubmission|aiSubmission|participantRole|probabilities|turn_plan|planIssues|prestage|strategyPolicy)\b/u.test(text));
+  verify(audit(record.lines, { stage: 'selection', actions: [], messages: wire }).pass);
+  // Only the caller knows the scene ID or the withheld historical events.
+  record.check(wire);
+  return { request, decide, candidates };
+}
+
+const probability = (n: unknown) => typeof n === 'number' && n >= 0 && n <= 1;
+function validAnswers(raw: unknown, questions: Record<string, JevQuestion>): raw is Record<string, JevAnswer> {
+  if (!object(raw) || Object.keys(raw).length !== Object.keys(questions).length) return false;
+  return Object.entries(questions).every(([key, { criteria }]) => {
+    const a = raw[key];
+    if (!object(a) || a.type !== 'choice' || typeof a.choice !== 'string' || !Object.hasOwn(criteria, a.choice)) return false;
+    const p = a.probabilities;
+    return object(p) && Object.keys(p).length === Object.keys(criteria).length &&
+      Object.keys(criteria).every(label => probability(p[label])) && (a.confidence == null || probability(a.confidence));
+  });
+}
+
+function usageOf(value: unknown): Usage | null {
+  if (!object(value)) return null;
+  const tokens = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const cost = value.cost ?? value.costUsd;
+  return { cost: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
+    prompt_tokens: tokens(value.prompt_tokens ?? value.inputTokens), completion_tokens: tokens(value.completion_tokens ?? value.outputTokens) };
+}
+
+export async function selectWithJev(proxy: JevProxy, expectedModel: string, messages: Capture['messages'],
+  record: JevRecorder): Promise<JevResult> {
+  const { request, decide, candidates } = prepare(messages, record);
+  const body = JSON.stringify(request);
+  if (request.state.length > 40_000 || Object.keys(request.questions).length > 128 || candidates.length > 255 ||
+      Buffer.byteLength(body) > 1024 * 1024) return { unusable: 'jev_request_limit' };
+  const requestSha256 = createHash('sha256').update(body).digest('hex');
+  const start = performance.now();
+  let reply: Awaited<ReturnType<JevProxy['participantUsageChoices']>> | undefined;
+  try { reply = await proxy.participantUsageChoices(request, expectedModel); }
+  catch { /* No retries and no raw proxy errors in records. */ }
+  const elapsedMs = performance.now() - start;
+  const data = object(reply?.data) ? reply.data : {};
+  const row: JevRecord = { request, requestSha256, elapsedMs, status: reply?.status ?? null,
+    model: typeof data.model === 'string' ? data.model : null, id: typeof data.id === 'string' ? data.id : null,
+    usage: usageOf(reply?.verifiedUsage ?? data.usage), answers: null };
+  if (reply?.status !== 200 || data.model !== expectedModel || !validAnswers(data.answers, request.questions)) {
+    const unusable = !reply ? 'jev_transport' : reply.status !== 200 ? 'jev_http_' + reply.status : 'jev_invalid_response';
+    await record.write({ ...row, unusable });
+    return { unusable };
+  }
+  const answers = data.answers;
+  await record.write({ ...row, answers });
+  const selected = decide.map((id, i) => ({ id, action: answers[handlingKey(i)].choice }));
+  const issueId = candidates.find((_, i) => answers.movement.choice === revisitKey(i)) ?? null;
+  const advance = !issueId && selected.some(h => h.action === 'carry');
+  const movement = { kind: issueId ? 'revisit' : advance ? 'advance' : 'stay', figureId: null, issueId,
+    aspect: null, choose: advance ? 'ai' : 'none' };
+  return { text: JSON.stringify({ handling: selected, movement }),
+    inputTokens: row.usage?.prompt_tokens ?? null, outputTokens: row.usage?.completion_tokens ?? null };
+}

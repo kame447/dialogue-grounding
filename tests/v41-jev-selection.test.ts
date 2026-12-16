@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { participantUsageChoices } from '../workers/research-ai-proxy/src/participant-transport.ts';
+import { splitTerraFixedMaterial } from '../dialogue-model/runtime/jev-strategy-trial/generation.ts';
+import { V41_AGREED_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
+import { LONG_NAME } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
+import { additions, probes } from '../dialogue-model/runtime/diagnostics/v41-validation/scenes.ts';
+import { capturePair } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
+import { readAgreed, type Capture } from '../dialogue-model/runtime/diagnostics/v41-validation/audit.ts';
+import { selectWithJev, type JevRecord, type JevRecorder, type JevProxy } from '../dialogue-model/runtime/diagnostics/v41-validation/jev-selection.ts';
+
+const model = 'typesafe/jev-1.14-20261014';
+const env = {
+  PARTICIPANT_MODEL_PIN_JSON: JSON.stringify({ schemaVersion: 'participant_model_pin_v1', jevModelId: model,
+    lunaModelId: 'gpt-6-luna-2026-10-01', terraModelId: 'gpt-6.1-terra-2026-11-01' }),
+  DIALOGUE_MODEL: 'gpt-6-luna', VISION_MODEL: 'gpt-6.1-terra', RESEARCH_DECISIONS_ENABLED: 'true',
+  RESEARCH_PROXY_TOKEN: 'synthetic-v41-choices-test'.repeat(2), UPSTREAM_API_KEY: 'synthetic',
+  OPENROUTER_DECISIONS_API_KEY: 'sk-or-synthetic-v41-choices-mock',
+};
+// CI has only the model-facing sections. Local validation can check all excluded lines too.
+const lines = process.env.V41_AGREED_PATH ? readAgreed(process.env.V41_AGREED_PATH)
+  : V41_AGREED_INSTRUCTIONS.split('\n').concat(Array.from({ length: 62 }, (_, i) => 'excluded_line_' + (129 + i)));
+const section = (a: number, b: number) => lines.slice(a - 1, b).join('\n') + '\n';
+const usage = { cost: 0.001, prompt_tokens: 123, completion_tokens: 4 };
+function mock(choices: Record<string, string> = {}) {
+  const rows: JevRecord[] = [], bodies: string[] = [];
+  const proxy: JevProxy = {
+    participantUsageChoices(payload, expected) {
+      return participantUsageChoices(env, payload, expected, async (_, init) => {
+        const body = String(init?.body);
+        bodies.push(body);
+        const { questions } = JSON.parse(body) as JevRecord['request'];
+        const answers = Object.fromEntries(Object.entries(questions).map(([key, question]) => {
+          const labels = Object.keys(question.criteria);
+          const probabilities = Object.fromEntries(labels.map((label, i) => [label, i === 0 ? 0.91 : 0.01]));
+          return [key, { type: 'choice', choice: choices[key] ?? labels[0], probabilities, confidence: 0.33 }];
+        }));
+        return Response.json({ id: 'gen-test', model, usage, answers });
+      });
+    },
+  };
+  const record: JevRecorder = { lines, check() {}, write(row) { rows.push(row); } };
+  return { proxy, record, rows, bodies };
+}
+
+const evaluation = (id: string) => ({ id, progress: 'partial', transition: 'narrowed', partnerContinuation: 'unknown',
+  ownExplanationChange: 'medium', continuation: 'low', benefitElsewhere: 'high', namingImpact: 'can_proceed' });
+const base = { evaluate: ['a'], decide: ['a'], revisitCandidates: ['b', 'c'], evaluations: [evaluation('a')] };
+const messages = (state: object): Capture['messages'] => [
+  { role: 'system', content: V41_SELECTION_INSTRUCTIONS }, ...splitTerraFixedMaterial(state),
+];
+
+test('all mock scenes pass the preflight and real proxy validation whenever C is called', async () => {
+  const samples = {} as Parameters<typeof probes>[0];
+  for (const id of additions) samples[id] = id.startsWith('p3-') ? ['fixture_' + id]
+    : [id === 'accept' ? LONG_NAME : 'prefix', 'fixture_' + id];
+  const cases = probes(samples, 'v41');
+  assert.equal(cases.length, 24);
+  for (const { scene, mockAction } of cases) {
+    const { captures } = await capturePair(scene, mockAction, 'v41');
+    const selections = captures.filter(c => c.stage === 'selection');
+    assert.equal(selections.length, scene.expected.selection === 'not_called' ? 0 : 1);
+    for (const c of selections) {
+      const { proxy, record, bodies, rows } = mock();
+      let checked = false;
+      record.check = wire => {
+        assert.equal(bodies.length, 0);
+        assert.ok(!JSON.stringify(wire).includes(scene.id));
+        checked = true;
+      };
+      const result = await selectWithJev(proxy, model, c.messages, record);
+      assert.ok('text' in result && checked);
+      assert.equal(bodies.length, 1);
+      assert.equal(bodies[0], JSON.stringify(rows[0].request));
+      assert.equal(rows[0].requestSha256, createHash('sha256').update(bodies[0]).digest('hex'));
+      assert.equal(rows[0].request.state, c.messages[1].content);
+      assert.equal(rows[0].request.model, 'typesafe/jev-1.14');
+    }
+  }
+});
+
+test('split state, every B field, exact instructions and per-label probabilities survive the RPC', async () => {
+  const state = { publicTurns: [{ text: '甲'.repeat(9000) }, { text: '乙'.repeat(9000) },
+    { text: '丙'.repeat(9000) }], ...base, decide: ['a', 'z'], evaluate: ['a', 'z'],
+    evaluations: [evaluation('z'), { ...evaluation('a'), progress: 'none' }] };
+  const { proxy, record, rows } = mock({ handling_1: 'carry', handling_2: 'hold', movement: 'revisit_2' });
+  const result = await selectWithJev(proxy, model, messages(state), record);
+  assert.ok('text' in result);
+  assert.deepEqual(JSON.parse(result.text), { handling: [{ id: 'a', action: 'carry' }, { id: 'z', action: 'hold' }],
+    movement: { kind: 'revisit', issueId: 'c', choose: 'none', figureId: null, aspect: null } });
+  assert.deepEqual([result.inputTokens, result.outputTokens], [123, 4]);
+  const [row] = rows;
+  assert.equal(row.request.state, JSON.stringify(state));
+  assert.deepEqual(row.usage, usage);
+  assert.equal(row.id, 'gen-test');
+  assert.equal(row.model, model);
+  assert.ok(row.elapsedMs >= 0);
+  assert.deepEqual(row.answers?.handling_2, { type: 'choice', choice: 'hold', confidence: 0.33,
+    probabilities: { repair_now: 0.91, hold: 0.01, carry: 0.01, practical: 0.01, in_progress: 0.01 } });
+  const q = row.request.questions;
+  assert.deepEqual(Object.keys(q), ['handling_1', 'handling_2', 'movement']);
+  assert.equal(q.handling_2.instructions, V41_SELECTION_INSTRUCTIONS.split('\n').slice(0, -2).join('\n') +
+    '\nこの質問では、decide の論点 z への対応を一つ選んでください。');
+  assert.deepEqual(q.handling_1.criteria, { repair_now: section(48, 57), hold: section(72, 93), carry: section(95, 108),
+    practical: section(110, 115), in_progress: '方略を指定せず続ける場合。' });
+  assert.deepEqual(q.movement.criteria, { stay: '再訪しない。', revisit_1: section(59, 70) + '再訪する論点：b',
+    revisit_2: section(59, 70) + '再訪する論点：c' });
+});
+
+test('nested string fragments round-trip and carry alone advances with AI choosing', async () => {
+  const state = { ...base, publicTurns: [{ text: '長い。'.repeat(8000) }], revisitCandidates: [] };
+  const { proxy, record, rows } = mock({ handling_1: 'carry' });
+  const result = await selectWithJev(proxy, model, messages(state), record);
+  assert.ok('text' in result);
+  assert.equal(rows[0].request.state, JSON.stringify(state));
+  assert.deepEqual(JSON.parse(result.text).movement, { kind: 'advance', issueId: null, choose: 'ai', figureId: null, aspect: null });
+});
+
+test('failed correspondence, withheld data and malformed evaluations stop before dispatch', async () => {
+  const { proxy, record, bodies } = mock();
+  const altered = messages(base).slice(1);
+  for (const input of [messages({ ...base, expected: true }), messages({ ...base, v39Research: {} }),
+    messages({ ...base, image_url: 'x' }), messages({ ...base, evaluations: [] }),
+    messages({ ...base, evaluations: [{ ...evaluation('a'), continuation: false }] }),
+    [{ role: 'system' as const, content: V41_SELECTION_INSTRUCTIONS + 'changed' }, ...altered],
+    [messages(base)[0], { role: 'user' as const, content: JSON.stringify(base) + ' ' }]]) {
+    await assert.rejects(selectWithJev(proxy, model, input, record));
+  }
+  await assert.rejects(selectWithJev(proxy, model, messages(base), { ...record, check() { throw Error('future_text'); } }), /future_text/);
+  assert.deepEqual(await selectWithJev(proxy, model, messages({ ...base, text: 'x'.repeat(41000) }), record),
+    { unusable: 'jev_request_limit' });
+  assert.equal(bodies.length, 0);
+});
+
+test('failed RPCs and undecodable choices are unusable without a second attempt', async () => {
+  for (const response of [null, { status: 409 }, { status: 503 }, { status: 200, data: { model, answers: {} } },
+    { status: 200, data: { model: 'different', answers: {} } }]) {
+    const { record, rows } = mock();
+    let calls = 0;
+    const result = await selectWithJev({ async participantUsageChoices() {
+      calls++;
+      if (!response) throw Error('private');
+      return response;
+    } }, model, messages(base), record);
+    assert.ok('unusable' in result);
+    assert.equal(calls, 1);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].unusable, result.unusable);
+    assert.equal(rows[0].answers, null);
+  }
+  const { proxy, record, bodies, rows } = mock({ handling_1: 'invalid' });
+  assert.deepEqual(await selectWithJev(proxy, model, messages(base), record), { unusable: 'jev_http_502' });
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(rows[0].usage, usage);
+});
