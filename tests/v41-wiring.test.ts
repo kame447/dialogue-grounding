@@ -97,7 +97,10 @@ test('v41 recognizes a gap, selects a strategy and reuses all three decisions af
   h.evict();
   const resumed = await h.get('/api/state', cookie);
   assert.equal(resumed.status, 200, await resumed.clone().text());
-  await h.object(cookie).trial.whenIdle({ signal: t.signal });
+  // The harness stores waitUntil promises, but Node 22 can exit before the unref'ed recovery timer fires.
+  const keepAlive = setTimeout(() => {}, 16_000);
+  try { await h.object(cookie).trial.whenIdle({ signal: t.signal }); }
+  finally { clearTimeout(keepAlive); }
   assert.deepEqual(phases, [...expected, 'generation']);
   assert.deepEqual(h.snapshot(cookie)[key].jevTraces.at(-1).research.visualDecision.evaluation, trace.evaluation);
 });
