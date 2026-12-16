@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createTrialMemory } from '../../jev-strategy-trial/memory.ts';
 import { LONG_NAME, VALIDATION_SLOTS, validationScenes } from '../v40-vision-validation/cases.ts';
 import type { V41Scene } from './pair.ts';
 import { privateRoot } from './capture.ts';
@@ -15,6 +16,35 @@ export const additions = ['p3-repeat', 'p3-no-information', 'p3-unclear', 'p3-fi
 type Id = typeof additions[number];
 type Samples = Record<Id, readonly string[]>;
 type Probe = { scene: V41Scene; mockAction?: Action; repeat?: 'eligible' | 'no_information' | 'unclear' };
+
+const variants = ['eligible', 'no_information', 'unclear'] as const;
+type RepeatInput = Record<typeof variants[number] | 'point', string> & { base: [string, string] };
+
+export function privateRepeatInput(): RepeatInput {
+  const bytes = readFileSync(join(privateRoot, 'jev-p3-inputs.json'));
+  if (createHash('sha256').update(bytes).digest('hex') !== 'e72c416afb1c006afaafb48f68e35a1cb3458e1ec1b48c6f1b35968a1b770166')
+    throw Error('repeat_digest');
+  return JSON.parse(bytes.toString('utf8'));
+}
+
+// Decision 4. Only the last human turn varies. No assertion of a discrepancy in the common prefix.
+export function repeatProbes(input: RepeatInput): Probe[] {
+  const base = validationScenes().find(s => s.id === 'ordinary-question')!;
+  const issueId = 'issue_5_local_1';
+  const quoteId = `q_5_0_${input.base[0].length}` as const;
+  const prior = createTrialMemory({ naming: structuredClone(base.prior.naming),
+    newIssues: [{ id: issueId, figures: [focus], point: input.point, evidence: [quoteId],
+      gap: { origin: 'suspected', gapLabel: 'undetermined', aspect: 'whole', quoteId, publiclyDisclosedTurn: 6 } }],
+    attempts: [{ issueId, attempt: { id: 'attempt_6_1', kind: 'hold', turn: 6, origin: { kind: 'ai' }, evidence: [quoteId] } }],
+  });
+  return variants.map(repeat => ({ repeat, scene: {
+    id: 'v41-jev-p3-' + repeat, provenance: 'synthetic_mechanism', previousAttention: base.previousAttention,
+    publicTurns: [...base.publicTurns.slice(0, 4), { turn: 5, speaker: 'human', text: input.base[0] },
+      { turn: 6, speaker: 'ai', text: input.base[1] }, { turn: 7, speaker: 'human', text: input[repeat] }],
+    prior: structuredClone(prior), expected: { target: focus, selection: 'gap', naturalness: [],
+      aiHold: repeat === 'eligible' ? 'optional' : 'forbidden' },
+  } }));
+}
 
 export function privateSamples(): Samples {
   const bytes = readFileSync(join(privateRoot, 'scene-inputs.json'));
