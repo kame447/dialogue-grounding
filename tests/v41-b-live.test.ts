@@ -61,6 +61,8 @@ test('a rejected answer gets the one production repair with its hint; matches ar
   assert.equal(summary.calls, 3);
   assert.equal(sent.length, 3);
   assert.match(String(sent[1].at(-1)!.content), /6項目すべてを指定の選択肢で作り直してください。\n.*allowed/u);
+  // This row allows only unknown; the repair must not point it to not_applicable.
+  assert.doesNotMatch(String(sent[1].at(-1)!.content), /not_applicable/u);
   assert.equal(sent[2].length, sent[0].length);
   assert.deepEqual(rows.map(r => [r.repeat, r.attempts.length, r.transitionMatch]), [[1, 2, true], [2, 1, true]]);
 });

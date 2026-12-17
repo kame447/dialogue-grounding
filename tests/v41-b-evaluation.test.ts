@@ -212,6 +212,16 @@ test('the B decoder enforces the offered cases with a repair hint, and a boundar
   const [untouched] = stageRows<V41PriorRecognition>(boundary.evaluation!.request.messages, 'priorRecognitions');
   assert.deepEqual([untouched.id, untouched.basis, untouched.now], ['tip', 'gap', 'not_recognized']);
   assert.deepEqual(untouched.allowed, { progress: ['not_applicable'], transition: ['not_applicable'] });
+  // The same for a legacy issue without a saved recognition: no exchange now takes priority over unrecorded.
+  const legacy = createTrialMemory({ newIssues: [{ id: 'tip', figures: [a], point: '先端', evidence: [quote(0)],
+    gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } }] });
+  const legacyBoundary = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
+    prior: legacy, previousAttention: null }).decode(JSON.stringify({ ...base, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } }));
+  const [old] = stageRows<V41PriorRecognition>(legacyBoundary.evaluation!.request.messages, 'priorRecognitions');
+  assert.deepEqual([old.basis, old.now, old.allowed.transition], ['unrecorded', 'not_recognized', ['not_applicable']]);
+  // The B instruction states the same priority, so a gap or unrecorded basis without exchange is not read as comparable.
+  const instruction = String(boundary.evaluation!.request.messages[0].content);
+  assert.ok(instruction.includes('今回その論点のやり取りがない（now=not_recognized）場合は、basis が gap や unrecorded でも not_applicable とする。'));
 });
 
 test('A input is unchanged by saved recognitions; B alone gets them; C gets six items and the B/C history', async () => {
@@ -320,7 +330,10 @@ test("B's allowed values come from A's original gap kind and target; an empty ta
     assert.ok(B.decode(JSON.stringify({ evaluations: [row] })).request);
     for (const transition of ['narrowed', 'unchanged', 'widened', 'not_applicable']) {
       const error = (() => { try { B.decode(JSON.stringify({ evaluations: [{ ...row, transition }] })); } catch (e) { return e; } })();
-      assert.match(visualDecisionRepairHint(error) ?? '', /allowed/u, transition);
+      // The repair names only allowed; it never steers an unknown-only row to not_applicable.
+      const hint = visualDecisionRepairHint(error) ?? '';
+      assert.match(hint, /allowed の値だけから選んでください。allowed に値が一つしかなければ、その値を使ってください。/u, transition);
+      assert.doesNotMatch(hint, /not_applicable|unknown/u, transition);
     }
   }
 });

@@ -35,7 +35,7 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   // D and its generation lines are byte-identical to ffed53b9. B and C change only by the B six-item revision,
   // proven against the ffed53b9/1218996a digests in the next test.
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-  assert.equal(digest(B), '7c4b58513d504c237ba174435e81b86ea372c46ef596cabf96e4d4453138d4c3');
+  assert.equal(digest(B), '3cdc021ed6f1c22dac38c2fa807391b774537bd8fcc613885674abef2b8eb6e8');
   assert.equal(digest(C), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
   assert.equal(digest(D), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
@@ -89,7 +89,7 @@ test('v41 B six items: putting back the removed row, field and lines restores th
   assert.equal(sha(old), '113986bc0e18e797637df620242e2801ed93f7fedf6e1f17fffe012203776ecf');
   // The new B lines cover the agreed comparison cases.
   for (const text of ['basis=gap', 'unknown とする', 'resolved', 'undetermined', 'new_issue', 'different_target', 'now=not_recognized',
-    '（unrecorded）は起点を補わず', 'target_unconfirmed', 'now_undetermined', 'unknown だけを使う',
+    '（unrecorded）は起点を補わず', 'basis が gap や unrecorded でも not_applicable とする', 'それ以外で basis=gap（以前も今回も', 'target_unconfirmed', 'now_undetermined', 'unknown だけを使う',
     '対象の図形が空であることを同じ対象の根拠にしない', '初めてずれが分かったことを widened としない', 'allowed にある値だけ',
     '一致か食い違いかが分かったことと、ずれが小さくなったことを区別する', '画像を見直したり認定をやり直したりせず',
     'どちらも最新の認定の代わりにしない']) assert.ok(B.includes(text), text);

@@ -74,7 +74,7 @@ test('B and C keep the full history in the original field order; only the B six-
   assert.deepEqual(stageRows<string>(C.messages, 'decide'), ['beak']);
   // ffed53b9/1218996a gave B 4da82afe… and C b441e5ca… with this fixture. The B change (six items, priorRecognitions)
   // alters both; tests/v41-b-evaluation.test.ts proves the old digests return when only those parts are put back.
-  assert.equal(sha(B), '3b0ce6793dd2be9d2b88f61b88935753fe1c75cfa3e41ae940e1a16829a658c7');
+  assert.equal(sha(B), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
   assert.equal(sha(C), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
   assert.equal(sha(A), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
@@ -166,7 +166,7 @@ test('requests within the old budget match 3839ea57 except for the B six-item ch
   // 3839ea57 (and ffed53b9) gave B d80ee7bf… and C f444db63… for this scene, where it fit the 36,000-character budget.
   // Only the B change (six items, priorRecognitions; exp/v41-b-evaluation-r2) alters them, as the substitution test in
   // tests/v41-b-evaluation.test.ts shows for the same request builder.
-  assert.equal(sha(B.request), '8bae1e4def8bdd803e079e0b3cd6bdf9e3c33633d31038f6fbaed2076c83f706');
+  assert.equal(sha(B.request), '82c5120cff89fb74a2f0c6452ba479bbc8e079b716fed7c8cceccd65ec858259');
   assert.equal(sha(C), '3299e47c2f650c1dabfbfb092192369379e688ed43c889726b6b8b70a583ea5a');
 });
 
