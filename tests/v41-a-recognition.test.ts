@@ -4,6 +4,7 @@ import test from 'node:test';
 import { applyTrialUpdates, createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stagedDecision, stageRows, evaluation } from './support/v41-staged-decision.ts';
@@ -221,6 +222,53 @@ test('v41 has no text budget; material the transport cannot carry or an unresolv
   const brokenB = brokenA.decode(JSON.stringify(stagedDecision(brokenA.request, fixture))).evaluation!.request;
   assert.deepEqual(brokenB.inputFailure && { reason: brokenB.inputFailure.reason, unresolved: brokenB.inputFailure.unresolved },
     { reason: 'unresolved_reference', unresolved: ['q_3_0_999'] });
+});
+
+test('F5: quote-shaped public text, numbers, points and names are ordinary text, not references', () => {
+  const turns = [{ turn: 1, speaker: 'human' as const, text: 'q_999_0_3' }, { turn: 2, speaker: 'ai' as const, text: '123' },
+    { turn: 3, speaker: 'human' as const, text: '名前は「q_2_0_1」にしよう。' }];
+  const cited = `q_1_0_${turns[0].text.length}` as const, current = `q_3_0_${turns[2].text.length}` as const;
+  const memory = createTrialMemory({ newIssues: [{ id: 'beak', figures: [a], point: 'q_888_1_2の見立て', evidence: [cited],
+    gap: { origin: 'suspected', gapLabel: 'undetermined', quoteId: cited, aspect: 'whole' } }] });
+  const response = { ...fixture, gaps: [{ ...fixture.gaps[0], quoteId: current, evidence: [current],
+    ownView: 'q_777_0_1', partnerView: '7', discrepancy: 'q_3_0_999' }] };
+  const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns });
+  const B = prepared.decode(JSON.stringify(stagedDecision(prepared.request, response))).evaluation!;
+  const C = B.decode(JSON.stringify(stagedDecision(B.request, response))).request!;
+  for (const request of [prepared.request, B.request, C]) {
+    assert.equal(request.inputFailure, undefined, request.stage);
+    const material = sent(request);
+    assertFullDialogue(material, turns);
+    for (const id of ['q_999_0_3', 'q_888_1_2', 'q_2_0_1', 'q_777_0_1', 'q_3_0_999'])
+      assert.equal(Object.hasOwn(material.evidence.quotes, id), false, `${request.stage} ${id}`);
+  }
+});
+
+test('F6: an explicit reference with an empty, blank, out-of-range or malformed span fails; a valid partial quote resolves', () => {
+  const turns = [{ ...publicTurns[0], text: '鳥に見える  けど、どう？' }, ...publicTurns.slice(1)];
+  const first = `q_1_0_${turns[0].text.length}` as const;
+  // Malformed IDs are deliberate here: memory accepts them, the request must not.
+  const run = (text: string, where: 'issue' | 'attempt') => {
+    const ref = text as QuoteId;
+    const base = createTrialMemory({ newIssues: [{ id: 'beak', figures: [a], point: '鳥の見立て',
+      evidence: where === 'issue' ? [first, ref] : [first], gap: { origin: 'suspected', gapLabel: 'undetermined', quoteId: first, aspect: 'whole' } }] });
+    const memory = where === 'attempt' ? applyTrialUpdates(base, { attempts: [{ issueId: 'beak',
+      attempt: { id: 'beak@2', turn: 2, kind: 'hold', origin: { kind: 'ai' }, evidence: [ref] } }] }) : base;
+    const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns });
+    if (prepared.request.inputFailure) return prepared.request;
+    return prepared.decode(JSON.stringify(stagedDecision(prepared.request, fixture))).evaluation!.request;
+  };
+  for (const ref of ['q_1_2_2', 'q_1_5_7', 'q_1_0_999', 'q_9_0_1', 'q_01_0_2', 'q_1_3_1', 'quote_1']) {
+    for (const where of ['issue', 'attempt'] as const) {
+      const request = run(ref, where);
+      assert.equal(request.stage, where === 'issue' ? 'recognition' : 'evaluation', `${ref} ${where}`);
+      assert.deepEqual(request.inputFailure && { reason: request.inputFailure.reason, unresolved: request.inputFailure.unresolved },
+        { reason: 'unresolved_reference', unresolved: [ref] }, `${ref} ${where}`);
+    }
+  }
+  const valid = run('q_1_0_2', 'issue');
+  assert.equal(valid.inputFailure, undefined);
+  assert.deepEqual(sent(valid).evidence.quotes.q_1_0_2, { id: 'q_1_0_2', turn: 1, speaker: 'human', start: 0, end: 2, text: '鳥に' });
 });
 
 // Three issues with saved B evaluations, several AI attempts and public disclosures, under long public turns.
