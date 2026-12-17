@@ -37,10 +37,38 @@ export type V41Evaluation = Readonly<{
   progress: 'advanced' | 'partial' | 'none' | 'unknown' | 'not_applicable';
   transition: V38Judgment['transition'];
   partnerContinuation: Outlook;
-  ownExplanationChange: Outlook;
   continuation: Outlook;
   benefitElsewhere: Outlook;
   namingImpact: 'can_proceed' | 'partly_hindered' | 'hindered' | 'unknown';
+}>;
+/** A's recognition of one issue as saved at the turn it was made. It is not a B evaluation or a C choice. */
+export type V41SavedRecognition = Readonly<{
+  /** The last public turn A had read (the partner utterance it recognized). */
+  turn: number;
+  gap: V41GapKind;
+  status: 'open' | 'resolved';
+  figures: readonly FigureId[];
+  quoteId: QuoteId;
+  evidence: readonly QuoteId[];
+  ownView: string;
+  partnerView: string;
+  discrepancy: string;
+}>;
+/**
+ * How the latest recognition before the current partner utterance relates to this issue. Only `gap` is a mismatch
+ * (explicit or suspected) both before and now on the same issue and the same non-empty target. `unrecorded` is an issue
+ * from a record that predates saved recognitions. `target_unconfirmed` has an empty figure set before or now, and
+ * `now_undetermined` had a mismatch before that A now leaves undetermined; neither can be compared beyond unknown.
+ */
+export type V41PriorBasis = 'gap' | 'undetermined' | 'resolved' | 'new_issue' | 'different_target' | 'target_unconfirmed' |
+  'now_undetermined' | 'unrecorded';
+export type V41PriorRecognition = Readonly<{
+  id: string;
+  basis: V41PriorBasis;
+  previous: V41SavedRecognition | null;
+  /** A's original gap kind for this issue in the current partner utterance (its row in recognized.gaps), if any. */
+  now: V41GapKind | 'not_recognized';
+  allowed: Readonly<{ progress: readonly V41Evaluation['progress'][]; transition: readonly V41Evaluation['transition'][] }>;
 }>;
 export type V41EvaluationTrace = Readonly<{
   version: typeof V41_EVALUATION_VERSION;

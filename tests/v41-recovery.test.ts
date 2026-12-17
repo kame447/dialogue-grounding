@@ -61,7 +61,9 @@ test('v41 uses visual_decision for A/B/C, records timing and resumes after each 
   const decision = traces[0].research.visualDecision;
   assert.equal(decision.selection.status, 'ok');
   const id = decision.gaps[0].issueId;
-  assert.deepEqual(decision.evaluation?.evaluations, [{ id, ...evaluation }]);
+  // The issue is new at this turn, so B has no earlier recognition to compare with.
+  const assessed = { id, ...evaluation, transition: 'not_applicable' };
+  assert.deepEqual(decision.evaluation?.evaluations, [assessed]);
   const memoHash = researchHash(observationMemo);
   for (const [count, saved] of checkpoints) {
     calls.length = 0;
@@ -76,12 +78,22 @@ test('v41 uses visual_decision for A/B/C, records timing and resumes after each 
   const snapshot = runtime.snapshot(output.privateState as CandidateState);
   const restored = make().restorePrivateState(snapshot, published, memoHash);
   const issue = restored.trialState!.memory.issues[0];
-  assert.deepEqual(issue.evaluations, [{ id, ...evaluation, turn: 2, attempt: null }]);
+  assert.deepEqual(issue.evaluations, [{ ...assessed, turn: 2, attempt: null }]);
   assert.equal(issue.gap?.gapLabel, 'undetermined');
   assert.equal(issue.attempts[0].kind, 'hold');
-  for (const change of [{ id: 'other' }, { progress: 'invalid' }, { turn: 4 }, { attempt: { kind: 'hold', turn: 3 } }]) {
+  // A's recognition is saved at the turn it read, apart from B's evaluation and C's choice.
+  assert.deepEqual(issue.latestRecognition, { turn: 2, gap: 'undetermined', status: 'open', figures: [a], quoteId,
+    evidence: [quoteId], ownView: '先端が二つ', partnerView: '鳥に見える', discrepancy: 'まだ判断できない' });
+  for (const change of [{ id: 'other' }, { progress: 'invalid' }, { turn: 4 }, { attempt: { kind: 'hold', turn: 3 } },
+    { ownExplanationChange: 'medium' }]) {
     const corrupted = JSON.parse(JSON.stringify(snapshot));
     Object.assign(corrupted.state.trialState.memory.issues[0].evaluations[0], change);
     assert.throws(() => make().restorePrivateState(corrupted, published, memoHash));
+  }
+  for (const change of [{ turn: 3 }, { gap: 'none' }, { status: 'covered' }, { figures: ['absent'] }, { evidence: ['q_9_0_1'] },
+    { ownView: ' ' }, { extra: true }]) {
+    const corrupted = JSON.parse(JSON.stringify(snapshot));
+    Object.assign(corrupted.state.trialState.memory.issues[0].latestRecognition, change);
+    assert.throws(() => make().restorePrivateState(corrupted, published, memoHash), JSON.stringify(change));
   }
 });

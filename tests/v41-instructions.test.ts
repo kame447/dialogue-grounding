@@ -13,7 +13,9 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
     assert.ok(prompt.length < 20_000);
     for (const text of [section(1, 12), section(14, 27), section(29, 36), section(117, 127)]) assert.ok(prompt.includes(text));
     assert.equal(prompt.includes(section(38, 46)), prompt === C);
-    assert.equal(prompt.includes(instructions.V41_QUESTIONS), prompt === B);
+    // B uses six of the seven agreed rows; the row on changing one's own explanation reaches no stage.
+    assert.equal(prompt.includes(instructions.V41_EVALUATION_QUESTIONS), prompt === B);
+    assert.ok(!prompt.includes('| 自分の説明 |'));
     assert.doesNotMatch(prompt, /同じ論点でAI主導の hold は一回まで/);
   }
   // A only recognizes the current state: no P1–P5 or criteria lines, no partner-continuation or repair-timing judgment.
@@ -30,10 +32,11 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   assert.equal(instructions.V41_RECOGNITION_SHAPE.gaps[0].gap, 'explicit|suspected|undetermined');
   assert.ok(A.includes(JSON.stringify(instructions.V41_RECOGNITION_SHAPE)));
   assert.ok(A.includes(instructions.V41_SAME_LIKE));
-  // B, C, D and their generation lines are byte-identical to ffed53b9.
+  // D and its generation lines are byte-identical to ffed53b9. B and C change only by the B six-item revision,
+  // proven against the ffed53b9/1218996a digests in the next test.
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-  assert.equal(digest(B), '113986bc0e18e797637df620242e2801ed93f7fedf6e1f17fffe012203776ecf');
-  assert.equal(digest(C), '096021731e3ee3e16fb896145fe5659dcb1cc9ba279572b10a9a50df9aaca025');
+  assert.equal(digest(B), '7c4b58513d504c237ba174435e81b86ea372c46ef596cabf96e4d4453138d4c3');
+  assert.equal(digest(C), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
   assert.equal(digest(D), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
   assert.notEqual(digest(A), '68257f692cbad8440459977eb74092884cdb319c790166738d506bb02adc1e51');
@@ -59,4 +62,36 @@ test('v41 agreed sections preserve headings, tables, blank lines and final line 
   assert.equal(sha(instructions.V41_SAME_LIKE), 'a539f82277a0c67a8e340e6b4438ffca72591208d0db178de38881ecb830631f');
   assert.equal(sha(instructions.V41_QUESTIONS), 'b5f564ae5ae0626a974b1e7bd1dc9e76dec7141da7d321d94fa89d17910c2cb6');
   assert.equal(sha(instructions.V41_AGREED_INSTRUCTIONS), 'fdfa52f29ad7acf0c1f7f6ff9b492d7b07ea3029690f5c963ce0e2db9e80b602');
+});
+
+test('v41 B six items: putting back the removed row, field and lines restores the 1218996a B and C bytes', () => {
+  const { V41_EVALUATION_INSTRUCTIONS: B, V41_SELECTION_INSTRUCTIONS: C, V41_QUESTIONS, V41_EVALUATION_QUESTIONS } = instructions;
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+  const replaceOnce = (text: string, from: string, to: string) => {
+    assert.equal(text.split(from).length, 2, from);
+    return text.replace(from, () => to);
+  };
+  // The agreed L170–176 table itself is unchanged; B drops exactly its fourth row.
+  assert.deepEqual(V41_EVALUATION_QUESTIONS.split('\n'), V41_QUESTIONS.split('\n').filter((_, i) => i !== 3));
+  const fieldsNow = 'partnerContinuation（相手の補足）、continuation（継続）';
+  const fieldsBefore = 'partnerContinuation（相手の補足）、ownExplanationChange（自分の説明変更）、continuation（継続）';
+  assert.equal(sha(replaceOnce(C, fieldsNow, fieldsBefore)), '096021731e3ee3e16fb896145fe5659dcb1cc9ba279572b10a9a50df9aaca025');
+  const lines = B.split('\n');
+  const intro = lines.findIndex(line => line.startsWith('あなたは同じ参加者の進展状況と見込みを評価する段階です。'));
+  const added = lines.findIndex(line => line.startsWith('progress は今回のやり取りで相互理解が進んだか'));
+  assert.ok(lines[added + 1].startsWith('priorRecognitions は') && lines[added + 2].startsWith('issues の gap は起票時の記録'));
+  const before = [...lines];
+  before[intro] = 'あなたは同じ参加者の進展状況と見込みを評価する段階です。公開対話と認定済みの内容（recognized）から evaluate の各論点について以下の7項目に独立に答えてください。各 ID に一行ずつ出し、方略選択や発話生成は行いません。';
+  before.splice(added, 3, 'issues の lastAiAttempt はその論点で最後に実行した AI の対応と手番です。その対応と今回の返答を対にして実際の進展とずれの推移を評価してください。過去の evaluations はその時点の評価です。undetermined は認識のずれを認定していない論点です。');
+  let old = replaceOnce(before.join('\n'), V41_EVALUATION_QUESTIONS, V41_QUESTIONS);
+  old = replaceOnce(old, fieldsNow, fieldsBefore);
+  old = replaceOnce(old, '"partnerContinuation":"high|medium|low|unknown",', '"partnerContinuation":"high|medium|low|unknown","ownExplanationChange":"high|medium|low|unknown",');
+  assert.equal(sha(old), '113986bc0e18e797637df620242e2801ed93f7fedf6e1f17fffe012203776ecf');
+  // The new B lines cover the agreed comparison cases.
+  for (const text of ['basis=gap', 'unknown とする', 'resolved', 'undetermined', 'new_issue', 'different_target', 'now=not_recognized',
+    '（unrecorded）は起点を補わず', 'target_unconfirmed', 'now_undetermined', 'unknown だけを使う',
+    '対象の図形が空であることを同じ対象の根拠にしない', '初めてずれが分かったことを widened としない', 'allowed にある値だけ',
+    '一致か食い違いかが分かったことと、ずれが小さくなったことを区別する', '画像を見直したり認定をやり直したりせず',
+    'どちらも最新の認定の代わりにしない']) assert.ok(B.includes(text), text);
+  assert.ok(!B.includes('ownExplanationChange') && !C.includes('ownExplanationChange'));
 });

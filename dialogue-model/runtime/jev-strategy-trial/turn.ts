@@ -387,6 +387,19 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     const latest = buildEvidenceTable({ publicTurns: [published], namingGrounds: [{ figureId: figure, name, source }] });
     naming = recordNamingGrounds(naming, latest, latest.namingGrounds);
   }
+  // v41: save A's recognition as made at this turn, also when B or C failed. Issues A did not recognize keep their record.
+  const visual = prepared.visualDecision;
+  const recognitions: NonNullable<TrialUpdates["recognitions"]>[number][] = [];
+  if (visual?.trace.version === V41_RECOGNITION_VERSION && visual.trace.status === "ok") {
+    const known = new Set([...prior.issues.map(issue => issue.id), ...newIssues.keys()]);
+    for (const { subject, action } of visual.selected.plan.issues) {
+      const seen = visual.trace.gaps.find(row => row.issueId === subject.id);
+      if (!seen?.gap || !known.has(subject.id)) continue;
+      recognitions.push({ issueId: subject.id, turn: evidence.throughTurn, gap: seen.gap,
+        status: action.kind === "resolve" ? "resolved" : "open", figures: subject.figures, quoteId: seen.quoteId,
+        evidence: subject.evidence, ownView: seen.ownView, partnerView: seen.partnerView, discrepancy: seen.discrepancy });
+    }
+  }
   const coverage = related ? [...execution.parentCoverage, ...related.coverage] : execution.parentCoverage;
   const parentCoverage = generationContext.v38?.participantV39 ? coverage.filter(({ coverage }) =>
     coverage.parents.every(parent => {
@@ -410,11 +423,23 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       ...(prepared.visualDecision?.trace.evaluation?.status === "ok" && {
         evaluations: prepared.visualDecision.trace.evaluation.evaluations.map(row => ({ ...row, turn: evidence.throughTurn })),
       }),
+      ...(recognitions.length && { recognitions }),
       ...(prepared.visualDecision && { targetCorrections: prepared.visualDecision.targetCorrections.map(c => ({ ...c, turn })) }),
       evidence: [...evidenceUpdates].map(([issueId, ids]) => ({ issueId, quoteIds: [...ids] })), qa: evidence.qa, naming,
       ...(generationContext.v38 && recognition.status === "ok" && { adjustments: recognition.judgments.filter((row): row is V38Judgment => !!row.transition) }),
     }),
   };
+}
+
+/** The one repair request a rejected visual stage response gets (also used by the B-only diagnostic runner). */
+export function visualStageRepair(request: VisualDecisionRequest, error: unknown): VisualDecisionRequest {
+  const repair = request.stage === "recognition"
+    ? "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。"
+    : request.stage === "evaluation"
+      ? "指定のJSON形式に従い、evaluations の各論点IDを evaluate と過不足なく一致させ、6項目すべてを指定の選択肢で作り直してください。"
+      : "指定のJSON形式に従い、handling の論点IDを decide と過不足なく一致させ、移動先の指定を確認して作り直してください。";
+  const hint = visualDecisionRepairHint(error);
+  return { ...request, messages: [...request.messages, { role: "system", content: hint ? repair + "\n" + hint : repair }] };
 }
 
 export function createTrialTurns(
@@ -506,7 +531,7 @@ export function createTrialTurns(
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
       issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn ||
-      ports.participantV41 && issue.evaluations?.some(row => row.turn > throughTurn)) ||
+      ports.participantV41 && (issue.evaluations?.some(row => row.turn > throughTurn) || (issue.latestRecognition?.turn ?? 0) > throughTurn)) ||
       [...prior.naming.proposals, ...prior.naming.agreements, ...prior.naming.withdrawals].some(entry => entry.turn > throughTurn)) {
       throw new TypeError("invalid_v34_trial_prior");
     }
@@ -547,13 +572,7 @@ export function createTrialTurns(
           } catch (error) {
             signal?.throwIfAborted();
             if (attempt) break;
-            const repair = request.stage === "recognition"
-              ? "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。"
-              : request.stage === "evaluation"
-                ? "指定のJSON形式に従い、evaluations の各論点IDを evaluate と過不足なく一致させ、7項目すべてを指定の選択肢で作り直してください。"
-                : "指定のJSON形式に従い、handling の論点IDを decide と過不足なく一致させ、移動先の指定を確認して作り直してください。";
-            const hint = visualDecisionRepairHint(error);
-            sent = { ...request, messages: [...request.messages, { role: "system", content: hint ? repair + "\n" + hint : repair }] };
+            sent = visualStageRepair(request, error);
           }
         }
         return { failure: "invalid_response" };

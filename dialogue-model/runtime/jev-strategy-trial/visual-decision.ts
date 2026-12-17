@@ -17,7 +17,8 @@ import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
   V41_TRANSPORT_LIMITS } from './visual-contract.ts';
-import type { V41Evaluation, V41EvaluationTrace, V41SelectionTrace } from './visual-contract.ts';
+import type { V41Evaluation, V41EvaluationTrace, V41GapKind, V41PriorBasis, V41PriorRecognition, V41SelectionTrace } from './visual-contract.ts';
+import type { SavedEvaluation, TrialMemory } from './memory.ts';
 import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
 import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput, VisualFailure,
   VisualDecisionRequest, VisualSelectionTrace, VisualSummary } from './visual-contract.ts';
@@ -95,6 +96,7 @@ const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_h
 const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
 const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
 const conflictingHumanTarget = 'invalid_v40_visual_decision:human_destination_target_conflict';
+const evaluationOutsideAllowed = 'invalid_v41_evaluation:value_not_allowed';
 const namingContractHints = new Map([
   ['rename_required', '指定した案の対象には別の合意名があります。公開対話でその名前を変える根拠があるなら rename を使ってください。未採用の案の対象訂正も必要なら correctReferent=true を併用し、humanSources の元の quoteId を priorQuoteId に保ちます。対象訂正済みの再確認でも同じ元の ID を使います。'],
   ['referent_correction_required', '指定した対象は元の案の記録と異なります。後の公開発話に対象訂正の根拠があるか確かめ、訂正する場合だけ correctReferent=true にしてください。訂正先の既存名も明示的に変える場合は rename を使います。'],
@@ -107,6 +109,7 @@ const repairHints = new Map([
   [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
   [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
   [conflictingMovementDestination, 'movement の移動先指定が重複しています。通常の新図形なら choose=ai のみ、相手が明示した図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
+  [evaluationOutsideAllowed, 'progress と transition は、priorRecognitions の同じ論点 ID の行にある allowed の値から選んでください。以前の認定と今回の認定を比べられない論点では not_applicable、以前の認定が記録されていない論点では unknown です。'],
   [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
 ]);
 /** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
@@ -160,16 +163,60 @@ function readRows<T>(value: unknown, ids: readonly string[], decode: (h: Row, id
   return rows;
 }
 
-export function readV41Evaluations(value: unknown, evaluate: readonly string[]): V41Evaluation[] {
+export function readV41Evaluations(value: unknown, evaluate: readonly string[],
+  allowed?: ReadonlyMap<string, V41PriorRecognition['allowed']>): V41Evaluation[] {
   const outlook = ['high', 'medium', 'low', 'unknown'] as const;
-  return readRows(value, evaluate, (h, id) => ({
-    id, progress: one(h.progress, ['advanced', 'partial', 'none', 'unknown', 'not_applicable']),
-    transition: one(h.transition, ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable']),
-    partnerContinuation: one(h.partnerContinuation, outlook),
-    ownExplanationChange: one(h.ownExplanationChange, outlook),
-    continuation: one(h.continuation, outlook), benefitElsewhere: one(h.benefitElsewhere, outlook),
-    namingImpact: one(h.namingImpact, ['can_proceed', 'partly_hindered', 'hindered', 'unknown']),
-  }));
+  return readRows(value, evaluate, (h, id) => {
+    const row: V41Evaluation = {
+      id, progress: one(h.progress, ['advanced', 'partial', 'none', 'unknown', 'not_applicable']),
+      transition: one(h.transition, ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable']),
+      partnerContinuation: one(h.partnerContinuation, outlook),
+      continuation: one(h.continuation, outlook), benefitElsewhere: one(h.benefitElsewhere, outlook),
+      namingImpact: one(h.namingImpact, ['can_proceed', 'partly_hindered', 'hindered', 'unknown']),
+    };
+    const options = allowed?.get(id);
+    // The same comparison cases as the B prompt: a value outside the offered row is a contract error, never rewritten.
+    if (options && (!options.progress.includes(row.progress) || !options.transition.includes(row.transition)))
+      throw new TypeError(evaluationOutsideAllowed);
+    return row;
+  });
+}
+
+const progressWithExchange = ['advanced', 'partial', 'none', 'unknown'] as const;
+const comparable = ['narrowed', 'unchanged', 'widened', 'unknown'] as const;
+const sameFigures = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(f => b.includes(f));
+/**
+ * B/C see a saved evaluation only as its issue ID, six items, turn and paired AI action (kind and turn), whatever else
+ * the row holds. The saved key order is kept, so a row with only these keys is sent unchanged.
+ */
+const PAST_EVALUATION_KEYS = new Set(['id', 'turn', 'progress', 'transition', 'partnerContinuation', 'continuation',
+  'benefitElsewhere', 'namingImpact', 'attempt']);
+const pastEvaluation = (row: SavedEvaluation) => Object.fromEntries(Object.entries(row)
+  .filter(([key]) => PAST_EVALUATION_KEYS.has(key))
+  .map(([key, value]) => [key, key === 'attempt' && value ? { kind: row.attempt!.kind, turn: row.attempt!.turn } : value]));
+
+/**
+ * The latest A recognition before the current partner utterance, kept apart from the current recognition.
+ * `current` is A's own row for this issue now: its original gap kind (undetermined is not the internal suspected) and
+ * its figures. Only a revisit candidate, which A did not recognize now, passes null.
+ */
+export function priorRecognitionFor(issue: TrialMemory['issues'][number] | undefined, id: string,
+  current: Readonly<{ gap: V41GapKind; figures: readonly FigureId[] }> | null): V41PriorRecognition {
+  const previous = issue?.latestRecognition ?? null;
+  const resolution = issue?.resolution;
+  const basis: V41PriorBasis = !issue ? 'new_issue'
+    : previous?.status === 'resolved' || resolution && (!previous || previous.turn < resolution.turn) ? 'resolved'
+    : !previous ? 'unrecorded'
+    : previous.gap === 'undetermined' ? 'undetermined'
+    : !current ? 'gap'
+    : !previous.figures.length || !current.figures.length ? 'target_unconfirmed'
+    : !sameFigures(previous.figures, current.figures) ? 'different_target'
+    : current.gap === 'undetermined' ? 'now_undetermined' : 'gap';
+  const now = current?.gap ?? 'not_recognized';
+  const transition: readonly V41Evaluation['transition'][] = !current ? ['not_applicable']
+    : basis === 'gap' ? comparable
+    : basis === 'unrecorded' || basis === 'target_unconfirmed' || basis === 'now_undetermined' ? ['unknown'] : ['not_applicable'];
+  return { id, basis, previous, now, allowed: { progress: current ? progressWithExchange : ['not_applicable'], transition } };
 }
 
 function readHandling(value: unknown, decide: readonly string[]): VisualSelectionTrace['handling'] {
@@ -273,7 +320,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     issues: prior.issues.map(issue => ({ id: issue.id, point: issue.point, figures: issue.figures,
       gap: v41 && issue.gap?.gapLabel === 'undetermined' ? { ...issue.gap, origin: 'undetermined' } : issue.gap,
       status: issueStatus(issue, prior.naming), evidence: issue.evidence,
-      ...(v41 ? { lastAiAttempt: lastAiAttempt(issue), evaluations: issue.evaluations ?? [] } : { aiHoldUsed: aiHoldUsed(issue) }),
+      ...(v41 ? { lastAiAttempt: lastAiAttempt(issue), evaluations: (issue.evaluations ?? []).map(pastEvaluation) } : { aiHoldUsed: aiHoldUsed(issue) }),
       attempts: issue.attempts, resolution: issue.resolution })),
     evidence: { quotes: evidence.quotes },
   };
@@ -697,12 +744,21 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
 
     const neutralDecision = prepareSelection();
     if (!v41 || !reasons.length) return neutralDecision;
-    const request = textRequest(recognized, { evaluate });
+    // Only B receives the previous recognitions. C keeps its existing material.
+    // A decided issue always has A's own row now; a missing row is a broken structure, not an issue without exchange.
+    const priorRecognitions = evaluate.map(id => {
+      const previous = prior.issues.find(i => i.id === id);
+      if (canRevisit) return priorRecognitionFor(previous, id, null);
+      const subject = issues.find(i => i.subject.id === id)?.subject, gap = first.trace.gaps.find(g => g.issueId === id)?.gap;
+      return subject && gap ? priorRecognitionFor(previous, id, { gap, figures: subject.figures }) : fail();
+    });
+    const allowed = new Map(priorRecognitions.map(row => [row.id, row.allowed] as const));
+    const request = textRequest(recognized, { evaluate, priorRecognitions });
     const trace = { ...notEvaluated, evaluate, inputBudget: request.inputBudget };
     return { ...neutralDecision, evaluation: {
       request,
       decode(raw) {
-        const evaluations = readV41Evaluations(parseResponse(raw).evaluations, evaluate);
+        const evaluations = readV41Evaluations(parseResponse(raw).evaluations, evaluate, allowed);
         return prepareSelection({ ...trace, status: 'ok', evaluations });
       },
       unavailable: fallbackReason => ({ ...first, trace: { ...first.trace,

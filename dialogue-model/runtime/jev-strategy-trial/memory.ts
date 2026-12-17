@@ -5,7 +5,7 @@ import type { EvidenceIssue, QuoteId, VerifiedQa } from './evidence.ts';
 import { currentNamingAgreement, emptyNamingLedger } from './naming.ts';
 import type { NamingLedger } from './naming.ts';
 import type { V38Judgment } from './transition-v38.ts';
-import type { V41Evaluation } from './visual-contract.ts';
+import type { V41Evaluation, V41SavedRecognition } from './visual-contract.ts';
 
 export type TrialOrigin =
   | Readonly<{ kind: 'ai' }>
@@ -50,6 +50,8 @@ export type SavedEvaluation = V41Evaluation & Readonly<{
 }>;
 export type TrialIssue = EvidenceIssue & Readonly<{
   evaluations?: readonly SavedEvaluation[];
+  /** v41: A's latest recognition of this issue. Turns where A did not recognize it leave it unchanged. */
+  latestRecognition?: V41SavedRecognition;
   targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
   adjustments?: readonly V38Judgment[];
@@ -65,6 +67,7 @@ export type TrialMemory = Readonly<{
 }>;
 export type TrialUpdates = Readonly<{
   evaluations?: readonly (V41Evaluation & { turn: number })[];
+  recognitions?: readonly (V41SavedRecognition & Readonly<{ issueId: string }>)[];
   targetCorrections?: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[]; turn: number }>[];
   adjustments?: readonly V38Judgment[];
   newIssues?: readonly (EvidenceIssue & Readonly<{ gap?: IssueGap }>)[];
@@ -138,6 +141,10 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
           turn: correction.turn, before: Object.freeze([...issue.figures]), after, evidence,
         })]) };
     });
+  }
+  for (const { issueId, ...saved } of updates.recognitions ?? []) {
+    update(issueId, () => ({ latestRecognition: Object.freeze({ ...saved,
+      figures: Object.freeze([...saved.figures]), evidence: Object.freeze([...saved.evidence]) }) }));
   }
   // Pair only a previously published action, before appending the actions of this publication.
   for (const row of updates.evaluations ?? []) {

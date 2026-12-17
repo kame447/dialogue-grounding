@@ -33,8 +33,9 @@ test('v41 recognizes a gap, selects a strategy and reuses all three decisions af
   const generate = proxy.participantUsageGeneration.bind(proxy);
   const phases: string[] = [];
   let beforeGeneration: ReturnType<typeof h.snapshot> | undefined;
-  const evaluation = { progress: 'partial', transition: 'unchanged', partnerContinuation: 'unknown',
-    ownExplanationChange: 'high', continuation: 'medium', benefitElsewhere: 'low', namingImpact: 'hindered' };
+  // A first finds this gap now, so B has no earlier recognition to compare with.
+  const evaluation = { progress: 'partial', transition: 'not_applicable', partnerContinuation: 'unknown',
+    continuation: 'medium', benefitElsewhere: 'low', namingImpact: 'hindered' };
   proxy.participantUsageGeneration = async (payload: any, expected: string, service: any) => {
     phases.push(service.phase);
     if (service.phase === 'generation') beforeGeneration ??= h.snapshot(cookie);

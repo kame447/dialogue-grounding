@@ -1,9 +1,9 @@
-import type { V41Evaluation, VisualDecisionRequest } from '../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { V41Evaluation, V41PriorRecognition, VisualDecisionRequest } from '../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { stagedDecision as splitV40 } from './v40-staged-decision.ts';
 
 type Fixture = Record<string, unknown>;
 export const evaluation: Omit<V41Evaluation, 'id'> = {
-  progress: 'partial', transition: 'narrowed', partnerContinuation: 'high', ownExplanationChange: 'medium',
+  progress: 'partial', transition: 'narrowed', partnerContinuation: 'high',
   continuation: 'unknown', benefitElsewhere: 'low', namingImpact: 'partly_hindered',
 };
 
@@ -21,11 +21,20 @@ export function stageRows<T>(messages: VisualDecisionRequest['messages'], key: s
   return result;
 }
 
+/** The default answer stays inside each row's offered comparison cases; an explicit assess is sent unchanged. */
+function withinAllowed(row: Omit<V41Evaluation, 'id'>, allowed?: V41PriorRecognition['allowed']): Omit<V41Evaluation, 'id'> {
+  if (!allowed) return row;
+  return { ...row, progress: allowed.progress.includes(row.progress) ? row.progress : allowed.progress[0],
+    transition: allowed.transition.includes(row.transition) ? row.transition : allowed.transition[0] };
+}
+
 /** Use the offered IDs, including previously untouched issues evaluated at a boundary. */
 export function stagedDecision(request: Pick<VisualDecisionRequest, 'stage' | 'messages'>, fixture: Fixture,
-  assess: (id: string, index: number) => Omit<V41Evaluation, 'id'> = () => evaluation) {
+  assess?: (id: string, index: number) => Omit<V41Evaluation, 'id'>) {
   if (request.stage === 'evaluation') {
-    return { evaluations: stageRows<string>(request.messages, 'evaluate').map((id, i) => ({ id, ...assess(id, i) })) };
+    const allowed = new Map(stageRows<V41PriorRecognition>(request.messages, 'priorRecognitions').map(row => [row.id, row.allowed]));
+    return { evaluations: stageRows<string>(request.messages, 'evaluate').map((id, i) =>
+      ({ id, ...(assess ? assess(id, i) : withinAllowed(evaluation, allowed.get(id))) })) };
   }
   const result = splitV40(request, fixture);
   if (request.stage === 'recognition') return result;

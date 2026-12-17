@@ -2,7 +2,7 @@ import { createWorkerParticipantRuntime, resolveWorkerV40, resolveWorkerV41, typ
 import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../../observation/initial-observation-generation.ts';
 import { ParticipantUsageLedger, type ParticipantUsageSnapshot } from '../../web/participant-usage.ts';
 import { TERRA_TIER_PRE_PUBLICATION_FAST_V1 } from '../../web/terra-service-tier.ts';
-import { V40_PARTICIPANT_PROFILE, V41_PARTICIPANT_PROFILE, type V41Evaluation } from '../../jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V41_PARTICIPANT_PROFILE, type V41Evaluation, type V41PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
 import { mechanismBoard, VALIDATION_SLOTS, type ValidationScene } from '../v40-vision-validation/cases.ts';
 import { runCasePair } from '../v40-vision-validation/run-cases.ts';
 import { visualStage } from '../v40-vision-validation/transport.ts';
@@ -27,9 +27,12 @@ export function recognize(focus: string, turn: { turn: number; text: string }, g
 }
 
 export function evaluate(messages: Capture['messages']) {
+  // Stay inside the comparison cases B is offered for each issue.
+  const allowed = new Map(material<V41PriorRecognition>(messages, 'priorRecognitions').map(row => [row.id, row.allowed]));
+  const pick = <T extends string>(wanted: T, options?: readonly T[]) => !options || options.includes(wanted) ? wanted : options[0];
   return { evaluations: material<string>(messages, 'evaluate').map((id): V41Evaluation => ({
-    id, progress: 'partial', transition: 'narrowed', partnerContinuation: 'high', ownExplanationChange: 'medium',
-    continuation: 'unknown', benefitElsewhere: 'low', namingImpact: 'partly_hindered',
+    id, progress: pick('partial', allowed.get(id)?.progress), transition: pick('narrowed', allowed.get(id)?.transition),
+    partnerContinuation: 'high', continuation: 'unknown', benefitElsewhere: 'low', namingImpact: 'partly_hindered',
   })) };
 }
 

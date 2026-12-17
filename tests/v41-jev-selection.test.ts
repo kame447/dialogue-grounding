@@ -45,7 +45,7 @@ function mock(choices: Record<string, string> = {}) {
 }
 
 const evaluation = (id: string) => ({ id, progress: 'partial', transition: 'narrowed', partnerContinuation: 'unknown',
-  ownExplanationChange: 'medium', continuation: 'low', benefitElsewhere: 'high', namingImpact: 'can_proceed' });
+  continuation: 'low', benefitElsewhere: 'high', namingImpact: 'can_proceed' });
 const base = { evaluate: ['a'], decide: ['a'], revisitCandidates: ['b', 'c'], evaluations: [evaluation('a')] };
 const messages = (state: object): Capture['messages'] => [
   { role: 'system', content: V41_SELECTION_INSTRUCTIONS }, ...splitTerraFixedMaterial(state),

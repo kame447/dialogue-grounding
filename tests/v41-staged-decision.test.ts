@@ -84,8 +84,9 @@ test('ordinary questions, acknowledgment and naming alone do not trigger B or C'
 
 test('A distinguishes an undetermined response from a gap, B evaluates only active IDs and C receives every field', async () => {
   const fixture = { gaps: [gap(1), { ...gap(1), gap: 'explicit', discrepancy: '角の数が違う' }] };
-  const rows = [evaluation, { ...evaluation, progress: 'none', transition: 'widened', partnerContinuation: 'unknown',
-    ownExplanationChange: 'low', continuation: 'high', benefitElsewhere: 'medium', namingImpact: 'hindered' }] as const;
+  // Both issues are new at this turn, so there is no earlier recognition to compare with.
+  const rows = [{ ...evaluation, transition: 'not_applicable' }, { ...evaluation, progress: 'none', transition: 'not_applicable',
+    partnerContinuation: 'unknown', continuation: 'high', benefitElsewhere: 'medium', namingImpact: 'hindered' }] as const;
   const options = { prior: waiting, index: 1, assess: (_: string, i: number) => rows[i] };
   const first = await run(fixture, options);
   const other = await run(fixture, { ...options, strategy: 'repair-first' });
@@ -128,7 +129,7 @@ test('only a boundary evaluates untouched work, with no mandatory handling for a
     { prior: waiting, index: 1 })).stages, ['recognition']);
 });
 
-test('B requires all seven categorical values and exactly one row per offered ID, with nothing excerpted', () => {
+test('B requires all six categorical values and exactly one row per offered ID, with nothing excerpted', () => {
   const prepared = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(0),
     own, observationMemo, prior: createTrialMemory(), previousAttention: null });
   const fixture = { ...base, gaps: Array.from({ length: 5 }, (_, i) => ({ ...gap(), discrepancy: '判断材料'.repeat(100) + i })) };
@@ -136,8 +137,8 @@ test('B requires all seven categorical values and exactly one row per offered ID
   const ids = stageRows<string>(B.request.messages, 'evaluate');
   assert.equal(ids.length, 5);
   const rows = ids.map((id, i) => ({ id, ...evaluation,
-    progress: ['advanced', 'partial', 'none', 'unknown', 'not_applicable'][i],
-    transition: ['narrowed', 'unchanged', 'widened', 'unknown', 'not_applicable'][i],
+    progress: ['advanced', 'partial', 'none', 'unknown', 'unknown'][i],
+    transition: 'not_applicable',
     namingImpact: ['can_proceed', 'partly_hindered', 'hindered', 'unknown', 'unknown'][i] }));
   for (const field of Object.keys(evaluation)) {
     for (const bad of ['invalid', undefined]) {
@@ -246,8 +247,9 @@ test('long material preserves D instructions and examples even when issue eviden
 test('two repair pairs without progress never force a movement or override the next selection', async () => {
   let prior = createTrialMemory();
   for (let index = 0; index < 4; index++) {
-    const result = await run({ gaps: [{ ...gap(index, prior.issues[0]?.id), action: 'repair_now' }] }, {
-      index, prior, assess: () => ({ ...evaluation, progress: 'none', transition: 'unchanged', benefitElsewhere: 'high' }) });
+    const result = await run({ gaps: [{ ...gap(index, prior.issues[0]?.id), gap: 'explicit', action: 'repair_now' }] }, {
+      index, prior, assess: () => ({ ...evaluation, progress: 'none', transition: index ? 'unchanged' : 'not_applicable',
+        benefitElsewhere: 'high' }) });
     assert.equal(result.execution.issues[0].action.kind, 'repair_now');
     assert.equal(result.execution.root.kind, 'stay');
     if (index === 3) assert.deepEqual(material(result.calls[2]).issues[0].evaluations.map((e: Row) => e.attempt),

@@ -63,7 +63,7 @@ test('A sends the current recognition material without strategy history or past 
   assert.equal(JSON.stringify(prior), before);
 });
 
-test('B and C keep the full history in the original field order and stay byte-identical to ffed53b9', () => {
+test('B and C keep the full history in the original field order; only the B six-item change alters their bytes', () => {
   const { A, B, C } = stages();
   for (const request of [B, C]) {
     const [issue] = stageRows<Row>(request.messages, 'issues');
@@ -72,9 +72,10 @@ test('B and C keep the full history in the original field order and stay byte-id
   }
   assert.deepEqual(stageRows<string>(B.messages, 'evaluate'), ['beak']);
   assert.deepEqual(stageRows<string>(C.messages, 'decide'), ['beak']);
-  // Request digests captured from ffed53b9 with this fixture. Only A changes.
-  assert.equal(sha(B), '4da82afe4b224052cf9156ba4d6ac5ddabb603963c2c06e11f995f1e77d10b67');
-  assert.equal(sha(C), 'b441e5ca0950b8e7b3f5cc9f34f3e25fd482873d0d6aa68d4ce064d170c96469');
+  // ffed53b9/1218996a gave B 4da82afe… and C b441e5ca… with this fixture. The B change (six items, priorRecognitions)
+  // alters both; tests/v41-b-evaluation.test.ts proves the old digests return when only those parts are put back.
+  assert.equal(sha(B), '3b0ce6793dd2be9d2b88f61b88935753fe1c75cfa3e41ae940e1a16829a658c7');
+  assert.equal(sha(C), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
   assert.equal(sha(A), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
 });
@@ -156,15 +157,17 @@ test('a dialogue over 36,000 characters reaches A in full, without history and w
   }
 });
 
-test('requests within the old budget are byte-identical to 3839ea57', () => {
+test('requests within the old budget match 3839ea57 except for the B six-item change', () => {
   const { memory, response, publicTurns: turns } = historyScene();
   const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns,
     previousAttention: { mode: 'single', figures: [a], center: a } });
   const B = prepared.decode(JSON.stringify(stagedDecision(prepared.request, response))).evaluation!;
   const C = B.decode(JSON.stringify(stagedDecision(B.request, response))).request!;
-  // Captured at 3839ea57 (and ffed53b9) for this scene, where it fit the 36,000-character budget.
-  assert.equal(sha(B.request), 'd80ee7bff156311179e025afe83009363f213ef425676b3cc8a56a43cd123142');
-  assert.equal(sha(C), 'f444db63f71620b852b81c7955150adf7c6e3cb9a0e740d26bc6ea030ad7cd81');
+  // 3839ea57 (and ffed53b9) gave B d80ee7bf… and C f444db63… for this scene, where it fit the 36,000-character budget.
+  // Only the B change (six items, priorRecognitions; exp/v41-b-evaluation-r2) alters them, as the substitution test in
+  // tests/v41-b-evaluation.test.ts shows for the same request builder.
+  assert.equal(sha(B.request), '8bae1e4def8bdd803e079e0b3cd6bdf9e3c33633d31038f6fbaed2076c83f706');
+  assert.equal(sha(C), '3299e47c2f650c1dabfbfb092192369379e688ed43c889726b6b8b70a583ea5a');
 });
 
 test('F4: a quote A used from turn 3 of 91 resolves to its public text in A, B and C', () => {

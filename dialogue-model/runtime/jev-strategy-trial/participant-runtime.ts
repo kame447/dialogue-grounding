@@ -170,6 +170,13 @@ export function validateV41Record(value: unknown, strategy: unknown, pin: V41Pin
 // These rows are sent back to the model. Accept only the same fields and values as the B decoder.
 function validateV41History(trial: TrialTurnState) {
   for (const issue of trial.memory.issues) {
+    const seen = issue.latestRecognition;
+    const view = (value: unknown) => typeof value === 'string' && value.length <= 8000 && value.trim() !== '';
+    if (seen !== undefined && (!exact(seen, ['turn', 'gap', 'status', 'figures', 'quoteId', 'evidence', 'ownView', 'partnerView',
+      'discrepancy']) || !positive(seen.turn) || seen.turn >= trial.turn || !['explicit', 'suspected', 'undetermined'].includes(seen.gap) ||
+      !['open', 'resolved'].includes(seen.status) || !Array.isArray(seen.figures) || !Array.isArray(seen.evidence) ||
+      ![seen.quoteId, ...seen.figures, ...seen.evidence].every(id => typeof id === 'string') ||
+      ![seen.ownView, seen.partnerView, seen.discrepancy].every(view))) return invalid();
     const rows = issue.evaluations;
     if (rows === undefined) continue;
     if (!Array.isArray(rows) || rows.length > 2) return invalid();
@@ -1230,7 +1237,9 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           !trial.memory.naming.withdrawals.every(w => turn(w.turn) && trial.memory.naming.agreements.some(a => isDeepStrictEqual(a, w.agreement))) ||
           !trial.memory.issues.every(issue => issue.figures.every(id => slots.includes(id)) && issue.evidence.every(quote) &&
             issue.attempts.every(attempt => turn(attempt.turn) && attempt.evidence.every(quote)) &&
-            (issue.resolution === null || turn(issue.resolution.turn) && issue.resolution.evidence.every(quote))) ||
+            (issue.resolution === null || turn(issue.resolution.turn) && issue.resolution.evidence.every(quote)) &&
+            (issue.latestRecognition === undefined || issue.latestRecognition.figures.every(id => slots.includes(id)) &&
+              [issue.latestRecognition.quoteId, ...issue.latestRecognition.evidence].every(quote))) ||
           !trial.publicTopics.every(topic => quote(topic.quoteId))) invalid();
     }
     if (!isDeepStrictEqual(saved.ledger, projectLedger(trial))) invalid();

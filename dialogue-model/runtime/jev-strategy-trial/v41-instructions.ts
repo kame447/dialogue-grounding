@@ -247,17 +247,22 @@ const outlook = 'high|medium|low|unknown';
 export const V41_EVALUATION_SHAPE = {
   evaluations: [{ id: 'evaluate にある論点 ID', progress: 'advanced|partial|none|unknown|not_applicable',
     transition: 'narrowed|unchanged|widened|unknown|not_applicable',
-    partnerContinuation: outlook, ownExplanationChange: outlook, continuation: outlook, benefitElsewhere: outlook,
+    partnerContinuation: outlook, continuation: outlook, benefitElsewhere: outlook,
     namingImpact: 'can_proceed|partly_hindered|hindered|unknown' }],
 } as const;
-const evaluationFields = '順に progress（進んだ・一部進んだ・進んでいない）、transition（縮小・不変・拡大）、partnerContinuation（相手の補足）、ownExplanationChange（自分の説明変更）、continuation（継続）、benefitElsewhere（別作業の利益）、namingImpact（進められる・一部支障・支障あり）。high・medium・low は高・中・低、unknown は判断不能。今回その論点へのやり取りがなければ progress と transition は not_applicable。';
+const evaluationFields = '順に progress（進んだ・一部進んだ・進んでいない）、transition（縮小・不変・拡大）、partnerContinuation（相手の補足）、continuation（継続）、benefitElsewhere（別作業の利益）、namingImpact（進められる・一部支障・支障あり）。high・medium・low は高・中・低、unknown は判断不能。今回その論点へのやり取りがなければ progress と transition は not_applicable。';
+
+// B answers six of the agreed L170–176 rows. The row on changing one's own explanation is a means for D, not B.
+export const V41_EVALUATION_QUESTIONS = V41_QUESTIONS.split('\n').filter(line => !line.startsWith('| 自分の説明 |')).join('\n');
 
 export const V41_EVALUATION_INSTRUCTIONS = [
   shared, privateMaterial,
-  'あなたは同じ参加者の進展状況と見込みを評価する段階です。公開対話と認定済みの内容（recognized）から evaluate の各論点について以下の7項目に独立に答えてください。各 ID に一行ずつ出し、方略選択や発話生成は行いません。',
-  V41_QUESTIONS, evaluationFields,
+  'あなたは同じ参加者の進展状況と見込みを評価する段階です。公開対話と認定済みの内容（recognized）から evaluate の各論点について以下の6項目に独立に答えてください。各 ID に一行ずつ出し、方略選択や発話生成は行いません。画像を見直したり認定をやり直したりせず、recognized の観察結果と認定結果、公開対話を用いてください。自分から質問するか、どう説明するかといった手段は評価しません。',
+  V41_EVALUATION_QUESTIONS, evaluationFields,
   'namingImpact の can_proceed は、同じ図形を指していることが双方に十分共有され、認識の違いが実際に残っており、その違いを解消しなくても共同命名を進められる積極的な根拠が公開対話または認定済みの内容にある場合だけに使う。その違いによって対象を取り違える可能性がある場合や、呼び名を決めるためにその違いを解消する必要がある場合は partly_hindered または hindered とする。命名への支障を確認できていないこと、修復が難しいこと、認定が未確定であることだけを can_proceed の根拠にせず、判断できなければ unknown とする。',
-  'issues の lastAiAttempt はその論点で最後に実行した AI の対応と手番です。その対応と今回の返答を対にして実際の進展とずれの推移を評価してください。過去の evaluations はその時点の評価です。undetermined は認識のずれを認定していない論点です。',
+  'progress は今回のやり取りで相互理解が進んだかを評価する。判断が未確定だった点について一致か食い違いかが分かったことと、ずれが小さくなったことを区別する。',
+  'priorRecognitions は evaluate の各論点について、今回の相手の発話より前の最新の認定（previous：その時点の手番、ずれの種類、対象の図形、自分と相手の見え方、食い違いの内容、根拠）と、今回 recognized.gaps にあるその論点のずれの種類（now。やり取りがなければ not_recognized）を示す。transition は同じ論点 ID の previous と今回の recognized.gaps を比べる。basis=gap（以前も今回も、同じ論点・同じ対象に explicit か suspected のずれ）の場合だけ narrowed・unchanged・widened を使い、比較に必要な根拠が足りなければ unknown とする。以前の認定が記録されていない旧記録（unrecorded）は起点を補わず、以前か今回の対象の図形が空で同じ対象か確かめられない場合（target_unconfirmed）と、以前はずれがあり今回は判断が未確定の場合（now_undetermined）も含めて unknown だけを使う。以前にずれがなかった・解消していた（resolved）、以前は判断が未確定だった（undetermined）、新規の論点（new_issue）、以前の認定と対象が異なる（different_target）、今回その論点のやり取りがない（now=not_recognized）場合は not_applicable。初めてずれが分かったことを widened としない。対象の図形が空であることを同じ対象の根拠にしない。論点が省略されたことや命名で扱われたことを、ずれがない・解消したという根拠にしない。異なる論点や対象とは比べない。progress と transition は各行の allowed にある値だけを使う。',
+  'issues の gap は起票時の記録、過去の evaluations はその時点の評価であり、どちらも最新の認定の代わりにしない。issues の lastAiAttempt はその論点で最後に実行した AI の対応と手番です。その対応と今回の返答を対にして実際の進展を評価してください。undetermined は認識のずれを認定していない論点です。',
   jsonOnly, JSON.stringify(V41_EVALUATION_SHAPE),
 ].join('\n');
 
