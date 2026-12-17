@@ -16,7 +16,27 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
     assert.equal(prompt.includes(instructions.V41_QUESTIONS), prompt === B);
     assert.doesNotMatch(prompt, /同じ論点でAI主導の hold は一回まで/);
   }
-  assert.ok(A.includes(section(49, 51)) && A.includes(section(73, 75)));
+  // A only recognizes the current state: no P1–P5 or criteria lines, no partner-continuation or repair-timing judgment.
+  const strategyLines = [instructions.V41_CRITERIA, instructions.V41_P1, instructions.V41_P2, instructions.V41_P3,
+    instructions.V41_P4, instructions.V41_P5, instructions.V41_QUESTIONS].flatMap(s => s.split('\n').slice(1)).filter(Boolean);
+  for (const line of strategyLines) assert.ok(!A.includes(line), line);
+  assert.doesNotMatch(A, /後の段階で対応を選ぶ場面|背景のずれを理由に介入|今すぐ返答が必要かどうか|応答を求められていて判断が未確定/u);
+  for (const text of ['ずれなし：現在の相互理解に問題が認められない。まだ共同作業に必要な情報を得ていない通常の情報交換も含む。',
+    '判断未確定：相手が提示した対象・特徴・見立てと自分の認識が一致するか食い違うか、現時点では判断できない。',
+    'の食い違いが確認できる、または具体的な根拠から疑われる。', '食い違いを確認できないことだけを理由にずれなしとしない。通常の情報不足と判断未確定を区別する。',
+    'gap の種類は公開対話の根拠から今回の時点の状態に更新する。', '修復が必要か、いつ扱うか、相手が補足しそうかも判断せず',
+    '人が主導した保留・移行は humanLed']) assert.ok(A.includes(text), text);
+  // The JSON contract is unchanged: explicit/suspected are both gaps, undetermined is separate, no issue means no row.
+  assert.equal(instructions.V41_RECOGNITION_SHAPE.gaps[0].gap, 'explicit|suspected|undetermined');
+  assert.ok(A.includes(JSON.stringify(instructions.V41_RECOGNITION_SHAPE)));
+  assert.ok(A.includes(instructions.V41_SAME_LIKE));
+  // B, C, D and their generation lines are byte-identical to ffed53b9.
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  assert.equal(digest(B), '113986bc0e18e797637df620242e2801ed93f7fedf6e1f17fffe012203776ecf');
+  assert.equal(digest(C), '096021731e3ee3e16fb896145fe5659dcb1cc9ba279572b10a9a50df9aaca025');
+  assert.equal(digest(D), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
+  assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
+  assert.notEqual(digest(A), '68257f692cbad8440459977eb74092884cdb319c790166738d506bb02adc1e51');
   assert.ok(C.includes(instructions.V41_AGREED_INSTRUCTIONS));
   assert.deepEqual(lines, { repair_now: section(53, 55), revisit: section(68, 70), hold: section(77),
     carry: section(108), practical: section(115) });

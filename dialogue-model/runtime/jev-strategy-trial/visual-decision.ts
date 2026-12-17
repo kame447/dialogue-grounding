@@ -222,12 +222,32 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     (issue.figures.some(id => currentFocus.has(id)) || issue.evidence.some(q => evidence.quotes[q]?.turn === publicTurns.at(-2)?.turn) ||
       issue.figures.some(id => { const name = currentNamingAgreement(prior.naming, id)?.proposal.name; return !!name && currentText.includes(name); })))
     .map(issue => issue.id);
-  const budget = fitStructuredInput(JSON.stringify(material), {
+  // v41 A recognizes the current state only. Strategy history and past B evaluations stay in memory and go to B/C.
+  type History = { lastAiAttempt?: unknown; evaluations?: unknown; attempts?: unknown };
+  const recognitionMaterial = v41 ? { ...material, issues: material.issues.map(issue => {
+    const { lastAiAttempt: _last, evaluations: _evaluations, attempts: _attempts, ...rest } = issue as typeof issue & History;
+    return rest;
+  }) } : material;
+  const budget = fitStructuredInput(JSON.stringify(recognitionMaterial), {
     maxChars: input.maxChars ?? 36_000, focusText: currentText + '\n' + relatedIssueIds.join('\n'),
     preserveKeys: ['task', 'ownFigures', 'currentHuman', 'latestAi', 'naming', 'previousAttention', 'previousDestination'],
   });
   const projected = JSON.parse(budget.state) as Partial<typeof material>;
   const offered = budget.state;
+  // B/C see the same issues and quotes A was offered, plus each issue's history in the original field order.
+  // textRequest applies its own budget to this projection.
+  const downstream: Partial<typeof material> = !v41 || !projected.issues ? projected : (() => {
+    const quotes: Record<string, unknown> = { ...projected.evidence?.quotes };
+    const issues = projected.issues.map(({ resolution, ...issue }) => {
+      const full = prior.issues.find(row => row.id === issue.id);
+      if (!full) return { ...issue, resolution };
+      const history = { lastAiAttempt: lastAiAttempt(full), evaluations: full.evaluations ?? [], attempts: full.attempts };
+      for (const id of JSON.stringify(history).match(/q_\d+_\d+_\d+/gu) ?? [])
+        if (!Object.hasOwn(quotes, id) && Object.hasOwn(evidence.quotes, id)) quotes[id] = evidence.quotes[id as QuoteId];
+      return { ...issue, ...history, resolution };
+    });
+    return { ...projected, issues, ...(projected.evidence && { evidence: { ...projected.evidence, quotes } }) } as Partial<typeof material>;
+  })();
   const request: VisualDecisionRequest = {
     version, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
     messages: [
@@ -497,7 +517,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         rejectedNaming: decodedNaming.rejected, references, ...(evaluation && { evaluation }), selection } };
   }
   function textRequest(recognized: Row, targets: Row, evaluations?: readonly V41Evaluation[]): VisualDecisionRequest {
-    const { task, currentHuman, latestAi, publicTurns, issues, naming, evidence } = projected;
+    const { task, currentHuman, latestAi, publicTurns, issues, naming, evidence } = downstream;
     // Reserve space for every B row before reducing the other material. Never excerpt an evaluation.
     const fixed = v41 ? { ...targets, ...(evaluations && { evaluations }) } : {};
     const extra = v41 ? JSON.stringify(fixed).length - 1 : 0;
@@ -534,7 +554,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         parentCoverage.push({ issueId, decision: 'covered' });
     }
     const touched = new Set([...issues.map(i => i.subject.id), ...parentCoverage.map(c => c.issueId)]);
-    const revisitCandidates = (projected.issues ?? []).filter(i => i.status === 'open' && !touched.has(i.id)).map(i => i.id);
+    const revisitCandidates = (downstream.issues ?? []).filter(i => i.status === 'open' && !touched.has(i.id)).map(i => i.id);
 
     // Same boundary as v39. Only an unspecified or delegated human move can give way to a revisit.
     const latestAiTurn = evidence.latestAi ? evidence.quotes[evidence.latestAi]?.turn ?? 0 : 0;

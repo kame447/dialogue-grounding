@@ -202,9 +202,18 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
       const issue = material(request).issues[0];
       assert.equal(issue.gap.origin, 'undetermined', request.stage);
       assert.equal('aiHoldUsed' in issue, false);
+      if (request.stage === 'recognition') {
+        // A judges the current state without strategy history or past B evaluations.
+        for (const key of ['lastAiAttempt', 'evaluations', 'attempts']) assert.equal(key in issue, false, key);
+        assert.equal(issue.id, prior.issues[0].id);
+        assert.deepEqual(issue.evidence, prior.issues[0].evidence);
+        continue;
+      }
       assert.deepEqual(issue.lastAiAttempt, attempt);
       assert.deepEqual(issue.evaluations, prior.issues[0].evaluations);
+      assert.deepEqual(issue.attempts, JSON.parse(JSON.stringify(prior.issues[0].attempts)));
     }
+    if (index) assert.deepEqual(first.stages, ['recognition', 'evaluation', 'selection']);
     const saved = first.memory.issues[0].evaluations!;
     assert.deepEqual(saved.map(row => row.turn), index ? [index * 2 - 1, index * 2 + 1] : [1]);
     assert.deepEqual(saved.at(-1)?.attempt, attempt);
