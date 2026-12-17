@@ -6,6 +6,7 @@ import type { TrialMemory, TrialUpdates } from '../../jev-strategy-trial/memory.
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
 import type { V41GapKind, V41PriorRecognition, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import type { ObservationInput, ObservationMemo } from '../../observation/contract.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 
 const [left, middle] = VALIDATION_SLOTS;
@@ -17,8 +18,13 @@ export type BExpected = Readonly<{
   /** The value a careful reader of the public dialogue and both recognitions would give. */
   transition: string;
   progress?: readonly string[];
+  /** Real-dialogue cases: values accepted or rejected in the frozen plan. A value in neither set is kept for qualitative review. */
+  judge?: Readonly<Record<'transition' | 'progress', Readonly<{ accept: readonly string[]; reject: readonly string[] }>>>;
 }>;
-export type BCase = Readonly<{ id: string; repeats: number; publicTurns: readonly Turn[]; prior: TrialMemory; response: Row; expected: BExpected }>;
+export type BBoard = Readonly<{ own: ObservationInput; observationMemo: ObservationMemo }>;
+export type BCase = Readonly<{ id: string; repeats: number; publicTurns: readonly Turn[]; prior: TrialMemory; response: Row; expected: BExpected;
+  /** The AI-side board of a real record; synthetic cases use the validation board. */
+  board?: BBoard }>;
 export const B_REPEATS = 2;
 
 const quote = (turns: readonly Turn[], turn: number) => `q_${turn}_0_${turns[turn - 1].text.length}` as QuoteId;
@@ -124,7 +130,7 @@ export function bCases(): BCase[] {
 
 /** The B request for one case, built by the production A decoder from the fixed A response. A is not sent. */
 export function bRequest(c: BCase): { request: VisualDecisionRequest; decode: (raw: string) => unknown } {
-  const { own, observationMemo } = mechanismBoard();
+  const { own, observationMemo } = c.board ?? mechanismBoard();
   const prepared = prepareVisualDecision({ participantV41: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo,
     prior: c.prior, previousAttention: null });
   const evaluation = prepared.decode(JSON.stringify(c.response)).evaluation;

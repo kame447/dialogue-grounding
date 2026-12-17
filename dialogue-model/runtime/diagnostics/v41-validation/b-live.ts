@@ -15,7 +15,8 @@ import { createValidationTransport, openRemoteValidationProxy, ValidationTranspo
 import { bCases, bRequest, type BCase } from './b-scenes.ts';
 import { v41CallOptions } from './pair.ts';
 
-export const B_LIMITS = Object.freeze({ calls: 24, input: 400_000, output: 32_000, timeoutMs: 120_000,
+export type BLimits = Readonly<{ calls: number; input: number; output: number; timeoutMs: number; outputReserve: number }>;
+export const B_LIMITS: BLimits = Object.freeze({ calls: 24, input: 400_000, output: 32_000, timeoutMs: 120_000,
   /** The next call is sent only while this much output budget remains. A B reply was about 150 tokens on 2026-12-16. */
   outputReserve: 4096 });
 export const bPrivateRoot = join(homedir(), 'Research/dialogue-grounding/private-runs/v41-20261217-b');
@@ -55,14 +56,21 @@ export function prepareBCases(cases: readonly BCase[] = bCases()) {
     if (rows.length !== 1 || rows[0].basis !== c.expected.basis ||
         JSON.stringify(rows[0].allowed.transition) !== JSON.stringify(c.expected.allowedTransition)) stop('case_mismatch:' + c.id);
     const wire = JSON.stringify(request.messages);
-    if (wire.includes(c.id) || /"(?:expected|basisExpected|allowedTransition|caseId|repeats)"\s*:/u.test(wire)) stop('oracle');
+    if (wire.includes(c.id) || /"(?:expected|basisExpected|allowedTransition|caseId|repeats|judge|accept|reject)"\s*:/u.test(wire)) stop('oracle');
     return { c, ...built, id: rows[0].id, chars: wire.length, bytes: Buffer.byteLength(wire), publicTurnsChars: c.publicTurns.reduce((n, t) => n + t.text.length, 0) };
   });
 }
 
+type Verdict = 'accept' | 'reject' | 'other' | null;
+function verdict(value: string | undefined, judge: { accept: readonly string[]; reject: readonly string[] } | undefined): Verdict {
+  if (value === undefined || !judge) return null;
+  return judge.accept.includes(value) ? 'accept' : judge.reject.includes(value) ? 'reject' : 'other';
+}
+
 export async function runBCases(prepared: ReturnType<typeof prepareBCases>, send: Send, log: Log,
-  budget: { calls: () => number; output: () => number }) {
-  const summary = { calls: 0, contract: 0, transitionMatch: 0, progressMatch: 0, progressChecked: 0, failed: 0 };
+  budget: { calls: () => number; output: () => number }, limits: BLimits = B_LIMITS) {
+  const summary = { calls: 0, contract: 0, transitionMatch: 0, progressMatch: 0, progressChecked: 0, failed: 0,
+    rejected: { transition: 0, progress: 0 }, other: { transition: 0, progress: 0 } };
   const repeats = Math.max(...prepared.map(p => p.c.repeats));
   for (let repeat = 1; repeat <= repeats; repeat++) for (const p of prepared) {
     if (repeat > p.c.repeats) continue;
@@ -70,8 +78,8 @@ export async function runBCases(prepared: ReturnType<typeof prepareBCases>, send
     let sent = p.request, decoded: PreparedVisualSelection | null = null, error: string | null = null, cause: unknown = null;
     for (let attempt = 0; attempt < 2 && !decoded; attempt++) {
       // Stop rather than send a call that might not fit the remaining budget.
-      if (budget.calls() >= B_LIMITS.calls) stop('call_budget');
-      if (B_LIMITS.output - budget.output() < B_LIMITS.outputReserve) stop('output_budget_next');
+      if (budget.calls() >= limits.calls) stop('call_budget');
+      if (limits.output - budget.output() < limits.outputReserve) stop('output_budget_next');
       if (!isBRequest(sent.messages)) stop('stage_refused');
       const started = Date.now();
       const reply = await send(sent.messages);
@@ -84,15 +92,70 @@ export async function runBCases(prepared: ReturnType<typeof prepareBCases>, send
     }
     const rows = decoded?.decision.trace.evaluation?.evaluations ?? [];
     const row = rows.find(r => r.id === p.id) as V41Evaluation | undefined;
-    const transitionMatch = row ? row.transition === p.c.expected.transition : null;
-    const progressMatch = row && p.c.expected.progress ? p.c.expected.progress.includes(row.progress) : null;
+    const { judge } = p.c.expected;
+    const transitionVerdict = verdict(row?.transition, judge?.transition), progressVerdict = verdict(row?.progress, judge?.progress);
+    const transitionMatch = row ? judge ? transitionVerdict === 'accept' : row.transition === p.c.expected.transition : null;
+    const progressMatch = row && (judge || p.c.expected.progress)
+      ? judge ? progressVerdict === 'accept' : p.c.expected.progress!.includes(row.progress) : null;
     summary.contract += row ? 1 : 0;
     summary.failed += row ? 0 : 1;
     summary.transitionMatch += transitionMatch ? 1 : 0;
     if (progressMatch !== null) { summary.progressChecked++; summary.progressMatch += progressMatch ? 1 : 0; }
-    log('results.jsonl', { case: p.c.id, repeat, attempts, final: row ?? null, expected: p.c.expected, transitionMatch, progressMatch });
+    for (const [key, v] of [['transition', transitionVerdict], ['progress', progressVerdict]] as const) {
+      if (v === 'reject') summary.rejected[key]++;
+      if (v === 'other') summary.other[key]++;
+    }
+    log('results.jsonl', { case: p.c.id, repeat, attempts, final: row ?? null, expected: p.c.expected, transitionMatch, progressMatch,
+      ...(judge && { verdict: { transition: transitionVerdict, progress: progressVerdict } }) });
   }
   return summary;
+}
+
+/** One live run into a new private directory: the clean tree, the model pin, the budget ledger and the B-only gate. */
+export async function executeBLive(options: { prepared: ReturnType<typeof prepareBCases>; limits: BLimits; privateRoot: string;
+  directory: string; tree: string; price: string; plan?: object }) {
+  const { prepared, limits, privateRoot, directory, tree, price } = options;
+  if (execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim() !== tree ||
+      execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) stop('tree');
+  if (prepared.reduce((n, p) => n + p.c.repeats, 0) > limits.calls) stop('plan_budget');
+  mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
+  if (realpathSync(privateRoot) !== privateRoot) stop('private_directory');
+  const root = join(privateRoot, directory);
+  mkdirSync(root, { mode: 0o700 });
+  for (const file of ['usage.jsonl', 'requests.jsonl', 'responses.jsonl', 'results.jsonl', 'summary.json'])
+    writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
+  const log: Log = (file, row) => appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
+  log('requests.jsonl', { plan: prepared.map(p => ({ case: p.c.id, repeats: p.c.repeats, chars: p.chars, expected: p.c.expected })),
+    limits, price, tree, ...(options.plan && { frozenPlan: options.plan }) });
+  const remote = await openRemoteValidationProxy(root);
+  let ledger: ReturnType<typeof createValidationTransport> | undefined;
+  let seq = 0;
+  const started = Date.now();
+  const write = (status: string, extra: object = {}) => writeFileSync(join(root, 'summary.json'),
+    JSON.stringify({ status, tree, model: remote.model, price, limits, elapsedMs: Date.now() - started,
+      calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null, ...extra }, null, 2) + '\n', { mode: 0o600 });
+  try {
+    if (remote.model !== 'gpt-6.1-terra') stop('model');
+    ledger = createValidationTransport({ proxy: remote.proxy, expectedModel: remote.model, maxCalls: limits.calls,
+      tokenLimits: { input: limits.input, output: limits.output }, record: row => log('usage.jsonl', row) });
+    const api = ledger;
+    const send: Send = async messages => {
+      const meta = { seq: ++seq };
+      log('requests.jsonl', { ...meta, messages });
+      const reply = await api.complete({ messages }, { ...v41CallOptions('evaluation', limits.timeoutMs), stage: 'evaluation' as const });
+      log('responses.jsonl', { ...meta, ...reply });
+      if (reply.serviceTier.requested !== 'fast') stop('tier_mismatch');
+      return reply;
+    };
+    const summary = await runBCases(prepared, send, log, { calls: () => api.calls, output: () => api.usage.outputTokens }, limits);
+    write('complete', { summary });
+    console.log(JSON.stringify({ status: 'complete', summary, calls: api.calls, usage: api.usage }));
+  } catch (error) {
+    const code = error instanceof ValidationTransportError ? error.code : 'runtime_or_binding';
+    write('stopped', { code });
+    console.log(JSON.stringify({ status: 'stopped', code, calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null }));
+    process.exitCode = 1;
+  } finally { await remote.dispose(); }
 }
 
 async function main(args: string[]) {
@@ -105,48 +168,7 @@ async function main(args: string[]) {
   const [mode, directory, flag, tree] = args;
   if (args.length !== 4 || mode !== '--execute-live' || !/^b-live-\d{8}-\d{6}$/u.test(directory) ||
       flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree)) stop('explicit_mode');
-  if (execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim() !== tree ||
-      execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) stop('tree');
-  const prepared = prepareBCases();
-  if (prepared.reduce((n, p) => n + p.c.repeats, 0) > B_LIMITS.calls) stop('plan_budget');
-  mkdirSync(bPrivateRoot, { recursive: true, mode: 0o700 });
-  if (realpathSync(bPrivateRoot) !== bPrivateRoot) stop('private_directory');
-  const root = join(bPrivateRoot, directory);
-  mkdirSync(root, { mode: 0o700 });
-  for (const file of ['usage.jsonl', 'requests.jsonl', 'responses.jsonl', 'results.jsonl', 'summary.json'])
-    writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
-  const log: Log = (file, row) => appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
-  log('requests.jsonl', { plan: prepared.map(p => ({ case: p.c.id, repeats: p.c.repeats, chars: p.chars, expected: p.c.expected })),
-    limits: B_LIMITS, price: B_PRICE, tree });
-  const remote = await openRemoteValidationProxy(root);
-  let ledger: ReturnType<typeof createValidationTransport> | undefined;
-  let seq = 0;
-  const started = Date.now();
-  const write = (status: string, extra: object = {}) => writeFileSync(join(root, 'summary.json'),
-    JSON.stringify({ status, tree, model: remote.model, price: B_PRICE, limits: B_LIMITS, elapsedMs: Date.now() - started,
-      calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null, ...extra }, null, 2) + '\n', { mode: 0o600 });
-  try {
-    if (remote.model !== 'gpt-6.1-terra') stop('model');
-    ledger = createValidationTransport({ proxy: remote.proxy, expectedModel: remote.model, maxCalls: B_LIMITS.calls,
-      tokenLimits: { input: B_LIMITS.input, output: B_LIMITS.output }, record: row => log('usage.jsonl', row) });
-    const api = ledger;
-    const send: Send = async messages => {
-      const meta = { seq: ++seq };
-      log('requests.jsonl', { ...meta, messages });
-      const reply = await api.complete({ messages }, { ...v41CallOptions('evaluation', B_LIMITS.timeoutMs), stage: 'evaluation' as const });
-      log('responses.jsonl', { ...meta, ...reply });
-      if (reply.serviceTier.requested !== 'fast') stop('tier_mismatch');
-      return reply;
-    };
-    const summary = await runBCases(prepared, send, log, { calls: () => api.calls, output: () => api.usage.outputTokens });
-    write('complete', { summary });
-    console.log(JSON.stringify({ status: 'complete', summary, calls: api.calls, usage: api.usage }));
-  } catch (error) {
-    const code = error instanceof ValidationTransportError ? error.code : 'runtime_or_binding';
-    write('stopped', { code });
-    console.log(JSON.stringify({ status: 'stopped', code, calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null }));
-    process.exitCode = 1;
-  } finally { await remote.dispose(); }
+  await executeBLive({ prepared: prepareBCases(), limits: B_LIMITS, privateRoot: bPrivateRoot, directory, tree, price: B_PRICE });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
