@@ -222,32 +222,21 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     (issue.figures.some(id => currentFocus.has(id)) || issue.evidence.some(q => evidence.quotes[q]?.turn === publicTurns.at(-2)?.turn) ||
       issue.figures.some(id => { const name = currentNamingAgreement(prior.naming, id)?.proposal.name; return !!name && currentText.includes(name); })))
     .map(issue => issue.id);
-  // v41 A recognizes the current state only. Strategy history and past B evaluations stay in memory and go to B/C.
-  type History = { lastAiAttempt?: unknown; evaluations?: unknown; attempts?: unknown };
-  const recognitionMaterial = v41 ? { ...material, issues: material.issues.map(issue => {
-    const { lastAiAttempt: _last, evaluations: _evaluations, attempts: _attempts, ...rest } = issue as typeof issue & History;
-    return rest;
-  }) } : material;
-  const budget = fitStructuredInput(JSON.stringify(recognitionMaterial), {
+  // v41 A recognizes the current state from its own image and the public dialogue. Each issue offers only these fields.
+  // Strategy history, past B evaluations and the turn an AI strategy disclosed a gap stay in memory and go to B/C.
+  const recognitionMaterial = v41 ? { ...material, issues: material.issues.map(({ id, point, figures, gap, status, evidence, resolution }) => ({
+    id, point, figures, gap: gap && { origin: gap.origin, gapLabel: gap.gapLabel, targetUncertain: gap.targetUncertain, quoteId: gap.quoteId, aspect: gap.aspect },
+    status, evidence, resolution })) } : material;
+  const budgetOptions = {
     maxChars: input.maxChars ?? 36_000, focusText: currentText + '\n' + relatedIssueIds.join('\n'),
     preserveKeys: ['task', 'ownFigures', 'currentHuman', 'latestAi', 'naming', 'previousAttention', 'previousDestination'],
-  });
+  };
+  const budget = fitStructuredInput(JSON.stringify(recognitionMaterial), budgetOptions);
   const projected = JSON.parse(budget.state) as Partial<typeof material>;
   const offered = budget.state;
-  // B/C see the same issues and quotes A was offered, plus each issue's history in the original field order.
-  // textRequest applies its own budget to this projection.
-  const downstream: Partial<typeof material> = !v41 || !projected.issues ? projected : (() => {
-    const quotes: Record<string, unknown> = { ...projected.evidence?.quotes };
-    const issues = projected.issues.map(({ resolution, ...issue }) => {
-      const full = prior.issues.find(row => row.id === issue.id);
-      if (!full) return { ...issue, resolution };
-      const history = { lastAiAttempt: lastAiAttempt(full), evaluations: full.evaluations ?? [], attempts: full.attempts };
-      for (const id of JSON.stringify(history).match(/q_\d+_\d+_\d+/gu) ?? [])
-        if (!Object.hasOwn(quotes, id) && Object.hasOwn(evidence.quotes, id)) quotes[id] = evidence.quotes[id as QuoteId];
-      return { ...issue, ...history, resolution };
-    });
-    return { ...projected, issues, ...(projected.evidence && { evidence: { ...projected.evidence, quotes } }) } as Partial<typeof material>;
-  })();
+  // B/C keep the ffed53b9 projection of the full material, including history, under the same budget.
+  // A's responses, and the B/C choices merged into them, are still validated against what A was offered.
+  const downstream = v41 ? JSON.parse(fitStructuredInput(JSON.stringify(material), budgetOptions).state) as Partial<typeof material> : projected;
   const request: VisualDecisionRequest = {
     version, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
     messages: [
