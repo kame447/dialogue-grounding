@@ -28,8 +28,12 @@ export type RealCase = {
   previous: View & { turn: number };
   current: View & { status: 'open' | 'resolved'; observations: string[] };
   expected: { basis: V41PriorRecognition['basis']; allowedTransition: string[]; transition: Judge; progress: Judge } | null;
+  /** Frozen plan: SHA-256 of the exact B messages rebuilt from this case. Required before any call. */
+  requestSha256?: string;
 };
-export type RealSource = { path: string; sha256: string; trialIndex: number | null; recordId: string; board: 'restore_v41' | 'scatter_v2' };
+export type RealSource = { path: string; sha256: string; trialIndex: number | null; recordId: string; board: 'restore_v41' | 'scatter_v2';
+  /** Frozen plan: SHA-256 of the restored AI-side PNG. Required before any call. */
+  boardSha256?: string };
 export type RealPlan = { version: 'v41_b_real_cases_v1'; sources: Record<string, RealSource>; cases: RealCase[] };
 
 const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
@@ -91,13 +95,18 @@ export function loadRealPlan(planPath: string, planSha256: string) {
   const plan = JSON.parse(bytes.toString('utf8')) as RealPlan;
   if (plan.version !== 'v41_b_real_cases_v1') fail('plan_version');
   const records = new Map<string, { record: any; board: BBoard }>();
+  const boards: Record<string, string> = {};
   for (const [key, s] of Object.entries(plan.sources)) {
     const raw = readFileSync(s.path);
     if (sha256(raw) !== s.sha256) fail('source_hash:' + key);
     const data = JSON.parse(raw.toString('utf8'));
     const record = s.trialIndex === null ? data : data.trials[s.trialIndex].record;
     if (record.recordId !== s.recordId) fail('record_id:' + key);
-    records.set(key, { record, board: board(record, s.board) });
+    const restored = board(record, s.board);
+    const png = sha256(Buffer.from(restored.own.ownImage.base64, 'base64'));
+    if (s.boardSha256 !== undefined && s.boardSha256 !== png) fail('board_hash:' + key);
+    boards[key] = png;
+    records.set(key, { record, board: restored });
   }
   const cases: BCase[] = [];
   const routes: { id: string; evaluation: boolean }[] = [];
@@ -115,5 +124,5 @@ export function loadRealPlan(planPath: string, planSha256: string) {
       expected: { basis: e.basis, allowedTransition: e.allowedTransition, transition: e.transition.accept[0],
         judge: { transition: e.transition, progress: e.progress } } });
   }
-  return { plan, cases, routes };
+  return { plan, cases, routes, boards };
 }

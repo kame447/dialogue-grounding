@@ -93,3 +93,23 @@ test('answers are scored as accepted, rejected or left for review, and the run s
   await assert.rejects(runBCases(prepared, send, () => {}, { calls: () => 12, output: () => 0 }, B_REAL_LIMITS), /call_budget/u);
   await assert.rejects(runBCases(prepared, send, () => {}, { calls: () => 0, output: () => 16_000 - 4096 + 1 }, B_REAL_LIMITS), /output_budget_next/u);
 });
+
+test('a frozen plan pins the restored image and each rebuilt B request; any mismatch or missing pin stops before sending', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'v41-b-real-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  writeFileSync(join(dir, 'record.json'), JSON.stringify(record));
+  const source = { path: join(dir, 'record.json'), sha256: sha(JSON.stringify(record)), trialIndex: null, recordId: 'rec-synthetic', board: 'scatter_v2' as const };
+  const write = (plan: object) => { const text = JSON.stringify(plan); writeFileSync(join(dir, 'plan.json'), text); return sha(text); };
+  const base = { version: 'v41_b_real_cases_v1', cases: [realCase('X-2-4')], sources: { X: source } };
+  const open = prepareRealPlan(join(dir, 'plan.json'), write(base));
+  assert.equal(open.boards.X, createHash('sha256').update(modelView(trial).png).digest('hex'));
+  assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(base), true), /board_hash_missing/u);
+  const pinnedBoard = { ...base, sources: { X: { ...source, boardSha256: open.boards.X } } };
+  assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(pinnedBoard), true), /request_hash:X-2-4/u);
+  const frozen = { ...pinnedBoard, cases: [{ ...realCase('X-2-4'), requestSha256: open.requests['X-2-4'] }] };
+  assert.equal(prepareRealPlan(join(dir, 'plan.json'), write(frozen), true).prepared.length, 1);
+  const otherRequest = { ...frozen, cases: [{ ...frozen.cases[0], requestSha256: '0'.repeat(64) }] };
+  assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(otherRequest), true), /request_hash:X-2-4/u);
+  const otherImage = { ...frozen, sources: { X: { ...source, boardSha256: '0'.repeat(64) } } };
+  assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(otherImage), true), /board_hash:X/u);
+});
