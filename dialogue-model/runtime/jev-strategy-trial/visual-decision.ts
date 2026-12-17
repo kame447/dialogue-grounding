@@ -1,5 +1,5 @@
 import type { FigureId } from '../v26/contract.ts';
-import { buildEvidenceTable } from './evidence.ts';
+import { buildEvidenceTable, resolvePublicQuote } from './evidence.ts';
 import type { EvidenceTable, IssueEvidenceLink, QuoteId, LocalIssueId } from './evidence.ts';
 import { splitTerraFixedMaterial, V40_PARTICIPANT_INSTRUCTIONS } from './generation.ts';
 import { noRequests, issuePlanId } from './human-requests.ts';
@@ -293,16 +293,29 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
   // v40 keeps its 36,000-character budget unchanged.
   if (v41 && input.maxChars !== undefined) throw new TypeError('invalid_v41_text_budget');
   const unresolved: string[] = [];
+  // References are read only from the structured fields that hold quote IDs (quoteId, *QuoteId(s), evidence arrays).
+  // Public text, names and free descriptions are never scanned. publicTurns carry each turn's own ID, not a citation.
+  // Each reference is checked by the existing public quote validation (format, range, empty or blank span).
+  const turnMap = new Map(publicTurns.map(row => [row.turn, row]));
+  const referenceKey = /^(?:quoteIds?|evidence|[a-z][A-Za-z]*QuoteIds?)$/u;
+  function references(value: unknown, key: string | null, out: unknown[]): void {
+    if (key !== null && referenceKey.test(key) && (typeof value === 'string' || Array.isArray(value))) {
+      out.push(...Array.isArray(value) ? value : [value]);
+    } else if (Array.isArray(value)) for (const item of value) references(item, null, out);
+    else if (value !== null && typeof value === 'object') {
+      for (const [name, item] of Object.entries(value)) if (name !== 'publicTurns') references(item, name, out);
+    }
+  }
   function resolveQuotes<T extends object>(value: T, sink: string[]): T {
     const result = JSON.parse(JSON.stringify(value)) as T & { evidence?: { quotes?: Record<string, unknown> } };
     const quotes: Record<string, unknown> = { ...result.evidence?.quotes };
-    for (const id of new Set(JSON.stringify(result).match(/q_\d+_\d+_\d+/gu) ?? [])) {
-      if (Object.hasOwn(quotes, id)) continue;
-      const [t, start, end] = id.slice(2).split('_').map(Number);
-      const turn = publicTurns.find(row => row.turn === t);
-      if (!turn || start > end || end > turn.text.length) { sink.push(id); continue; }
-      const text = turn.text.slice(start, end);
-      if (text.trim()) quotes[id] = { id, turn: t, speaker: turn.speaker, start, end, text };
+    const cited: unknown[] = [];
+    references(result, null, cited);
+    for (const id of new Set(cited)) {
+      if (typeof id === 'string' && Object.hasOwn(quotes, id)) continue;
+      const span = typeof id === 'string' ? resolvePublicQuote(turnMap, id as QuoteId) : undefined;
+      if (span) quotes[span.id] = { ...span };
+      else sink.push(typeof id === 'string' ? id : JSON.stringify(id));
     }
     return result.evidence && Object.keys(quotes).length !== Object.keys(result.evidence.quotes ?? {}).length
       ? { ...result, evidence: { ...result.evidence, quotes } } : result;
