@@ -21,6 +21,14 @@ export const V41_RECOGNITION_VERSION = 'terra_v41_recognition_v1';
 export const V41_EVALUATION_VERSION = 'terra_v41_evaluation_v1';
 export const V41_SELECTION_VERSION = 'terra_v41_selection_v1';
 export const V41_PIN_VERSION = 'v41_pin_v1';
+/**
+ * A, B and C receive every public turn (speaker, order, original text, quote ID) and their complete structured material.
+ * There is no text budget and nothing is excerpted or omitted for length. Splitting into messages is lossless.
+ */
+export const V41_INPUT_POLICY = 'full_public_history_v1';
+/** The research proxy's existing limits (workers/research-ai-proxy/src/index.mjs), less one repair message and a body margin. */
+export const V41_TRANSPORT_LIMITS = Object.freeze({ messages: 256, repairMessages: 1, messageChars: 20_000,
+  bodyBytes: 18 * 1024 * 1024 - 64 * 1024 });
 
 export type V41GapKind = 'explicit' | 'suspected' | 'undetermined';
 type Outlook = 'high' | 'medium' | 'low' | 'unknown';
@@ -60,13 +68,21 @@ export type VisualDecisionInput = Readonly<{
   prior: TrialMemory;
   previousAttention: Attention | null;
   previousDestination?: FigureId;
-  /** Text budget, excluding the own-side image. The complete memory is never modified. */
+  /** v40 text budget, excluding the own-side image. v41 has no text budget. The complete memory is never modified. */
   maxChars?: number;
+}>;
+/** Why a v41 request could not be sent as its complete material. The stage fails with this reason instead. */
+export type V41InputFailure = Readonly<{
+  reason: 'input_capacity_exceeded' | 'unresolved_reference';
+  messages: number;
+  bytes: number;
+  unresolved: readonly string[];
 }>;
 export type VisualDecisionRequest = Readonly<{
   messages: readonly RequestMessage[];
   format: 'prompt_json_v1';
   inputBudget: InputBudgetReport | null;
+  inputFailure?: V41InputFailure;
 }> & Readonly<
   | { version: typeof V40_DECISION_VERSION; stage: 'recognition' | 'selection' }
   | { version: typeof V41_RECOGNITION_VERSION; stage: 'recognition' }
@@ -82,7 +98,7 @@ export type VisualSummary = Readonly<{
   assessmentStatus: 'ok' | 'unavailable';
   omittedEvidence: boolean;
 }>;
-export type VisualFailure = 'request_failed' | 'invalid_response';
+export type VisualFailure = 'request_failed' | 'invalid_response' | V41InputFailure['reason'];
 export type VisualSelectionTrace = Readonly<{
   status: 'not_called' | 'ok' | 'unavailable';
   reasons: readonly ('gap' | 'revisit')[];

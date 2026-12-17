@@ -14,7 +14,9 @@ export function stageRows<T>(messages: VisualDecisionRequest['messages'], key: s
     if (typeof content !== 'string' || !content.startsWith('{')) continue;
     const part = JSON.parse(content);
     if (Array.isArray(part[key])) return part[key];
-    if (part.path?.length === 1 && part.path[0] === key) result.push(...part.material);
+    // v41 packs top-level entries as {path: [], entries} when the request would otherwise exceed the message limit.
+    if (part.path?.length === 0 && Array.isArray(part.entries?.[key])) return part.entries[key];
+    if (part.path?.length === 1 && part.path[0] === key) result.push(...part.material ?? []);
   }
   return result;
 }

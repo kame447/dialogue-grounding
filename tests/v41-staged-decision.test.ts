@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
-import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
+import { applyTrialUpdates, createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
@@ -128,9 +128,9 @@ test('only a boundary evaluates untouched work, with no mandatory handling for a
     { prior: waiting, index: 1 })).stages, ['recognition']);
 });
 
-test('B requires all seven categorical values and exactly one row per offered ID even under compression', () => {
+test('B requires all seven categorical values and exactly one row per offered ID, with nothing excerpted', () => {
   const prepared = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(0),
-    own, observationMemo, prior: createTrialMemory(), previousAttention: null, maxChars: 2600 });
+    own, observationMemo, prior: createTrialMemory(), previousAttention: null });
   const fixture = { ...base, gaps: Array.from({ length: 5 }, (_, i) => ({ ...gap(), discrepancy: '判断材料'.repeat(100) + i })) };
   const B = prepared.decode(JSON.stringify(stagedDecision(prepared.request, fixture))).evaluation!;
   const ids = stageRows<string>(B.request.messages, 'evaluate');
@@ -148,9 +148,20 @@ test('B requires all seven categorical values and exactly one row per offered ID
     assert.throws(() => B.decode(JSON.stringify({ evaluations: invalid })));
   }
   const C = B.decode(JSON.stringify({ evaluations: rows.reverse() })).request!;
-  assert.ok(C.inputBudget);
+  assert.equal(C.inputBudget, null);
+  assert.ok(JSON.stringify(C.messages).includes('判断材料'.repeat(100) + 4));
   assert.deepEqual(stageRows<V41Evaluation>(C.messages, 'evaluations'), rows);
   assert.deepEqual(stageRows<string>(C.messages, 'decide'), ids);
+});
+
+test('a B request whose quote cannot be resolved is never sent and fails with that reason', async () => {
+  // Only B/C see attempt history, so A is sent and B carries the recorded reason into the existing neutral fallback.
+  const broken = applyTrialUpdates(waiting, { attempts: [{ issueId: 'legs',
+    attempt: { id: 'legs@2', turn: 2, kind: 'hold', origin: { kind: 'ai' }, evidence: ['q_1_0_999'] } }] });
+  const result = await run({ gaps: [gap(1)] }, { prior: broken, index: 1 });
+  assert.deepEqual(result.stages, ['recognition']);
+  assert.equal(result.trace.evaluation?.status, 'unavailable');
+  assert.equal(result.trace.evaluation?.fallbackReason, 'unresolved_reference');
 });
 
 for (const stage of ['evaluation', 'selection'] as const) {

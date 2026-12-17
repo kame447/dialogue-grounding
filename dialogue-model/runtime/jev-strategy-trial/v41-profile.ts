@@ -5,7 +5,7 @@ import { V36_STATE_VERSION, V36_STRATEGY_POLICY } from './contract.ts';
 import { resolveV39 } from './v39-profile.ts';
 import type { V39ResolveInput } from './v39-contract.ts';
 import type { V40TurnRuntimeOptions } from './v40-profile.ts';
-import { V41_EVALUATION_VERSION, V41_GENERATION_VERSION, V41_PARTICIPANT_PROFILE, V41_PIN_VERSION,
+import { V41_EVALUATION_VERSION, V41_GENERATION_VERSION, V41_INPUT_POLICY, V41_PARTICIPANT_PROFILE, V41_PIN_VERSION,
   V41_RECOGNITION_VERSION, V41_RUNTIME_VERSION, V41_SELECTION_VERSION } from './visual-contract.ts';
 import { V41_AGREED_INSTRUCTIONS, V41_EVALUATION_INSTRUCTIONS, V41_PARTICIPANT_INSTRUCTIONS,
   V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
@@ -25,7 +25,7 @@ export function resolveV41(input: V39ResolveInput) {
     generationInstructionsSha256: digest(V41_PARTICIPANT_INSTRUCTIONS),
     agreedInstructionsSha256: digest(V41_AGREED_INSTRUCTIONS),
     stateVersion: V36_STATE_VERSION, strategyPolicy: V36_STRATEGY_POLICY, rotationMode: input.rotationMode,
-    textBudget: 36_000, terraModel: input.modelPin.terraModelId, serviceTierPolicy: input.terraServiceTierPolicy ?? null,
+    inputPolicy: V41_INPUT_POLICY, terraModel: input.modelPin.terraModelId, serviceTierPolicy: input.terraServiceTierPolicy ?? null,
   } as const);
   const seed = researchHash({ base: legacy.base, manifest });
   return Object.freeze({ base: legacy.base, manifest, seed, spec: legacy.spec, binding: legacy.binding,

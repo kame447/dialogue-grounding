@@ -530,6 +530,8 @@ export function createTrialTurns(
       // Repair only a rejected response, once per stage. Never retry a failed transport here.
       async function runStage<T>(request: VisualDecisionRequest, decode: (raw: string) => T):
         Promise<{ value: T } | { failure: VisualFailure }> {
+        // v41 never shortens its material. A request that cannot carry it fails here with the recorded reason.
+        if (request.inputFailure) return { failure: request.inputFailure.reason };
         let sent = request;
         for (let attempt = 0; attempt < 2; attempt++) {
           signal?.throwIfAborted();

@@ -10,6 +10,7 @@ function selectionIds(messages: VisualDecisionRequest['messages']): string[] {
     if (typeof content !== 'string' || !content.startsWith('{')) continue;
     const part = JSON.parse(content);
     if (Array.isArray(part.decide)) return part.decide;
+    if (part.path?.length === 0 && Array.isArray(part.entries?.decide)) return part.entries.decide;
     if (part.path?.[0] === 'decide') ids.push(...part.material);
   }
   return ids;

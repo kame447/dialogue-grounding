@@ -15,10 +15,11 @@ import { V40_GAP_INSTRUCTIONS } from './options.ts';
 import type { RecognizedNewIssue } from './options.ts';
 import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
-import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION } from './visual-contract.ts';
+import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
+  V41_TRANSPORT_LIMITS } from './visual-contract.ts';
 import type { V41Evaluation, V41EvaluationTrace, V41SelectionTrace } from './visual-contract.ts';
 import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
-import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput,
+import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput, VisualFailure,
   VisualDecisionRequest, VisualSelectionTrace, VisualSummary } from './visual-contract.ts';
 
 // This shape is sent as a JSON contract in the prompt. The proxy need not forward response_format.
@@ -181,6 +182,66 @@ function readHandling(value: unknown, decide: readonly string[]): VisualSelectio
   });
 }
 
+/**
+ * v41 fixed material, losslessly split. The existing split is kept whenever the request stays within the message limit.
+ * Otherwise consecutive object entries share a message as {path, entries}; arrays and strings are split as before
+ * ({path, startIndex, material}, {path, startOffset, material}). Nothing is excerpted or dropped.
+ */
+export function splitV41Material(material: object, otherMessages: number): VisualDecisionRequest['messages'] {
+  const existing = splitTerraFixedMaterial(material);
+  const { messages: maxMessages, repairMessages, messageChars } = V41_TRANSPORT_LIMITS;
+  if (existing.length + otherMessages + repairMessages <= maxMessages) return existing;
+  const messages: { role: 'system'; content: string }[] = [];
+  const fits = (entry: object) => JSON.stringify(entry).length <= messageChars;
+  const emit = (entry: object) => fits(entry) && !!messages.push({ role: 'system', content: JSON.stringify(entry) });
+  const split = (path: readonly (string | number)[], value: unknown): void => {
+    if (value === undefined || emit({ path, material: value })) return;
+    if (Array.isArray(value)) {
+      for (let start = 0; start < value.length;) {
+        let end = start + 1;
+        if (!fits({ path, startIndex: start, material: value.slice(start, end) })) split([...path, start], value[start]);
+        else {
+          while (end < value.length && fits({ path, startIndex: start, material: value.slice(start, end + 1) })) end++;
+          emit({ path, startIndex: start, material: value.slice(start, end) });
+        }
+        start = end;
+      }
+    } else if (value !== null && typeof value === 'object') {
+      let entries: Record<string, unknown> = {};
+      const flush = () => { if (Object.keys(entries).length) emit({ path, entries }); entries = {}; };
+      for (const [key, item] of Object.entries(value)) {
+        if (item === undefined) continue;
+        if (!fits({ path, entries: { [key]: item } })) { flush(); split([...path, key], item); continue; }
+        if (!fits({ path, entries: { ...entries, [key]: item } })) flush();
+        entries[key] = item;
+      }
+      flush();
+    } else if (typeof value === 'string') {
+      // Same sentence and character boundaries as splitTerraFixedMaterial.
+      let startOffset = 0, fragment = '';
+      const flush = () => {
+        if (fragment && !emit({ path, startOffset, material: fragment })) throw new TypeError('invalid_terra_material_path');
+        startOffset += fragment.length;
+        fragment = '';
+      };
+      for (const sentence of value.match(/[^。！？\n]*[。！？\n]|[^。！？\n]+$/gu) ?? []) {
+        if (fits({ path, startOffset, material: fragment + sentence })) fragment += sentence;
+        else {
+          flush();
+          if (fits({ path, startOffset, material: sentence })) fragment = sentence;
+          else for (const character of sentence) {
+            if (!fits({ path, startOffset, material: fragment + character })) flush();
+            fragment += character;
+          }
+        }
+      }
+      flush();
+    } else throw new TypeError('invalid_terra_material_path');
+  };
+  split([], material);
+  return messages;
+}
+
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
 export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
   const { prior, own, publicTurns } = input;
@@ -227,17 +288,36 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
   const recognitionMaterial = v41 ? { ...material, issues: material.issues.map(({ id, point, figures, gap, status, evidence, resolution }) => ({
     id, point, figures, gap: gap && { origin: gap.origin, gapLabel: gap.gapLabel, targetUncertain: gap.targetUncertain, quoteId: gap.quoteId, aspect: gap.aspect },
     status, evidence, resolution })) } : material;
-  const budgetOptions = {
-    maxChars: input.maxChars ?? 36_000, focusText: currentText + '\n' + relatedIssueIds.join('\n'),
-    preserveKeys: ['task', 'ownFigures', 'currentHuman', 'latestAi', 'naming', 'previousAttention', 'previousDestination'],
-  };
-  const budget = fitStructuredInput(JSON.stringify(recognitionMaterial), budgetOptions);
+  // v41 (V41_INPUT_POLICY): A, B and C get the complete material with every public turn. No text budget applies.
+  // A quote ID that is not in the table is added from its public turn; one that cannot be resolved fails the stage.
+  // v40 keeps its 36,000-character budget unchanged.
+  if (v41 && input.maxChars !== undefined) throw new TypeError('invalid_v41_text_budget');
+  const unresolved: string[] = [];
+  function resolveQuotes<T extends object>(value: T, sink: string[]): T {
+    const result = JSON.parse(JSON.stringify(value)) as T & { evidence?: { quotes?: Record<string, unknown> } };
+    const quotes: Record<string, unknown> = { ...result.evidence?.quotes };
+    for (const id of new Set(JSON.stringify(result).match(/q_\d+_\d+_\d+/gu) ?? [])) {
+      if (Object.hasOwn(quotes, id)) continue;
+      const [t, start, end] = id.slice(2).split('_').map(Number);
+      const turn = publicTurns.find(row => row.turn === t);
+      if (!turn || start > end || end > turn.text.length) { sink.push(id); continue; }
+      const text = turn.text.slice(start, end);
+      if (text.trim()) quotes[id] = { id, turn: t, speaker: turn.speaker, start, end, text };
+    }
+    return result.evidence && Object.keys(quotes).length !== Object.keys(result.evidence.quotes ?? {}).length
+      ? { ...result, evidence: { ...result.evidence, quotes } } : result;
+  }
+  const budget = v41 ? { state: JSON.stringify(resolveQuotes(recognitionMaterial, unresolved)), report: null }
+    : fitStructuredInput(JSON.stringify(recognitionMaterial), {
+      maxChars: input.maxChars ?? 36_000, focusText: currentText + '\n' + relatedIssueIds.join('\n'),
+      preserveKeys: ['task', 'ownFigures', 'currentHuman', 'latestAi', 'naming', 'previousAttention', 'previousDestination'],
+    });
   const projected = JSON.parse(budget.state) as Partial<typeof material>;
   const offered = budget.state;
-  // B/C keep the ffed53b9 projection of the full material, including history, under the same budget.
-  // A's responses, and the B/C choices merged into them, are still validated against what A was offered.
-  const downstream = v41 ? JSON.parse(fitStructuredInput(JSON.stringify(material), budgetOptions).state) as Partial<typeof material> : projected;
-  const request: VisualDecisionRequest = {
+  // B/C get the complete material, including the history A does not see. A's responses, and the B/C choices merged
+  // into them, are validated against what A was offered.
+  const downstream = v41 ? JSON.parse(JSON.stringify(material)) as Partial<typeof material> : projected;
+  const request: VisualDecisionRequest = withInputCheck({
     version, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
     messages: [
       { role: 'system' as const, content: v41 ? V41_RECOGNITION_INSTRUCTIONS : V40_VISUAL_INSTRUCTIONS },
@@ -245,9 +325,20 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         { type: 'text' as const, text: '自分に提示された盤面です。内部IDと各図形の位置は続く ownFigures にあります。' },
         { type: 'image_url' as const, image_url: { url: `data:${own.ownImage.mimeType};base64,${own.ownImage.base64}` } },
       ] },
-      ...splitTerraFixedMaterial(projected),
+      ...v41 ? splitV41Material(projected, 2) : splitTerraFixedMaterial(projected),
     ],
-  };
+  }, unresolved);
+  /** v41 only: record why the complete material cannot be sent. turn.ts then fails the stage with this reason. */
+  function withInputCheck(request: VisualDecisionRequest, missing: readonly string[]): VisualDecisionRequest {
+    if (!v41) return request;
+    const limits = V41_TRANSPORT_LIMITS;
+    const messages = request.messages.reduce((count, message) => count + (typeof message.content === 'string' &&
+      message.content.length > limits.messageChars ? Math.ceil(message.content.length / (limits.messageChars - 1)) : 1), 0);
+    const bytes = new TextEncoder().encode(JSON.stringify(request.messages)).length;
+    const reason = missing.length ? 'unresolved_reference' as const
+      : messages + limits.repairMessages > limits.messages || bytes > limits.bodyBytes ? 'input_capacity_exceeded' as const : null;
+    return reason ? { ...request, inputFailure: { reason, messages, bytes, unresolved: [...new Set(missing)] } } : request;
+  }
   function figure(value: unknown): FigureId { return typeof value === 'string' && figures.includes(value) ? value : fail(); }
   function figureList(value: unknown) { return unique(array(value).map(figure)); }
   function quote(value: unknown, human = false): QuoteId {
@@ -275,7 +366,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       trace: { version, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [],
         ...(v41 ? { evaluation: notEvaluated, selection: notSelected } : { selection: notCalled }) } };
   }
-  function unavailable(reason: 'request_failed' | 'invalid_response'): VisualDecision {
+  function unavailable(reason: VisualFailure): VisualDecision {
     const decision = empty({ target: { figures: [], center: null, comparisonFigures: [] }, observations: [],
       assessmentStatus: 'unavailable', omittedEvidence: !!budget.report }, 'unavailable');
     return { ...decision, trace: { ...decision.trace, fallbackReason: reason } };
@@ -507,23 +598,24 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
   }
   function textRequest(recognized: Row, targets: Row, evaluations?: readonly V41Evaluation[]): VisualDecisionRequest {
     const { task, currentHuman, latestAi, publicTurns, issues, naming, evidence } = downstream;
-    // Reserve space for every B row before reducing the other material. Never excerpt an evaluation.
-    const fixed = v41 ? { ...targets, ...(evaluations && { evaluations }) } : {};
-    const extra = v41 ? JSON.stringify(fixed).length - 1 : 0;
-    const result = fitStructuredInput({ task, currentHuman, latestAi, publicTurns, issues,
-      naming: { agreements: naming?.agreements }, evidence, recognized, ...(!v41 && targets) }, {
-      maxChars: v41 ? Math.max(1024, (input.maxChars ?? 36_000) - extra) : input.maxChars ?? 36_000,
-      focusText: JSON.stringify({ recognized, ...targets }),
-      preserveKeys: ['naming', 'recognized', ...Object.keys(targets)],
-    });
-    const inputBudget = extra && result.report ? { ...result.report, originalChars: result.report.originalChars + extra,
-      sentChars: result.report.sentChars + extra } : result.report;
+    const content = { task, currentHuman, latestAi, publicTurns, issues, naming: { agreements: naming?.agreements }, evidence, recognized };
     const stage = !v41 ? { version: V40_DECISION_VERSION, stage: 'selection' } as const
       : evaluations ? { version: V41_SELECTION_VERSION, stage: 'selection' } as const
         : { version: V41_EVALUATION_VERSION, stage: 'evaluation' } as const;
     const instructions = !v41 ? V40_SELECTION_INSTRUCTIONS : evaluations ? V41_SELECTION_INSTRUCTIONS : V41_EVALUATION_INSTRUCTIONS;
-    return { ...stage, format: 'prompt_json_v1', inputBudget,
-      messages: [{ role: 'system', content: instructions }, ...splitTerraFixedMaterial({ ...JSON.parse(result.state), ...fixed })] };
+    if (v41) {
+      const missing: string[] = [];
+      const material = resolveQuotes({ ...content, ...targets, ...(evaluations && { evaluations }) }, missing);
+      return withInputCheck({ ...stage, format: 'prompt_json_v1', inputBudget: null,
+        messages: [{ role: 'system', content: instructions }, ...splitV41Material(material, 1)] }, missing);
+    }
+    const result = fitStructuredInput({ ...content, ...targets }, {
+      maxChars: input.maxChars ?? 36_000,
+      focusText: JSON.stringify({ recognized, ...targets }),
+      preserveKeys: ['naming', 'recognized', ...Object.keys(targets)],
+    });
+    return { ...stage, format: 'prompt_json_v1', inputBudget: result.report,
+      messages: [{ role: 'system', content: instructions }, ...splitTerraFixedMaterial(JSON.parse(result.state))] };
   }
 
   function decode(raw: string): PreparedVisualSelection {

@@ -88,30 +88,142 @@ test('v40 recognition and selection requests are unchanged', () => {
   assert.equal(sha(selection), '9de5146814cc462b29f6473e176c5548dc2b2336884d2e8765d6b7d39cb9bf34');
 });
 
-test('under input pressure A still omits history and the quotes only history refers to', () => {
-  const long = Array.from({ length: 7 }, (_, i) => (i % 2 ? 'そうかも。' : `人の説明${i}。`) + '細い角が続いている。'.repeat(45));
-  const q = (turn: number) => `q_${turn}_0_${long[turn - 1].length}` as const;
-  // q3 is referenced only by the AI attempt, so A's compressed projection no longer carries it.
-  const memory = applyTrialUpdates(applyTrialUpdates(createTrialMemory({ newIssues: [{ id: 'beak', figures: [a], point: '鳥の見立て',
-    evidence: [q(5)], gap: { origin: 'suspected', gapLabel: 'undetermined', quoteId: q(5), aspect: 'whole' } }] }),
-  { evaluations: [{ id: 'beak', turn: 5, ...evaluation }] }),
-  { attempts: [{ issueId: 'beak', attempt: { id: 'beak@6', turn: 6, kind: 'hold', origin: { kind: 'ai' }, evidence: [q(3)] } }] });
-  const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, maxChars: 14_000,
-    publicTurns: long.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const, text })),
+/** Rebuild the material from the JSON messages, inverting splitTerraFixedMaterial's path/startIndex/startOffset parts. */
+function sent(request: VisualDecisionRequest): Row {
+  const parts = request.messages.filter(m => typeof m.content === 'string' && m.content.startsWith('{')).map(m => JSON.parse(m.content as string));
+  if (parts.length === 1 && !parts[0].path) return parts[0];
+  const state: Row = {};
+  for (const { path, material, startIndex, startOffset, entries } of parts) {
+    let node: Row = state;
+    path.slice(0, entries ? undefined : -1).forEach((key: string | number, i: number) => {
+      node[key] ??= typeof path[i + 1] === 'number' ? [] : {};
+      node = node[key];
+    });
+    if (entries) { for (const [k, v] of Object.entries(entries)) { assert.equal(Object.hasOwn(node, k), false); node[k] = v; } continue; }
+    const key = path.at(-1);
+    if (startIndex !== undefined) { assert.equal((node[key] ?? []).length, startIndex); node[key] = [...node[key] ?? [], ...material]; }
+    else if (startOffset !== undefined) { assert.equal((node[key] ?? '').length, startOffset); node[key] = (node[key] ?? '') + material; }
+    else node[key] = material;
+  }
+  return state;
+}
+/** Every public turn is present in order, with its speaker and its complete original text under its quote ID. */
+function assertFullDialogue(material: Row, turns: readonly { turn: number; speaker: string; text: string }[]) {
+  assert.deepEqual(material.publicTurns, turns.map(({ turn, speaker, text }) => ({ turn, speaker, quoteId: `q_${turn}_0_${text.length}` })));
+  for (const { turn, speaker, text } of turns) {
+    const row = material.evidence.quotes[`q_${turn}_0_${text.length}`];
+    assert.deepEqual({ turn: row.turn, speaker: row.speaker, text: row.text }, { turn, speaker, text });
+  }
+  for (const [id, row] of Object.entries<Row>(material.evidence.quotes)) {
+    const [turn, start, end] = id.slice(2).split('_').map(Number);
+    assert.equal(row.text, turns.find(t => t.turn === turn)!.text.slice(start, end), id);
+  }
+}
+
+test('a dialogue over 36,000 characters reaches A in full, without history and without a text budget', () => {
+  const { memory, response, publicTurns: turns } = historyScene(400);
+  const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns,
     previousAttention: { mode: 'single', figures: [a], center: a } });
   const A = prepared.request;
-  assert.equal(A.inputBudget?.mode, 'excerpts');
-  assert.doesNotMatch(text(A), /lastAiAttempt|\\"evaluations\\"|\\"attempts\\"|beak@6/u);
-  assert.deepEqual(stageRows<Row>(A.messages, 'issues').map(i => i.id), ['beak']);
-  const quoted = (request: VisualDecisionRequest, id: string) =>
-    new RegExp(`${id}\\\\":\\{[^}]*\\\\"(?:text|anchoredExcerpt)\\\\"`, 'u').test(text(request));
-  assert.equal(quoted(A, q(3)), false);
+  const material = sent(A);
+  assert.ok(turns.reduce((n, t) => n + t.text.length, 0) > 36_000 && JSON.stringify(material).length > 36_000);
+  assert.ok(A.messages.length > 3, 'split into several messages');
+  assert.equal(A.inputBudget, null);
+  assert.equal(A.inputFailure, undefined);
+  assertFullDialogue(material, turns);
+  assert.deepEqual(material.issues.map((i: Row) => i.id), ['beak', 'tail', 'wing']);
+  for (const issue of material.issues) assert.deepEqual(Object.keys(issue), recognitionKeys);
+  assert.doesNotMatch(text(A), /lastAiAttempt|\\"evaluations\\"|\\"attempts\\"|publiclyDisclosedTurn|beak@|inputBudget|anchoredExcerpt|…\[省略\]…/u);
+  // B and C get the same public dialogue in full plus each issue's history.
+  const B = prepared.decode(JSON.stringify(stagedDecision(A, response))).evaluation!;
+  const C = B.decode(JSON.stringify(stagedDecision(B.request, response))).request!;
+  for (const request of [B.request, C]) {
+    assert.equal(request.inputBudget, null);
+    assert.equal(request.inputFailure, undefined);
+    const downstream = sent(request);
+    assertFullDialogue(downstream, turns);
+    assert.deepEqual(downstream.issues.map((i: Row) => i.id), ['beak', 'tail', 'wing']);
+    for (const issue of downstream.issues) {
+      const full = memory.issues.find(i => i.id === issue.id)!;
+      assert.deepEqual(Object.keys(issue), downstreamKeys);
+      assert.deepEqual(history(issue).attempts, JSON.parse(JSON.stringify(full.attempts)));
+      assert.deepEqual(history(issue).evaluations, JSON.parse(JSON.stringify(full.evaluations)));
+      // v41 shows an undetermined gap with origin 'undetermined' (unchanged); B/C keep the disclosure turn.
+      assert.deepEqual(issue.gap, JSON.parse(JSON.stringify({ ...full.gap,
+        ...(full.gap?.gapLabel === 'undetermined' && { origin: 'undetermined' }) })));
+    }
+    assert.doesNotMatch(text(request), /inputBudget|anchoredExcerpt|…\[省略\]…/u);
+  }
+});
+
+test('requests within the old budget are byte-identical to 3839ea57', () => {
+  const { memory, response, publicTurns: turns } = historyScene();
+  const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns,
+    previousAttention: { mode: 'single', figures: [a], center: a } });
+  const B = prepared.decode(JSON.stringify(stagedDecision(prepared.request, response))).evaluation!;
+  const C = B.decode(JSON.stringify(stagedDecision(B.request, response))).request!;
+  // Captured at 3839ea57 (and ffed53b9) for this scene, where it fit the 36,000-character budget.
+  assert.equal(sha(B.request), 'd80ee7bff156311179e025afe83009363f213ef425676b3cc8a56a43cd123142');
+  assert.equal(sha(C), 'f444db63f71620b852b81c7955150adf7c6e3cb9a0e740d26bc6ea030ad7cd81');
+});
+
+test('F4: a quote A used from turn 3 of 91 resolves to its public text in A, B and C', () => {
+  // The audit's in-memory reproduction of 3839ea57: 90 turns of 233 characters, then turn 91.
+  const turns = Array.from({ length: 90 }, (_, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const,
+    text: ('右の角と羽の形について' + i + '。').padEnd(233, 'あ') }));
+  turns.push({ turn: 91, speaker: 'human', text: '前に話した鳥の形のことだけど、やっぱり右の角が違うと思う。' });
+  const id = 'issue_1_local_4';
+  const memory = applyTrialUpdates(applyTrialUpdates(createTrialMemory({ newIssues: [{ id, figures: [a], point: '鳥の見立て',
+    evidence: ['q_1_0_233'], gap: { origin: 'suspected', quoteId: 'q_1_0_233', aspect: 'whole', gapLabel: 'undetermined', publiclyDisclosedTurn: 2 } }] }),
+  { evaluations: [{ id, turn: 1, ...evaluation }] }),
+  { attempts: [{ issueId: id, attempt: { id: 'attempt_2_1', turn: 2, kind: 'hold', origin: { kind: 'ai' }, evidence: ['q_1_0_233'] } }] });
+  const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns,
+    previousAttention: { mode: 'single', figures: [a], center: a } });
+  const A = prepared.request;
+  const gaps = [{ ...fixture.gaps[0], existingIssueId: id, quoteId: 'q_91_0_29', evidence: ['q_91_0_29', 'q_3_0_233'] }];
+  const B = prepared.decode(JSON.stringify(stagedDecision(A, { ...fixture, gaps }))).evaluation!;
+  const C = B.decode(JSON.stringify(stagedDecision(B.request, { ...fixture, gaps }))).request!;
+  for (const request of [A, B.request, C]) {
+    const material = sent(request);
+    assertFullDialogue(material, turns);
+    assert.equal(material.evidence.quotes.q_3_0_233.text, turns[2].text, request.stage);
+    assert.equal(request.inputBudget, null);
+    // 3839ea57 cut B/C to 36,000 characters here and lost this quote's row.
+    if (request !== A) {
+      assert.ok(JSON.stringify(material).length > 36_000, request.stage);
+      assert.deepEqual(material.recognized.gaps[0].evidence, ['q_91_0_29', 'q_3_0_233']);
+    }
+  }
+});
+
+test('v41 has no text budget; material the transport cannot carry or an unresolvable quote fails with a recorded reason', () => {
+  assert.throws(() => prepareVisualDecision({ ...input, participantV41: true, maxChars: 36_000 }), /invalid_v41_text_budget/u);
+  // Over 256 messages of 20,000 characters: nothing is dropped, the request records why it cannot be sent.
+  const huge = [{ turn: 1, speaker: 'human' as const, text: ('長い説明'.repeat(1_250) + '。').repeat(1_100) }];
+  const capacity = prepareVisualDecision({ ...input, participantV41: true, publicTurns: huge, prior: createTrialMemory() }).request;
+  assert.equal(capacity.inputFailure?.reason, 'input_capacity_exceeded');
+  assert.ok(capacity.inputFailure!.messages + 1 > 256);
+  assert.deepEqual(capacity.inputFailure!.unresolved, []);
+  assert.equal(sent(capacity).evidence.quotes[`q_1_0_${huge[0].text.length}`].text, huge[0].text);
+  // A partial quote that is not in the table is resolved from its turn; one beyond the public text is not.
+  const partial = applyTrialUpdates(prior, { attempts: [{ issueId: 'beak', attempt: { id: 'beak@3', turn: 3, kind: 'hold', origin: { kind: 'ai' }, evidence: ['q_1_2_5'] } }] });
+  const okA = prepareVisualDecision({ ...input, participantV41: true, prior: partial });
+  const okB = okA.decode(JSON.stringify(stagedDecision(okA.request, fixture))).evaluation!.request;
+  assert.equal(okA.request.inputFailure, undefined);
+  assert.equal(Object.hasOwn(sent(okA.request).evidence.quotes, 'q_1_2_5'), false, 'history-only quotes stay out of A');
+  assert.deepEqual(sent(okB).evidence.quotes.q_1_2_5, { id: 'q_1_2_5', turn: 1, speaker: 'human', start: 2, end: 5, text: texts[0].slice(2, 5) });
+  const broken = applyTrialUpdates(prior, { attempts: [{ issueId: 'beak', attempt: { id: 'beak@3', turn: 3, kind: 'hold', origin: { kind: 'ai' }, evidence: ['q_3_0_999'] } }] });
+  const brokenA = prepareVisualDecision({ ...input, participantV41: true, prior: broken });
+  assert.equal(brokenA.request.inputFailure, undefined);
+  const brokenB = brokenA.decode(JSON.stringify(stagedDecision(brokenA.request, fixture))).evaluation!.request;
+  assert.deepEqual(brokenB.inputFailure && { reason: brokenB.inputFailure.reason, unresolved: brokenB.inputFailure.unresolved },
+    { reason: 'unresolved_reference', unresolved: ['q_3_0_999'] });
 });
 
 // Three issues with saved B evaluations, several AI attempts and public disclosures, under long public turns.
-function historyScene() {
+function historyScene(repeat = 45) {
   const [, b, c] = slots;
-  const long = Array.from({ length: 9 }, (_, i) => (i % 2 ? `そうかも${i}。` : `人の説明${i}。`) + '細い角が続いている。'.repeat(45));
+  const long = Array.from({ length: 9 }, (_, i) => (i % 2 ? `そうかも${i}。` : `人の説明${i}。`) + '細い角が続いている。'.repeat(repeat));
   const q = (turn: number) => `q_${turn}_0_${long[turn - 1].length}` as const;
   let memory = createTrialMemory({ newIssues: [
     { id: 'beak', figures: [a], point: '鳥の見立て', evidence: [q(1)], gap: { origin: 'suspected', gapLabel: 'undetermined', quoteId: q(1), aspect: 'whole' } },
@@ -129,40 +241,6 @@ function historyScene() {
   return { memory, response, publicTurns: long.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const, text })) };
 }
 
-test('B and C requests match ffed53b9 for the same memory and mock A and B responses at normal and compressed budgets', () => {
-  const { memory, response, publicTurns: turns } = historyScene();
-  // Captured from ffed53b9 with this scene, the stagedDecision mock A recognition and the fixed mock B evaluation.
-  // At 12,000 and 14,000 the old shared projection fell to minimal; B/C keep exactly that projection.
-  const base: Record<number, [string, string, string]> = {
-    36_000: ['full', 'd80ee7bff156311179e025afe83009363f213ef425676b3cc8a56a43cd123142', 'f444db63f71620b852b81c7955150adf7c6e3cb9a0e740d26bc6ea030ad7cd81'],
-    20_000: ['related', '4fa209a769303027bd7ea6974f5eb423d4f1c4d2a92213bb179aabc3d9c49b13', '1eda553ae5c76b99ad522a1e6e94123aade1f994bb64cee4da63651ea7c94436'],
-    16_000: ['excerpts', 'aa641495e7862bc20d6a1280dea35bd329806731b9bd2838d5874bc4d278b700', '63c637d0fe45c011c226be4e98be38ab7dc73708f4d84d76badb0af01cfa6eb8'],
-    14_000: ['minimal', 'a07954d5b10eb4ef4a2eb034a0b883c2bf362061f10c70f3fcd935873569b20a', 'c9b3ad40f87e1b06da8b55e72c725ddd78b08126b96bdbafc17ccb10206022ee'],
-    12_000: ['minimal', 'a07954d5b10eb4ef4a2eb034a0b883c2bf362061f10c70f3fcd935873569b20a', 'c9b3ad40f87e1b06da8b55e72c725ddd78b08126b96bdbafc17ccb10206022ee'],
-  };
-  for (const [maxChars, [oldMode, bSha, cSha]] of Object.entries(base)) {
-    const prepared = prepareVisualDecision({ ...input, participantV41: true, prior: memory, publicTurns: turns, maxChars: Number(maxChars),
-      previousAttention: { mode: 'single', figures: [a], center: a } });
-    const A = prepared.request;
-    // A without history is never compressed more than the old shared projection.
-    const rank = ['full', 'related', 'excerpts', 'minimal'];
-    assert.ok(rank.indexOf(A.inputBudget?.mode ?? 'full') <= rank.indexOf(oldMode), maxChars);
-    assert.doesNotMatch(text(A), /lastAiAttempt|\\"evaluations\\"|\\"attempts\\"|publiclyDisclosedTurn|beak@/u, maxChars);
-    const B = prepared.decode(JSON.stringify(stagedDecision(A, response))).evaluation!;
-    const C = B.decode(JSON.stringify(stagedDecision(B.request, response))).request!;
-    assert.equal(sha(B.request), bSha, `B ${maxChars}`);
-    assert.equal(sha(C), cSha, `C ${maxChars}`);
-    if (Number(maxChars) === 36_000) for (const request of [B.request, C]) {
-      const issues = stageRows<Row>(request.messages, 'issues');
-      assert.deepEqual(issues.map(i => i.id), ['beak', 'tail', 'wing']);
-      for (const issue of issues) assert.deepEqual(history(issue), JSON.parse(JSON.stringify({
-        lastAiAttempt: issue.lastAiAttempt, evaluations: memory.issues.find(i => i.id === issue.id)!.evaluations,
-        attempts: memory.issues.find(i => i.id === issue.id)!.attempts })));
-      assert.ok(issues.some(i => i.gap.publiclyDisclosedTurn === 2));
-    }
-  }
-});
-
 test('A offers only the listed issue fields and is identical when only internal strategy execution differs', () => {
   const issue = { id: 'beak', figures: [a], point: '鳥の見立て', evidence: [q1],
     gap: { origin: 'suspected' as const, gapLabel: 'undetermined' as const, quoteId: q1, aspect: 'whole' as const } };
@@ -174,14 +252,14 @@ test('A offers only the listed issue fields and is identical when only internal 
     { attempts: [{ issueId: 'beak', attempt: { id: 'beak@2', turn: 2, kind: 'in_progress', evidence: [q1] } as never }] });
   assert.equal(held.issues[0].gap?.publiclyDisclosedTurn, 2);
   assert.equal(waiting.issues[0].gap?.publiclyDisclosedTurn, undefined);
-  const scene = historyScene();
-  for (const [maxChars, turns, memories] of [[36_000, publicTurns, [held, waiting]], [14_000, scene.publicTurns, [scene.memory,
+  const scene = historyScene(400);
+  for (const [label, turns, memories] of [['short', publicTurns, [held, waiting]], ['over 36,000', scene.publicTurns, [scene.memory,
     applyTrialUpdates(createTrialMemory({ newIssues: scene.memory.issues.map(({ id, figures, point, evidence, gap }) =>
       ({ id, figures, point, evidence, gap: gap && { origin: gap.origin, gapLabel: gap.gapLabel, quoteId: gap.quoteId, aspect: gap.aspect } })) }), {})]]] as const) {
-    const [first, second] = memories.map(prior => prepareVisualDecision({ ...input, participantV41: true, prior, publicTurns: turns, maxChars,
+    const [first, second] = memories.map(prior => prepareVisualDecision({ ...input, participantV41: true, prior, publicTurns: turns,
       previousAttention: { mode: 'single', figures: [a], center: a } }).request);
-    assert.equal(sha(first), sha(second), String(maxChars));
-    for (const row of stageRows<Row>(first.messages, 'issues')) {
+    assert.equal(sha(first), sha(second), label);
+    for (const row of sent(first).issues as Row[]) {
       assert.deepEqual(Object.keys(row), recognitionKeys);
       assert.ok(Object.keys(row.gap).every(key => ['origin', 'gapLabel', 'targetUncertain', 'quoteId', 'aspect'].includes(key)), JSON.stringify(row.gap));
     }
