@@ -83,11 +83,24 @@ export type V41EvaluationTrace = Readonly<{
   inputBudget: InputBudgetReport | null;
   fallbackReason?: VisualFailure;
 }>;
+/** C's per-issue choices in v41. gather is active information gathering on an undetermined issue (not P1). */
+export type V41HandlingAction = 'repair_now' | 'gather' | 'hold' | 'carry' | 'practical';
+/**
+ * The candidates the program builds for C from A's states, the definitions and what can be carried out. They never
+ * depend on the condition or the manipulation scope. A gap (explicit/suspected) offers P1, P4 when possible and P5 when
+ * its necessary conditions hold; an undetermined issue offers P3, gather and P4 when possible.
+ */
+export type V41Candidates = Readonly<{
+  handling: readonly Readonly<{ id: string; gap: V41GapKind; actions: readonly V41HandlingAction[]; previousAiHold: boolean }>[];
+  movement: Readonly<{ kinds: readonly ('stay' | 'advance' | 'revisit')[]; revisit: readonly string[] }>;
+}>;
 export type V41SelectionTrace = Omit<VisualSelectionTrace, 'handling'> & Readonly<{
   version: typeof V41_SELECTION_VERSION;
+  /** The offered candidates, recorded apart from the choice, its execution and any intervention. */
+  candidates?: V41Candidates;
   handling: readonly Readonly<{
     id: string;
-    action: VisualSelectionTrace['handling'][number]['action'];
+    action: V41HandlingAction;
     previousAiHold: boolean;
   }>[];
 }>;

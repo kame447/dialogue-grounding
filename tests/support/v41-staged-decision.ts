@@ -41,3 +41,34 @@ export function stagedDecision(request: Pick<VisualDecisionRequest, 'stage' | 'm
   if (request.stage === 'recognition') return { initiative: { lead: 'unknown', quoteIds: [] }, ...result } as Fixture;
   return { ...result, handling: (result.handling as Fixture[]).map(({ id, action }) => ({ id, action })) };
 }
+
+/**
+ * The C request as 71c6f32b built it: the v41 C commit adds the candidate lines and gather to the C instruction and the
+ * code-built candidates and A's initiative to the material. Removing exactly those must restore the earlier bytes.
+ */
+export function withoutV41CCandidates<T extends Pick<VisualDecisionRequest, 'messages'>>(request: T, lines: readonly string[],
+  shape: string, previousRevisitCandidates?: readonly string[]): T {
+  const oldLine = 'P1 は repair_now、P2 は revisit（issueId を指定する）、P3 は hold、P4 は carry、P5 は practical。方略を指定せず続ける場合は in_progress。';
+  const newLine = 'P1 は repair_now、P2 は revisit（issueId を指定する）、P3 は hold、P4 は carry、P5 は practical。判断が未確定の論点を通常の対話として確かめ、判断に必要な情報を能動的に集める場合は gather。gather は修復ではなく、ずれを認定したことも意味しない。';
+  const once = (text: string, from: string, to: string) => {
+    if (text.split(from).length !== 2) throw Error('substitution:' + from.slice(0, 20));
+    return text.replace(from, () => to);
+  };
+  const [system, ...rest] = request.messages;
+  let content = once(system.content as string, newLine + '\n' + lines.join('\n'), oldLine);
+  content = once(content, shape, shape.replace('repair_now|gather|hold|carry|practical', 'repair_now|hold|carry|practical|in_progress'));
+  const material = rest.flatMap(m => {
+    if (typeof m.content !== 'string' || !m.content.startsWith('{')) return [m];
+    const part = JSON.parse(m.content);
+    if (['candidates', 'initiative'].includes(part.path?.[0])) return [];
+    if (previousRevisitCandidates && part.path?.length === 1 && part.path[0] === 'revisitCandidates')
+      return [{ ...m, content: JSON.stringify({ ...part, material: previousRevisitCandidates }) }];
+    if (!('candidates' in part) && !('initiative' in part)) return [m];
+    delete part.candidates;
+    delete part.initiative;
+    // 71c6f32b listed every open untouched issue; the C commit lists only eligible P2 targets.
+    if (previousRevisitCandidates) part.revisitCandidates = previousRevisitCandidates;
+    return [{ ...m, content: JSON.stringify(part) }];
+  });
+  return { ...request, messages: [{ ...system, content }, ...material] };
+}

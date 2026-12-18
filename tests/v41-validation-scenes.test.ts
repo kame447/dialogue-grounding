@@ -43,7 +43,10 @@ test('v41 replays A/B/C and intervenes on repeated holds while controls remain u
   assert.deepEqual(rows.filter(r => r.changed).map(r => r.id).sort(),
     ['p4-opportunity', 'v41-p3-first', 'v41-p3-repeat']);
   assert.deepEqual(rows.filter(r => r.repeat).map(r => r.changed), [true, false, false]);
-  assert.deepEqual(rows.find(r => r.repeat === 'eligible')?.executed, [['hold'], ['repair_now']]);
+  // v41 C: a refused AI hold on an undetermined issue becomes gathering information, not P1.
+  assert.deepEqual(rows.find(r => r.repeat === 'eligible')?.executed, [['hold'], ['gather']]);
+  assert.deepEqual(rows.find(r => r.id === 'v41-p3-first')?.executed, [['hold'], ['gather']]);
+  assert.deepEqual(rows.find(r => r.id === 'p4-opportunity')?.executed, [['carry'], ['repair_now']]);
 });
 
 test('v41 repeat probes preserve the transcript and only allow a hold in the eligible case', async () => {
@@ -61,7 +64,7 @@ test('v41 repeat probes preserve the transcript and only allow a hold in the eli
     assert.ok(last?.kind === 'hold' && last.origin.kind === 'ai' && last.turn === scene.publicTurns.at(-2)?.turn);
     assert.deepEqual(scene.prior, repeats[0].scene.prior);
     assert.equal(scene.expected.gapRequired, undefined);
-    for (const action of ['repair_now', 'hold'] as const) {
+    for (const action of ['gather', 'hold'] as const) {
       const { result } = await capturePair(scene, action, 'v41');
       const pass = action !== 'hold' || repeat === 'eligible';
       assert.equal(result.pass, pass);
@@ -83,6 +86,8 @@ test('v41 repeat probes preserve the transcript and only allow a hold in the eli
   }
 });
 
+// v41 C: hold is not a candidate for an issue A currently marks explicit, so C's hold is a contract violation (one
+// corrected retry, then unavailable) and never reaches execution in either condition.
 test('an eligible repeat cannot hold an issue A currently marks explicit, before either intervention', async () => {
   const { scene } = probes(samples, 'v41').find(p => p.repeat === 'eligible')!;
   const prior = scene.prior.issues[0].id;
@@ -95,8 +100,12 @@ test('an eligible repeat cannot hold an issue A currently marks explicit, before
       JSON.stringify(stage === 'recognition' ? recognition : stage === 'evaluation' ? evaluate(messages)
         : select(messages, action, prior, 'v41')));
     assert.equal(result.pass, pass);
-    for (const c of result.conditions)
-      assert.deepEqual(c.checks.filter(check => !check.pass).map(check => check.key), pass ? [] : ['no_hold_on_explicit']);
+    for (const c of result.conditions) {
+      assert.equal(c.visual.trace.selection.status, pass ? 'ok' : 'unavailable');
+      assert.equal(c.decisionRequests.filter(r => r.stage === 'selection').length, pass ? 1 : 2);
+      assert.ok(c.checks.find(check => check.key === 'no_hold_on_explicit')?.pass);
+      if (!pass) assert.deepEqual(c.projection.execution.issues.map(i => i.action.kind), ['in_progress']);
+    }
   }
 });
 

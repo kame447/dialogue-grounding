@@ -26,13 +26,13 @@ export function recognize(focus: string, turn: { turn: number; text: string }, g
   };
 }
 
-export function evaluate(messages: Capture['messages']) {
+export function evaluate(messages: Capture['messages'], namingImpact: V41Evaluation['namingImpact'] = 'partly_hindered') {
   // Stay inside the comparison cases B is offered for each issue.
   const allowed = new Map(material<V41PriorRecognition>(messages, 'priorRecognitions').map(row => [row.id, row.allowed]));
   const pick = <T extends string>(wanted: T, options?: readonly T[]) => !options || options.includes(wanted) ? wanted : options[0];
   return { evaluations: material<string>(messages, 'evaluate').map((id): V41Evaluation => ({
     id, progress: pick('partial', allowed.get(id)?.progress), transition: pick('narrowed', allowed.get(id)?.transition),
-    partnerContinuation: 'high', continuation: 'unknown', benefitElsewhere: 'low', namingImpact: 'partly_hindered',
+    partnerContinuation: 'high', continuation: 'unknown', benefitElsewhere: 'low', namingImpact,
   })) };
 }
 
@@ -86,7 +86,8 @@ export async function capturePair(scene: ValidationScene, action?: Action, versi
       const stage = tier.phase === 'generation' ? 'generation' : currentStage ?? visualStage(messages);
       captures.push({ stage, actions: [], messages });
       const content = stage === 'generation' ? publication : JSON.stringify(stage === 'recognition'
-        ? recognition : stage === 'evaluation' ? evaluate(messages) : select(messages, action, prior, version));
+        ? recognition : stage === 'evaluation' ? evaluate(messages, action === 'practical' ? 'can_proceed' : undefined)
+        : select(messages, action, prior, version));
       return { status: 200, data: { model: mockModel, choices: [{ message: { content }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 100, completion_tokens: 20 }, serviceTier: { requested: 'fast', served: 'fast' }, service_tier: 'fast' } };
     },
@@ -114,7 +115,7 @@ export async function capturePair(scene: ValidationScene, action?: Action, versi
     const execution = condition.projection.execution;
     const required = execution.issues.flatMap(({ action: a }): Action[] => {
       if (a.kind === 'hold' || a.kind === 'carry') return a.origin.kind === 'ai' ? [a.kind] : [];
-      return a.kind === 'repair_now' || a.kind === 'practical' ? [a.kind] : [];
+      return a.kind === 'repair_now' || a.kind === 'practical' || a.kind === 'gather' ? [a.kind] : [];
     });
     if (execution.root.kind === 'revisit') required.push('revisit');
     generations[index].actions = required;

@@ -4,6 +4,7 @@ import { MODEL_CONTRACT_V2 } from '../../model-identity-contract.ts';
 import { splitTerraFixedMaterial } from '../../jev-strategy-trial/generation.ts';
 import { readV41Evaluations } from '../../jev-strategy-trial/visual-decision.ts';
 import { V41_P1, V41_P2, V41_P3, V41_P4, V41_P5, V41_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import type { V41Candidates, V41HandlingAction } from '../../jev-strategy-trial/visual-contract.ts';
 import { audit, messageTexts, type Capture } from './audit.ts';
 
 export type JevProxy = {
@@ -69,7 +70,9 @@ function ids(value: unknown): string[] {
   return value;
 }
 
-const handling = { repair_now: V41_P1, hold: V41_P3, carry: V41_P4, practical: V41_P5, in_progress: '方略を指定せず続ける場合。' };
+// v41 C: each question offers only the actions in Terra's own candidates for that issue (the same code-built sets).
+const handling: Record<V41HandlingAction, string> = { repair_now: V41_P1, hold: V41_P3, carry: V41_P4, practical: V41_P5,
+  gather: '判断が未確定の論点を通常の対話として確かめ、判断に必要な情報を能動的に集める。修復ではなく、ずれを認定したことも意味しない。' };
 const questionFor = (id: string) => 'この質問では、decide の論点 ' + id + ' への対応を一つ選んでください。';
 const revisit = 'この質問では、revisitCandidates の論点へ再訪するかどうかを選んでください。';
 const handlingKey = (i: number) => 'handling_' + (i + 1);
@@ -81,12 +84,22 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   const prefix = system.content.split('\n').slice(0, -2).join('\n') + '\n';
   const state = reassemble(parts);
   verify(isDeepStrictEqual(splitTerraFixedMaterial(state), parts));
-  const decide = ids(state.decide), candidates = ids(state.revisitCandidates), evaluate = ids(state.evaluate);
-  verify(evaluate.length && isDeepStrictEqual(evaluate, decide.length ? decide : candidates));
+  const decide = ids(state.decide), evaluate = ids(state.evaluate);
+  verify(object(state.candidates));
+  const offered = state.candidates as V41Candidates;
+  verify(Array.isArray(offered.handling) && isDeepStrictEqual(offered.handling.map(h => h.id), decide) &&
+    object(offered.movement) && Array.isArray(offered.movement.revisit));
+  const candidates = ids(offered.movement.revisit);
+  verify(isDeepStrictEqual(ids(state.revisitCandidates), candidates.length ? candidates : ids(state.revisitCandidates)));
+  verify(evaluate.length && isDeepStrictEqual(evaluate.slice(0, decide.length), decide) &&
+    evaluate.slice(decide.length).every(id => ids(state.revisitCandidates).includes(id)));
   readV41Evaluations(state.evaluations, evaluate);
   const questions: Record<string, JevQuestion> = {};
   decide.forEach((id, i) => {
-    questions[handlingKey(i)] = { type: 'choice', instructions: prefix + questionFor(id), criteria: { ...handling } };
+    const actions = offered.handling[i].actions;
+    verify(actions.length && actions.every(a => Object.hasOwn(handling, a)));
+    questions[handlingKey(i)] = { type: 'choice', instructions: prefix + questionFor(id),
+      criteria: Object.fromEntries(actions.map(a => [a, handling[a]])) };
   });
   if (candidates.length) {
     const criteria: Record<string, string> = { stay: '再訪しない。' };
@@ -98,8 +111,7 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   verify(Object.keys(questions).length === decide.length + Number(!!candidates.length));
   decide.forEach((id, i) => {
     const q = questions[handlingKey(i)];
-    verify(q.instructions === expected + questionFor(id) &&
-      isDeepStrictEqual(Object.keys(q.criteria), ['repair_now', 'hold', 'carry', 'practical', 'in_progress']));
+    verify(q.instructions === expected + questionFor(id) && isDeepStrictEqual(Object.keys(q.criteria), offered.handling[i].actions));
   });
   if (candidates.length) {
     const q = questions.movement;

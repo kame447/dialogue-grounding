@@ -59,6 +59,7 @@ import type { VisualDecisionPort } from './visual-contract.ts';
 import { readV41Evaluations } from './visual-decision.ts';
 import { V41_EVALUATION_VERSION, V41_GENERATION_VERSION, V41_PARTICIPANT_PROFILE, V41_PIN_VERSION,
   V41_RECOGNITION_VERSION, V41_RUNTIME_VERSION, V41_SELECTION_VERSION } from './visual-contract.ts';
+import { V41_MANIPULATION_SCOPES } from './v41-profile.ts';
 import type { V41Pin, V41TurnRuntimeOptions } from './v41-profile.ts';
 import type { V40Pin, V40TurnRuntimeOptions } from './v40-profile.ts';
 
@@ -899,7 +900,10 @@ export function createV41TurnRuntime(options: V41TurnRuntimeOptions): CandidateT
       manifest.selectionVersion !== V41_SELECTION_VERSION ||
       manifest.strategyPolicy !== V36_STRATEGY_POLICY || manifest.stateVersion !== V36_STATE_VERSION ||
       !hash(base) || seed !== researchHash({ base, manifest }) || pin.version !== V41_PIN_VERSION ||
-      pin.profileSha256 !== candidateExtractionProfileHash(seed, spec)) return invalid();
+      pin.profileSha256 !== candidateExtractionProfileHash(seed, spec) ||
+      !V41_MANIPULATION_SCOPES.includes(manifest.manipulationScope)) return invalid();
+  // The P3/P4/P5 setting is recorded and selectable, but its P5 alternative is not approved: no trial may run with it.
+  if (manifest.manipulationScope !== 'p3_p4') throw new TypeError('v41_p5_alternative_unapproved');
   const visual: VisualDecisionPort = decideVisual ?? (async (request, call) =>
     (await common.client.complete(generationMessages(request.messages), { ...call, phase: 'visual_decision' })).text);
   return candidateRuntime({ ...common, rotationMode: manifest.rotationMode, spec, baseProfileSha256: seed,

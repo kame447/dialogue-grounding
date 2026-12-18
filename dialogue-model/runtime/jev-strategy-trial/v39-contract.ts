@@ -104,7 +104,7 @@ export type V39ExtractionRow = Readonly<{
 export type V39IssueRow = Readonly<{
   issueId: string; dependency: InterventionChange["dependency"];
   selected: IssueAction["kind"]; origin: V39Origin | null;
-  ifRefused: "repair_now" | "keep_requested_hold" | null;
+  ifRefused: "repair_now" | "gather" | "keep_requested_hold" | null;
   executed: IssueAction["kind"] | null; executedOrigin: V39Origin | null;
   replacement: InterventionChange["to"] | null;
 }>;

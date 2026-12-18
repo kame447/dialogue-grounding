@@ -19,6 +19,8 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
   | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
+  // v41: information gathering on an undetermined issue (not a repair; it never discloses a gap).
+  | Readonly<{ kind: 'gather' }>
   // Older trial records predate origin attribution. New turns always record it.
   | Readonly<{ kind: 'practical'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'hold'; origin: TrialOrigin }>

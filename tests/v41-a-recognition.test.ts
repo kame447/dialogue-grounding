@@ -7,7 +7,7 @@ import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strate
 import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evidence.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
-import { stagedDecision, stageRows, evaluation } from './support/v41-staged-decision.ts';
+import { stagedDecision, stageRows, evaluation, withoutV41CCandidates } from './support/v41-staged-decision.ts';
 import { stagedDecision as splitV40 } from './support/v40-staged-decision.ts';
 
 type Row = Record<string, any>;
@@ -76,12 +76,17 @@ test('B and C keep the full history in the original field order; only the B six-
   // ffed53b9/1218996a gave B 4da82afe… and C b441e5ca… with this fixture. The B change (six items, priorRecognitions)
   // alters both; tests/v41-b-evaluation.test.ts proves the old digests return when only those parts are put back.
   assert.equal(sha(B), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
-  assert.equal(sha(C), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
+  // The C commit adds candidates/gather/initiative to C; removing exactly those restores the 71c6f32b C bytes.
+  assert.equal(sha(C), '1a5d214ca9b52ff668fa212534de587910664e048278c464207890f25e509f81');
+  assert.equal(sha(withoutC(C)), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
   // The C commit adds A's initiative line and shape field; removing exactly those restores the 71c6f32b A bytes.
   assert.equal(sha(A), 'afb43caebb4491234cbd0198fb874892676740a25147720e0b64541e4f46ad8d');
   assert.equal(sha(withoutInitiative(A)), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
 });
+
+const withoutC = (request: VisualDecisionRequest, previous?: readonly string[]) => withoutV41CCandidates(request,
+  prompts.V41_SELECTION_CANDIDATE_LINES, JSON.stringify(prompts.V41_SELECTION_SHAPE), previous);
 
 /** The A request as 71c6f32b built it: without the initiative instruction line and the initiative shape field. */
 function withoutInitiative(request: Pick<VisualDecisionRequest, 'messages'>) {
@@ -197,7 +202,10 @@ test('requests within the old budget match 3839ea57 except for the B six-item ch
   // Only the B change (six items, priorRecognitions; exp/v41-b-evaluation-r2) alters them, as the substitution test in
   // tests/v41-b-evaluation.test.ts shows for the same request builder.
   assert.equal(sha(B.request), '82c5120cff89fb74a2f0c6452ba479bbc8e079b716fed7c8cceccd65ec858259');
-  assert.equal(sha(C), '3299e47c2f650c1dabfbfb092192369379e688ed43c889726b6b8b70a583ea5a');
+  assert.equal(sha(C), '0515effee2204af2e515480f2090afb8aabfac90b2930c9c7872cbcf51b69a70');
+  // tail and wing have no saved recognition, so they are no longer P2 targets; 71c6f32b listed them as open and untouched.
+  assert.deepEqual(stageRows<string>(C.messages, 'revisitCandidates'), []);
+  assert.equal(sha(withoutC(C, ['tail', 'wing'])), '3299e47c2f650c1dabfbfb092192369379e688ed43c889726b6b8b70a583ea5a');
 });
 
 test('F4: a quote A used from turn 3 of 91 resolves to its public text in A, B and C', () => {

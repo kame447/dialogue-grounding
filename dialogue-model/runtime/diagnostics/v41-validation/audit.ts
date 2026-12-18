@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs';
 import type { RequestMessage } from '../../v26/contract.ts';
 
 export const agreedSha256 = '9da4f32e33bc66e74c94c3bc25faf3ec3e3df22be314cc104f2965ff0b2039d7';
+/** Actions whose D directive is an agreed block. */
 export const actions = ['repair_now', 'revisit', 'hold', 'carry', 'practical'] as const;
-export type Action = typeof actions[number];
+/** v41 C adds gather (information gathering on an undetermined issue); its D directive is not an agreed line. */
+const executable = [...actions, 'gather'] as const;
+export type Action = typeof executable[number];
 export type Capture = {
   stage: 'recognition' | 'evaluation' | 'selection' | 'generation';
   actions: readonly Action[];
@@ -61,7 +64,7 @@ export function messageTexts(messages: readonly RequestMessage[]) {
 
 export function audit(lines: readonly string[], request: Capture) {
   if (lines.length !== 190 || !['recognition', 'evaluation', 'selection', 'generation'].includes(request.stage) ||
-    !Array.isArray(request.actions) || request.actions.some(a => !actions.includes(a)) ||
+    !Array.isArray(request.actions) || request.actions.some(a => !executable.includes(a)) ||
     (request.stage !== 'generation' && request.actions.length)) throw Error('audit_input');
   const fields = messageTexts(request.messages);
   const rows = blocks.map(([start, end, rule, a, d]) => {

@@ -6,12 +6,17 @@ import { monitor } from './inspect.ts';
 import { flags, replay, type Complete } from './replay.ts';
 
 // Deliberately select hold on the first evaluation. Subsequent turns must not inherit it.
+// v41 C offers P3 only on an undetermined issue, so the v41 mock recognizes the first issue as undetermined.
 export function mockPort(input: ReplayInput, version: Version = 'v40'): Complete {
   const focus = input.own.ownAnchors[0].id;
   let index = 1;
   return async (stage, messages) => {
     let text = 'mock';
-    if (stage === 'recognition') text = JSON.stringify(recognize(focus, input.events[index], index === 1));
+    if (stage === 'recognition') {
+      const recognition = recognize(focus, input.events[index], index === 1);
+      if (version === 'v41') for (const gap of recognition.gaps) gap.gap = 'undetermined';
+      text = JSON.stringify(recognition);
+    }
     else if (stage === 'evaluation' && version === 'v41') text = JSON.stringify(evaluate(messages));
     else if (stage === 'selection') text = JSON.stringify(select(messages, 'hold', undefined, version));
     else if (stage === 'recovery') index += 2;

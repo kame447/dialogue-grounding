@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createTrialMemory } from '../../jev-strategy-trial/memory.ts';
+import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../../jev-strategy-trial/memory.ts';
 import { LONG_NAME, VALIDATION_SLOTS, validationScenes } from '../v40-vision-validation/cases.ts';
 import type { V41Scene } from './pair.ts';
 import { privateRoot } from './capture.ts';
@@ -67,6 +67,10 @@ export function probes(samples: Samples, version: Version = 'v40'): Probe[] {
       return { scene: { ...scene, expected: { ...scene.expected, control: undefined, aiHold: 'forbidden' } },
         mockAction: 'repair_now' };
     }
+    // v41 C admits P2 only for an issue whose latest A recognition is a mismatch. A v41 trial saves that recognition
+    // with every recognized issue, so the v41 revisit probes carry the turn-5 recognition the v40 scenes predate.
+    if (version === 'v41' && scene.expected.selection === 'revisit') return { scene: { ...scene, prior: recognized(scene.prior) },
+      mockAction: fallback(scene) };
     return { scene, mockAction: fallback(scene) };
   });
   const repeatCases = { 'p3-repeat': 'eligible', 'p3-no-information': 'no_information', 'p3-unclear': 'unclear' } as const;
@@ -104,9 +108,19 @@ export function probes(samples: Samples, version: Version = 'v40'): Probe[] {
         ...(version === 'v41' && repeat && { aiHold: repeat === 'eligible' ? 'optional' as const : 'forbidden' as const }),
         ...((id === 'like' || id === 'same') && { noHumanProposal: true }),
         ...(id === 'accept' && { name: LONG_NAME }), ...(id === 'p5-nonblocking' && { optionalName: true }) } };
-    result.push({ scene, mockAction: choices[id] ?? fallback(scene), repeat });
+    // v41 C offers no P1 on an undetermined issue; the non-P3 choice there is gathering information.
+    const mockAction = version === 'v41' && repeat && repeat !== 'eligible' ? 'gather' : choices[id] ?? fallback(scene);
+    result.push({ scene, mockAction, repeat });
   }
   return result;
+}
+
+function recognized(prior: TrialMemory): TrialMemory {
+  const [issue] = prior.issues;
+  if (prior.issues.length !== 1 || !issue.gap || issue.gap.origin !== 'explicit') throw Error('revisit_prior');
+  return applyTrialUpdates(prior, { recognitions: [{ issueId: issue.id, turn: 5, gap: 'explicit', status: 'open',
+    figures: issue.figures, quoteId: issue.gap.quoteId, evidence: issue.evidence,
+    ownView: 'mock1', partnerView: 'mock2', discrepancy: 'mock3' }] });
 }
 
 export async function runMockScenes(samples: Samples, version: Version = 'v40') {
@@ -120,6 +134,9 @@ export async function runMockScenes(samples: Samples, version: Version = 'v40') 
     const v40Limit = version === 'v40' && (scene.id === 'p3-used' || repeat === 'eligible');
     const expected = v40Limit ? 'repair_now' : mockAction;
     const replaced = expected === 'hold' || expected === 'carry';
+    // v41: the plan's own alternative (gather for an AI hold or an undetermined carry, repair_now for a gap carry).
+    const planned = allowed.visual.selected.plan.issues[0]?.action;
+    const alternative: Action = version === 'v41' && planned && 'ifRefused' in planned && planned.ifRefused === 'gather' ? 'gather' : 'repair_now';
     const changed = allowed.generationHash !== repair.generationHash;
     const matches = (i: number, action?: Action) => actions[i]?.length === (action ? 1 : 0) && actions[i]?.[0] === action;
     const equalDecisions = JSON.stringify(allowed.decisionRequests) === JSON.stringify(repair.decisionRequests);
@@ -128,7 +145,7 @@ export async function runMockScenes(samples: Samples, version: Version = 'v40') 
     const repeated = version === 'v41' && (repeat || scene.id === 'p3-used');
     const priorHold = !repeated || !!handling && 'previousAiHold' in handling && handling.previousAiHold;
     const pass = result.pass && priorHold && equalDecisions && changed === replaced && matches(0, expected) &&
-      matches(1, replaced ? 'repair_now' : expected) && captures.length === expectedCalls;
+      matches(1, replaced ? alternative : expected) && captures.length === expectedCalls;
     rows.push({ id: scene.id, pass, equalDecisions, changed, repeat, internal: allowed.visual.trace.selection.handling.map(h => h.action),
       movement: allowed.visual.trace.selection.movement, executed: actions, speechReview: null,
       elapsedMs: result.conditions.map(c => c.elapsedMs) });

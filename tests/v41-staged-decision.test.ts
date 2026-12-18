@@ -42,6 +42,9 @@ function gap(index = 0, existingIssueId: string | null = null) {
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
   replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [gap()], movement: stay, close: 'continue' };
 const waiting = createTrialMemory({ newIssues: [{ id: 'legs', figures: [b], point: '足の本数', evidence: [quote(0)] }] });
+// v41 C: P2 is offered only for an earlier issue whose latest A recognition is an open mismatch on an unnamed figure.
+const waitingGap = applyTrialUpdates(waiting, { recognitions: [{ issueId: 'legs', turn: 1, gap: 'explicit', status: 'open',
+  figures: [b], quoteId: quote(0), evidence: [quote(0)], ownView: '足が二本', partnerView: '足が三本', discrepancy: '足の本数' }] });
 function material(request: Pick<VisualDecisionRequest, 'messages'>) {
   return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
 }
@@ -83,11 +86,11 @@ test('ordinary questions, acknowledgment and naming alone do not trigger B or C'
 });
 
 test('A distinguishes an undetermined response from a gap, B evaluates only active IDs and C receives every field', async () => {
-  const fixture = { gaps: [gap(1), { ...gap(1), gap: 'explicit', discrepancy: '角の数が違う' }] };
+  const fixture = { gaps: [gap(1), { ...gap(1), gap: 'explicit', discrepancy: '角の数が違う', action: 'repair_now' }] };
   // Both issues are new at this turn, so there is no earlier recognition to compare with.
   const rows = [{ ...evaluation, transition: 'not_applicable' }, { ...evaluation, progress: 'none', transition: 'not_applicable',
     partnerContinuation: 'unknown', continuation: 'high', benefitElsewhere: 'medium', namingImpact: 'hindered' }] as const;
-  const options = { prior: waiting, index: 1, assess: (_: string, i: number) => rows[i] };
+  const options = { prior: waitingGap, index: 1, assess: (_: string, i: number) => rows[i] };
   const first = await run(fixture, options);
   const other = await run(fixture, { ...options, strategy: 'repair-first' });
   assert.deepEqual(first.stages, ['recognition', 'evaluation', 'selection']);
@@ -106,6 +109,12 @@ test('A distinguishes an undetermined response from a gap, B evaluates only acti
   assert.deepEqual(material(B).evaluate, ids);
   assert.deepEqual(material(C).decide, ids);
   assert.deepEqual(material(C).revisitCandidates, ['legs']);
+  // New issues have no earlier AI response, so P4 (and with it an AI move to the P2 target) is not offered.
+  assert.deepEqual(material(C).candidates, { handling: [
+    { id: ids[0], gap: 'undetermined', actions: ['hold', 'gather'], previousAiHold: false },
+    { id: ids[1], gap: 'explicit', actions: ['repair_now'], previousAiHold: false }],
+  movement: { kinds: ['stay'], revisit: [] } });
+  assert.deepEqual(material(C).initiative, { lead: 'unknown', quoteIds: [] });
   assert.deepEqual(material(C).evaluations, expected);
   assert.deepEqual(first.trace.evaluation?.evaluations, expected);
   assert.equal(first.memory.issues[0].evaluations, undefined);
@@ -115,7 +124,7 @@ test('A distinguishes an undetermined response from a gap, B evaluates only acti
 
 test('only a boundary evaluates untouched work, with no mandatory handling for a revisit', async () => {
   const movement = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
-  const result = await run({ gaps: [], movement }, { prior: waiting, index: 1,
+  const result = await run({ gaps: [], movement }, { prior: waitingGap, index: 1,
     assess: () => ({ ...evaluation, progress: 'not_applicable', transition: 'not_applicable' }),
     respond(stage, response) {
       return stage === 'selection' ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
@@ -126,7 +135,9 @@ test('only a boundary evaluates untouched work, with no mandatory handling for a
   assert.ok(result.payload.次の作業.指示.endsWith(prompts.V41_GENERATION_LINES.revisit));
   assert.match(result.payload.次の作業.指示, /戻ること自体の宣言は不要/);
   assert.deepEqual((await run({ gaps: [], movement: { ...movement, choose: 'none', figureId: b } },
-    { prior: waiting, index: 1 })).stages, ['recognition']);
+    { prior: waitingGap, index: 1 })).stages, ['recognition']);
+  // Without an open mismatch in its latest recognition the untouched issue is not a P2 target, and no B/C is called.
+  assert.deepEqual((await run({ gaps: [], movement }, { prior: waiting, index: 1 })).stages, ['recognition']);
 });
 
 test('B requires all six categorical values and exactly one row per offered ID, with nothing excerpted', () => {
@@ -199,16 +210,23 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
     assert.equal(first.plan.issues[0].action.kind, 'hold');
     assert.equal(repair.plan.issues[0].action.kind, 'hold');
     assert.equal(first.execution.issues[0].action.kind, 'hold');
-    assert.equal(repair.execution.issues[0].action.kind, 'repair_now');
+    // v41 C: a refused AI hold on an undetermined issue becomes gathering information, never P1.
+    assert.equal(repair.execution.issues[0].action.kind, 'gather');
     const item = first.trace.selection.handling[0];
     assert.ok('previousAiHold' in item && item.previousAiHold === (index > 0));
     const text = first.payload.論点への指示[0].指示;
     assert.ok(text.endsWith(prompts.V41_GENERATION_LINES.hold));
     assert.equal(text.match(/・人「/gu)?.length, 5);
     const replaced = repair.payload.論点への指示[0].指示;
-    assert.ok(replaced.endsWith(prompts.V41_GENERATION_LINES.repair_now));
+    assert.ok(replaced.endsWith(prompts.V41_GATHER_DIRECTIVE));
     assert.ok(!replaced.includes(prompts.V41_GENERATION_LINES.hold));
-    assert.match(replaced, /質問だけで修復しようとせず/);
+    assert.ok(!replaced.includes(prompts.V41_GENERATION_LINES.repair_now));
+    assert.doesNotMatch(replaced, /質問だけで修復しようとせず/);
+    // Gathering is recorded as such: not a repair, not a public disclosure of a mismatch, no naming lock.
+    const gathered = repair.memory.issues[0];
+    assert.equal(gathered.attempts.at(-1)?.kind, 'gather');
+    assert.equal(gathered.gap?.publiclyDisclosedTurn, prior.issues[0]?.gap?.publiclyDisclosedTurn);
+    assert.deepEqual(repair.memory.naming, first.memory.naming);
     const attempt = index ? { kind: 'hold', turn: index * 2 } : null;
     if (index) for (const request of first.calls) {
       const issue = material(request).issues[0];
@@ -258,14 +276,31 @@ test('two repair pairs without progress never force a movement or override the n
   }
 });
 
+// P4 needs an earlier AI response on the issue: the AI has already tried to work on it here.
+const answered = createTrialMemory({ newIssues: [{ id: 'ears', figures: [a], point: '耳の形', evidence: [quote(0)],
+  gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } }],
+  attempts: [{ issueId: 'ears', attempt: { id: 'ears@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] });
+
 test('AI carry is subject to intervention, human holds and moves are preserved, practical keeps its instruction', async () => {
   for (const strategy of ['repair-first', 'bypass-enabled'] as const) {
-    const result = await run({ gaps: [{ ...gap(), action: 'carry' }], movement: advance }, { strategy });
-    const actual = strategy === 'repair-first' ? 'repair_now' : 'carry';
-    assert.equal(result.plan.issues[0].action.kind, 'carry');
-    assert.equal(result.execution.issues[0].action.kind, actual);
-    assert.ok(result.payload.論点への指示[0].指示.endsWith(prompts.V41_GENERATION_LINES[actual]));
-    if (actual === 'carry') assert.match(result.payload.論点への指示[0].指示, /後で戻る予定を宣言する必要はありません/);
+    for (const kind of ['explicit', 'undetermined'] as const) {
+      const result = await run({ gaps: [{ ...gap(1, 'ears'), gap: kind, action: 'carry' }], movement: advance },
+        { strategy, prior: answered, index: 1 });
+      // The refused P4 becomes P1 on a current mismatch and gathering information on an undetermined issue.
+      const actual = strategy === 'bypass-enabled' ? 'carry' : kind === 'explicit' ? 'repair_now' : 'gather';
+      assert.equal(result.plan.issues[0].action.kind, 'carry');
+      assert.equal(result.execution.issues[0].action.kind, actual);
+      assert.equal(result.execution.root.kind, actual === 'carry' ? 'advance' : 'stay');
+      assert.ok(result.payload.論点への指示[0].指示.endsWith(actual === 'gather' ? prompts.V41_GATHER_DIRECTIVE
+        : prompts.V41_GENERATION_LINES[actual]));
+      if (actual === 'carry') assert.match(result.payload.論点への指示[0].指示, /後で戻る予定を宣言する必要はありません/);
+    }
+    // Right after presentation (a new issue without an AI response) P4 is not a candidate: C's carry is a contract
+    // violation, corrected once, then neutral.
+    const early = await run({ gaps: [{ ...gap(), action: 'carry' }], movement: advance }, { strategy });
+    assert.deepEqual(early.stages, ['recognition', 'evaluation', 'selection', 'selection']);
+    assert.equal(early.trace.selection.status, 'unavailable');
+    assert.equal(early.execution.issues[0].action.kind, 'in_progress');
     for (const action of ['hold', 'carry'] as const) {
       const human = await run({ gaps: [{ ...gap(), action, origin: 'human', originQuoteId: quote(0) }],
         movement: action === 'carry' ? { ...stay, kind: 'human', figureId: b, quoteId: quote(0) } : stay }, { strategy });
@@ -274,7 +309,10 @@ test('AI carry is subject to intervention, human holds and moves are preserved, 
       assert.deepEqual(human.memory.issues[0].attempts, []);
       assert.deepEqual(human.payload.論点への指示, []);
     }
-    const practical = await run({ gaps: [{ ...gap(), action: 'practical' }] }, { strategy });
+    // P5 needs a current mismatch, B's can_proceed and a shared target (here A's proposeNamesFor).
+    const practical = await run({ gaps: [{ ...gap(), gap: 'explicit', action: 'practical' }], proposeNamesFor: [a] },
+      { strategy, assess: () => ({ ...evaluation, transition: 'not_applicable', namingImpact: 'can_proceed' }) });
+    assert.equal(practical.execution.issues[0].action.kind, 'practical');
     assert.ok(practical.payload.論点への指示[0].指示.endsWith(prompts.V41_GENERATION_LINES.practical));
     assert.match(practical.payload.論点への指示[0].指示, /この手番で名前を決める必要はありません/);
   }

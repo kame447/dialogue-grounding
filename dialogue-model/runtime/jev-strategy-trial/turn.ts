@@ -20,7 +20,7 @@ import type { V38Judgment } from "./transition-v38.ts";
 import { issuePlanId } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import { projectExecution } from "./intervention.ts";
-import type { ExecutedIssue, ExecutionPlan, ProjectedExecution } from "./intervention.ts";
+import type { ExecutedIssue, ExecutionPlan, ProjectedExecution, V41Projection } from "./intervention.ts";
 import type { PreparedLocalJevStrategyTrial } from "./local-trial.ts";
 import { applyTrialUpdates, createTrialMemory } from "./memory.ts";
 import type { IssueGap, TrialAttempt, TrialMemory, TrialOrigin, TrialUpdates } from "./memory.ts";
@@ -302,7 +302,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     Omit<Extract<TrialAttempt, { kind: "carry" }>, "id" | "turn" | "evidence"> |
     Readonly<{ kind: "practical"; origin: TrialOrigin }> |
     Readonly<{ kind: "in_progress"; origin?: TrialOrigin }> |
-    Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation"; executedAs?: TrialAttempt["executedAs"] }>,
+    Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation" | "gather"; executedAs?: TrialAttempt["executedAs"] }>,
   quoteIds: readonly QuoteId[]): void {
     if (generationContext.v38?.participantV39 && (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human") {
       addEvidence(issueId, quoteIds);
@@ -344,6 +344,9 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       addAttempt(id, action, action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
     } else if (action.kind === "consult" || action.kind === "in_progress") {
       addAttempt(id, { kind: action.kind }, sources);
+    } else if (action.kind === "gather") {
+      // v41: recorded as information gathering, never as a repair or a public raising of a gap.
+      addAttempt(id, { kind: "gather" }, sources);
     }
   }
   for (const issue of execution.issues) record(issue);
@@ -449,6 +452,7 @@ export function createTrialTurns(
   {
     namingAuthority = trial.approval.namingAuthority ?? "jev_permit", planStateMode = trial.approval.planStateMode ?? "legacy", strictPrestage = false,
     disableAutoMerge = false, agreedFixes, v38, historyLimits, semanticOptions, comparisonFromMemo, jevCallCache,
+    v41Manipulation = { manipulation: "p3_p4" },
   }: Readonly<{
     namingAuthority?: NamingAuthority; planStateMode?: PlanStateMode; strictPrestage?: boolean; disableAutoMerge?: boolean;
     agreedFixes?: boolean;
@@ -457,6 +461,8 @@ export function createTrialTurns(
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
     comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
     jevCallCache?: JevCallCache;
+    /** v41 only: which AI strategies the condition manipulates (default P3/P4) and the P5 replacement point. */
+    v41Manipulation?: V41Projection;
   }> = {},
 ) {
   const { own, approval } = trial;
@@ -490,6 +496,11 @@ export function createTrialTurns(
       const result = await extractSemanticUnits(turn, turns, extract, { ...semanticOptions, signal }, v38);
       return result.guard ? [...result.units, result.guard] : result.units;
     }))).flat();
+  }
+
+  /** The condition and its scope reach only the projection; A, B, C and their candidate sets never see them. */
+  function v41Projection(prepared: Pick<StagedTurn, "visualDecision">): V41Projection | undefined {
+    return prepared.visualDecision?.trace.version === V41_RECOGNITION_VERSION ? v41Manipulation : undefined;
   }
 
   function checkpointTurn(prepared: StagedTurn): PreparedTrialCheckpoint {
@@ -819,7 +830,7 @@ export function createTrialTurns(
 
   async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal,
     onProjection?: (projection: ProjectedExecution) => void) {
-    const projection = projectExecution(selected.plan, strategy);
+    const projection = projectExecution(selected.plan, strategy, v41Projection(prepared));
     if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
     const generation = await generateForRequest(request, signal);
@@ -878,7 +889,7 @@ export function createTrialTurns(
         return { status: "failed", runtimeVersion, stage: "plan", kind, prepared, planAnswers, ...planningRecord() };
       }
     }
-    const projection = projectExecution(selected.plan, strategy);
+    const projection = projectExecution(selected.plan, strategy, v41Projection(prepared));
     const generationRequest = captureGeneration(prepared.generationContext, projection.execution);
     const trialPlan = { runtimeVersion, prepared, planAnswers, selected, projection, generationRequest, ...planningRecord() } as const;
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };

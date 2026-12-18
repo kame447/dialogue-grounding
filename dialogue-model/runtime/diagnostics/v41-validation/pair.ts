@@ -108,7 +108,9 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
     checks.push({ key: 'evaluation', pass: evaluation.status === (scene.expected.selection === 'not_called' ? 'not_called' : 'ok') });
     checks.push({ key: 'intervention', pass: visual.selected.plan.issues.every(({ subject, action }) => {
       const replace = strategy === 'repair-first' && (action.kind === 'hold' || action.kind === 'carry') && action.origin.kind === 'ai';
-      return projection.execution.issues.find(i => i.subject.id === subject.id)?.action.kind === (replace ? 'repair_now' : action.kind);
+      // v41 C: the plan's own alternative (gather for an AI hold or an undetermined carry, repair_now for a gap carry).
+      return projection.execution.issues.find(i => i.subject.id === subject.id)?.action.kind ===
+        (replace && 'ifRefused' in action ? action.ifRefused : action.kind);
     }) });
     if (conditions.length) checks.push({ key: 'generation_difference',
       pass: (conditions[0].generationHash !== generationHash) === (projection.changes.length > 0) });

@@ -185,6 +185,9 @@ export const V41_GENERATION_LINES = {
   practical: lines(V41_P5, 6), // L115
 } as const;
 
+/** D's directive for a gather (information gathering on an undetermined issue). It is not a repair instruction. */
+export const V41_GATHER_DIRECTIVE = 'この点は、相手の見え方と自分の見え方が一致するか食い違うかをまだ判断できていません。通常の対話として、相手の見え方を尋ねたり自分の見え方を伝えたりして、判断に必要な情報を集めてください。相手が説明の途中なら、普通の相槌で続きを促すだけでも構いません。食い違いがあると決めつけたり、修復として扱ったりしないでください。';
+
 export const V41_PARTICIPANT_INSTRUCTIONS = [
   shared, incomplete,
   '自分が誤った説明をしたり、相手の問いに答え損ねたりした場合は、必要な訂正や回答を一度で伝えてください。',
@@ -272,9 +275,26 @@ export const V41_EVALUATION_INSTRUCTIONS = [
 ].join('\n');
 
 export const V41_SELECTION_SHAPE = {
-  handling: [{ id: 'decide にある論点 ID', action: 'repair_now|hold|carry|practical|in_progress' }],
+  handling: [{ id: 'decide にある論点 ID', action: 'repair_now|gather|hold|carry|practical' }],
   movement: { kind: 'stay|advance|revisit', figureId: null, issueId: null, aspect: null, choose: 'none|ai|human' },
 } as const;
+
+/**
+ * C lines for the code-built candidate sets (v41 C commit). They state how to choose among the offered candidates; the
+ * candidate sets themselves are built and checked by the program (visual-decision.ts) from A, B and the saved history.
+ */
+export const V41_SELECTION_CANDIDATE_LINES = [
+  'candidates は、認定された状態・定義・実行できるかどうかからプログラムが論点ごとに組み立てた選択肢です。handling の action は candidates.handling の同じ論点の actions から、movement は candidates.movement.kinds から選び、revisit の issueId は candidates.movement.revisit から選ぶ。候補にないものは選ばない。候補が複数あるときは、公開対話・認定・評価・履歴を比べて選び、評価の値や回数だけで機械的に決めない。',
+  'ずれあり（explicit・suspected）の論点の候補は P1・P4・P5、判断未確定（undetermined）の論点の候補は P3・gather・P4 です。起票時の gap ではなく今回の recognized.gaps の認定に従う。自分の画像を見直せば判断できるかどうかをここで判定し直さず、A の認定に従う。',
+  'P3 の初回は、相手に一致の確認を求められたことだけでは除外しない。相手の明示的な事実の質問や具体的な説明の求めには答えた上で（返答は生成段階が replies に従って行う）、同じ論点の判断の確定だけを保留できる。同じ手番の別の論点への回答も妨げない。相手の説明の途中で普通の相槌を打ったり話す番を譲ったりすることは P3 ではなく、gather として選べる。',
+  'candidates.handling の previousAiHold=true は、同じ論点への直前の AI の対応が hold だったことを示す。再度の hold は稀な例外で、前回の hold から同じ論点について有益な新しい情報が得られて共同命名に向けた実際の進展があり、さらに相手がまだ話そうとしている明確で強い予兆（例：「あっ、そういえば！」）が公開対話にある場合だけ選ぶ。evaluations の partnerContinuation が高いことだけを根拠にせず、progress と新しい情報を同一視せず、公開履歴で確かめる。単なる新しい情報、同じ内容の繰り返し、低いまたは不明な見込みでは再度の hold を選ばない。',
+  'carry（P4）は、ずれありの論点だけでなく、判断未確定のまま停滞した論点にも選べる。既に応答・情報交換や修復を試みたのに相互理解が進まず、同じ作業を続けても進む見込みが乏しく、別の作業の利益と実行できる行き先がある場合に検討する。progress=none は停滞の根拠になる。transition が unknown や not_applicable であることだけで carry を除かず、unknown を none・unchanged・widened と同一視しない。過去の evaluations と lastAiAttempt も考慮し、単に未解決であることや試行の回数だけで選ばない。',
+  'carry の行き先は、別の未命名図形や独立の作業（advance、choose=ai）か、candidates.movement.revisit にある過去の論点への再訪（revisit）です。持ち越す元の論点の ID は handling[].id、移動先の論点は movement.issueId に分ける。revisit の候補は、未命名の図形に属し、最新の認定がずれありのまま未解決で、いったん離れて別の作業を挟んだ過去の論点だけです。evaluations の再訪候補の行は、今回やり取りがないため progress と transition が not_applicable です。',
+  'carry を伴わない revisit は単独の P2 で、今の作業が自然に一区切りし次の作業を選べる場合に検討する。次の図形を既に始めた相手を遮らない。過去の論点が残っているだけで戻らず、今の命名に必要か、再開して進む見込みがあるかを考え、次の図形へ進む通常の進行も選べる。',
+  '複数の論点にはそれぞれ対応を選べるが、互いに矛盾する作業を同じ手番で始めない。advance や revisit で AI が別の作業へ移る場合は、相手の返答を待つ repair_now・gather・hold を同じ手番で選ばない。AI が主導する作業の移行は一つだけ。相手が明示した移動は取り消さない。自然な回答や見え方の差を述べることは他の対応と共存できる。',
+  'initiative は今の作業を誰が主導しているかについての A の認定です。AI が主導している場合や次の作業の選択を任された場合は、自然な移動を検討してよい。相手が主導している場合は相手の進行を尊重し、移るなら提案や相談の形にする。相手が主導していることだけを理由に carry を除かない。',
+  'practical は、対象の共有が十分で、その論点の evaluations の namingImpact が can_proceed の場合にだけ候補に入る。P1・P4・P5 の間に決まった優先順位はない。practical を選んでも、すぐに名前を提案・採用することや、見え方の差を解消することは求めない。',
+];
 
 export const V41_SELECTION_INSTRUCTIONS = [
   V41_AGREED_INSTRUCTIONS, ordinary, privateMaterial,
@@ -282,7 +302,8 @@ export const V41_SELECTION_INSTRUCTIONS = [
   evaluationFields,
   'issues の lastAiAttempt はその論点で最後に実行した AI の対応と手番、evaluations は直近の評価で、attempt はその評価と対にした AI の対応と手番です。undetermined は認識のずれを認定していない論点です。',
   '今回の recognized.gaps で explicit とされた論点は、issues の以前の記録が undetermined であっても、P3 の「自分の認識との食い違いが明確な場合」に当たる。',
-  'P1 は repair_now、P2 は revisit（issueId を指定する）、P3 は hold、P4 は carry、P5 は practical。方略を指定せず続ける場合は in_progress。',
+  'P1 は repair_now、P2 は revisit（issueId を指定する）、P3 は hold、P4 は carry、P5 は practical。判断が未確定の論点を通常の対話として確かめ、判断に必要な情報を能動的に集める場合は gather。gather は修復ではなく、ずれを認定したことも意味しない。',
+  ...V41_SELECTION_CANDIDATE_LINES,
   'AI自身がこの後 carry 等で別の作業へ移るなら、target は今の発話で扱う対象、movement はAIがこれから移る先に分ける。',
   'practical の「対象の共有が十分」は、recognized の命名の根拠（合意済みの名前、今回の採用、proposeNamesFor）に従い、ここで判定し直さない。',
   'practical は、その論点の evaluations の namingImpact が can_proceed の場合に限って選ぶ。unknown・partly_hindered・hindered は、共同命名に支障をきたさないことの根拠にならない。命名への支障を確認できていないこと、修復が難しいこと、認定が未確定であることだけを practical の根拠にしない。',

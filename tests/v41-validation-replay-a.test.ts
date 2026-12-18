@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { VALIDATION_SLOTS, validationScenes } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
+import { LONG_NAME, VALIDATION_SLOTS, validationScenes } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
+import { additions, probes } from '../dialogue-model/runtime/diagnostics/v41-validation/scenes.ts';
 import { V41_AGREED_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { compareScene } from '../dialogue-model/runtime/diagnostics/v41-validation/jev-scenes.ts';
 import { selectWithJev, type JevRecord } from '../dialogue-model/runtime/diagnostics/v41-validation/jev-selection.ts';
@@ -85,23 +86,31 @@ function baseline(scene: V41Scene, action?: Action): Dispatch {
   const focus = scene.expected.target ?? VALIDATION_SLOTS[1];
   const a = recognize(focus, scene.publicTurns.at(-1)!, action !== 'revisit', prior ?? null);
   if (action === 'practical') a.proposeNamesFor = [focus];
+  if (scene.id === 'v41-p3-first') a.gaps[0].gap = 'undetermined';
   let d = 0;
   return async (stage, m) => stage === 'generation' ? 'mock_' + ++d : JSON.stringify(
-    stage === 'recognition' ? a : stage === 'evaluation' ? evaluate(m) : select(m, action, prior, 'v41'));
+    stage === 'recognition' ? a : stage === 'evaluation' ? evaluate(m, action === 'practical' ? 'can_proceed' : undefined)
+      : select(m, action, prior, 'v41'));
 }
 
 test('equal Jev and Terra choices yield identical execution and D bytes, with condition-specific D16 replies', async () => {
   const lines = V41_AGREED_INSTRUCTIONS.split('\n').concat(Array.from({ length: 62 }, (_, i) => 'excluded_' + i));
-  for (const [id, action] of [['p3-opportunity', 'hold'], ['p4-opportunity', 'carry'], ['p5-detail', 'practical'],
-    ['p2-opportunity', 'revisit'], ['p3-opportunity', undefined]] as const) {
-    const scene = validationScenes().find(s => s.id === id)!;
+  // v41 C: every choice is one of the code-built candidates (P3 on an undetermined issue, P1/P4 on a gap, P5 after
+  // B's can_proceed on a shared target, P2 on an eligible earlier issue).
+  const samples = {} as Parameters<typeof probes>[0];
+  for (const id of additions) samples[id] = id.startsWith('p3-') ? ['fixture_' + id]
+    : [id === 'accept' ? LONG_NAME : 'prefix', 'fixture_' + id];
+  const scenes = probes(samples, 'v41').map(p => p.scene);
+  for (const [id, action] of [['v41-p3-first', 'hold'], ['p4-opportunity', 'carry'], ['p5-detail', 'practical'],
+    ['p2-opportunity', 'revisit'], ['p3-opportunity', 'repair_now']] as const) {
+    const scene = scenes.find(s => s.id === id)!;
     let calls = 0;
     const result = await compareScene(scene, mockModel, baseline(scene, action), m => selectWithJev({
       async participantUsageChoices(payload, model) {
         calls++;
         const { questions } = payload as JevRecord['request'];
         const answers = Object.fromEntries(Object.entries(questions).map(([key, question]) => [key, {
-          type: 'choice', choice: key === 'movement' ? action === 'revisit' ? 'revisit_1' : 'stay' : action ?? 'in_progress',
+          type: 'choice', choice: key === 'movement' ? action === 'revisit' ? 'revisit_1' : 'stay' : action,
           probabilities: Object.fromEntries(Object.keys(question.criteria).map(label => [label, 0.2])),
         }]));
         return { status: 200, data: { model, answers } };
@@ -114,7 +123,7 @@ test('equal Jev and Terra choices yield identical execution and D bytes, with co
     const execution = (c: typeof result.jev.conditions[number]) => c.projection.execution;
     assert.deepEqual(result.jev.conditions.map(execution), result.baseline.conditions.map(execution));
     const choice = result.jev.conditions[0].visual.trace.selection;
-    assert.equal(choice.handling[0]?.action ?? choice.movement, action ?? 'in_progress');
+    assert.equal(choice.handling[0]?.action ?? choice.movement, action);
   }
 });
 

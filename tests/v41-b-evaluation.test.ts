@@ -12,7 +12,7 @@ import { prepareVisualDecision, priorRecognitionFor, visualDecisionRepairHint } 
 import type { V41Evaluation, V41PriorRecognition, V41SavedRecognition, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
-import { stagedDecision, stageRows, evaluation } from './support/v41-staged-decision.ts';
+import { stagedDecision, stageRows, evaluation, withoutV41CCandidates } from './support/v41-staged-decision.ts';
 
 type Row = Record<string, any>;
 const [a, b] = slots;
@@ -208,18 +208,24 @@ test('the B decoder enforces the offered cases with a repair hint, and a boundar
   assert.doesNotMatch(JSON.stringify(extra.messages), /ownExplanationChange/u);
 
   // At a boundary (human hands over the next step, no issue recognized now) untouched issues are evaluated as not_applicable.
+  // v41 C: an untouched issue is a P2 target only after the work moved elsewhere, here to figure b.
+  const elsewhere = { ...base, target: { figures: [b], center: b, comparisonFigures: [] } };
   const boundary = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
-    prior: memory, previousAttention: null }).decode(JSON.stringify({ ...base, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } }));
+    prior: memory, previousAttention: null }).decode(JSON.stringify({ ...elsewhere, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } }));
   const [untouched] = stageRows<V41PriorRecognition>(boundary.evaluation!.request.messages, 'priorRecognitions');
   assert.deepEqual([untouched.id, untouched.basis, untouched.now], ['tip', 'gap', 'not_recognized']);
   assert.deepEqual(untouched.allowed, { progress: ['not_applicable'], transition: ['not_applicable'] });
-  // The same for a legacy issue without a saved recognition: no exchange now takes priority over unrecorded.
+  // The same work, still on figure a, is not a revisit: no B at the boundary.
+  assert.equal(prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
+    prior: memory, previousAttention: null }).decode(JSON.stringify({ ...base,
+    movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } })).evaluation, undefined);
+  // v41 C: a legacy issue without a saved recognition cannot show a current mismatch, so it is never a P2 target and the
+  // boundary calls no B (the B rule "no exchange now takes priority over unrecorded" stays in the instruction below).
   const legacy = createTrialMemory({ newIssues: [{ id: 'tip', figures: [a], point: '先端', evidence: [quote(0)],
     gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } }] });
   const legacyBoundary = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
-    prior: legacy, previousAttention: null }).decode(JSON.stringify({ ...base, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } }));
-  const [old] = stageRows<V41PriorRecognition>(legacyBoundary.evaluation!.request.messages, 'priorRecognitions');
-  assert.deepEqual([old.basis, old.now, old.allowed.transition], ['unrecorded', 'not_recognized', ['not_applicable']]);
+    prior: legacy, previousAttention: null }).decode(JSON.stringify({ ...elsewhere, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } }));
+  assert.equal(legacyBoundary.evaluation, undefined);
   // The B instruction states the same priority, so a gap or unrecorded basis without exchange is not read as comparable.
   const instruction = String(boundary.evaluation!.request.messages[0].content);
   assert.ok(instruction.includes('今回その論点のやり取りがない（now=not_recognized）場合は、basis が gap や unrecorded でも not_applicable とする。'));
@@ -304,7 +310,10 @@ test('putting back the 1218996a B and C parts restores the 1218996a request byte
   edit(B, 'priorRecognitions', part => { delete part.priorRecognitions; });
   edit(B, 'issues', restoreSaved);
   assert.equal(sha(B), '4da82afe4b224052cf9156ba4d6ac5ddabb603963c2c06e11f995f1e77d10b67');
-  // C: the 1218996a field list and the seven-item row 1218996a's fixture would have produced.
+  // C: without the v41 C candidate parts (tests/support/v41-staged-decision.ts), then the 1218996a field list and the
+  // seven-item row 1218996a's fixture would have produced.
+  Object.assign(C, withoutV41CCandidates(C as VisualDecisionRequest, prompts.V41_SELECTION_CANDIDATE_LINES,
+    JSON.stringify(prompts.V41_SELECTION_SHAPE)));
   C.messages[0].content = C.messages[0].content.replace(fieldsNow, fieldsBefore);
   edit(C, 'evaluations', part => { part.evaluations = [{ id: 'beak', ...oldRow }]; });
   edit(C, 'issues', restoreSaved);

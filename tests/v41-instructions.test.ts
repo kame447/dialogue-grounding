@@ -3,6 +3,11 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import * as instructions from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { V40_PARTICIPANT_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/generation.ts';
+import { withoutV41CCandidates } from './support/v41-staged-decision.ts';
+
+// The C instruction as 71c6f32b built it (tests/support/v41-staged-decision.ts removes exactly the C commit's lines).
+const previousC = (C: string) => withoutV41CCandidates({ messages: [{ role: 'system', content: C }] },
+  instructions.V41_SELECTION_CANDIDATE_LINES, JSON.stringify(instructions.V41_SELECTION_SHAPE)).messages[0].content as string;
 
 test('v41 assigns agreed lines to the intended stages and keeps the existing participant safeguards', () => {
   const { V41_RECOGNITION_INSTRUCTIONS: A, V41_EVALUATION_INSTRUCTIONS: B, V41_SELECTION_INSTRUCTIONS: C,
@@ -36,7 +41,8 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   // proven against the ffed53b9/1218996a digests in the next test.
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   assert.equal(digest(B), '3cdc021ed6f1c22dac38c2fa807391b774537bd8fcc613885674abef2b8eb6e8');
-  assert.equal(digest(C), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
+  assert.equal(digest(C), '79453192c07c06be41082d18d2eb318d4dccf214d3650bc72916c2a5ec15238e');
+  assert.equal(digest(previousC(C)), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
   assert.equal(digest(D), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
   assert.notEqual(digest(A), '68257f692cbad8440459977eb74092884cdb319c790166738d506bb02adc1e51');
@@ -75,7 +81,7 @@ test('v41 B six items: putting back the removed row, field and lines restores th
   assert.deepEqual(V41_EVALUATION_QUESTIONS.split('\n'), V41_QUESTIONS.split('\n').filter((_, i) => i !== 3));
   const fieldsNow = 'partnerContinuation（相手の補足）、continuation（継続）';
   const fieldsBefore = 'partnerContinuation（相手の補足）、ownExplanationChange（自分の説明変更）、continuation（継続）';
-  assert.equal(sha(replaceOnce(C, fieldsNow, fieldsBefore)), '096021731e3ee3e16fb896145fe5659dcb1cc9ba279572b10a9a50df9aaca025');
+  assert.equal(sha(replaceOnce(previousC(C), fieldsNow, fieldsBefore)), '096021731e3ee3e16fb896145fe5659dcb1cc9ba279572b10a9a50df9aaca025');
   const lines = B.split('\n');
   const intro = lines.findIndex(line => line.startsWith('あなたは同じ参加者の進展状況と見込みを評価する段階です。'));
   const added = lines.findIndex(line => line.startsWith('progress は今回のやり取りで相互理解が進んだか'));

@@ -144,7 +144,8 @@ test('paired replay uses identical A/B/C inputs and shares only byte-identical g
     return result;
   }, payload => {
     assert.equal(payload.state, state);
-    return 'repair_now';
+    // v41 C: the issue is undetermined, so P1 is not offered; the non-P3 candidate is gather.
+    return 'gather';
   });
   assert.deepEqual(original, baseline);
   assert.equal(summary.jev.calls, 1);
@@ -160,7 +161,7 @@ test('paired replay uses identical A/B/C inputs and shares only byte-identical g
   const { terra, jev } = first.comparison;
   const conditions = [...terra.conditions, ...jev.conditions];
   assert.deepEqual(conditions.map(c => c.projection.execution.issues[0].action.kind),
-    ['hold', 'repair_now', 'repair_now', 'repair_now']);
+    ['hold', 'gather', 'gather', 'gather']);
   assert.deepEqual(conditions.map(c => c.generationCall), [4, 5, 5, 5]);
   assert.deepEqual(conditions.map(c => c.shared), [false, false, true, true]);
   assert.equal(first.timings.terra[0].elapsedMs, first.elapsedMs);
@@ -231,10 +232,13 @@ test('no unnamed destination after three historical adoptions: Jev carry fails d
   assert.equal(attempts, 1);
   assert.equal(summary.jev.calls, 1);
   assert.equal(summary.jev.unusable, 1);
-  assert.equal(log['jev-selection'][0].answers.handling_1.choice, 'carry');
+  // v41 C: a new issue without an earlier AI response and without a destination never offers P4, so Jev is asked
+  // over P1 only and its carry answer is outside the question (no second RPC).
+  assert.deepEqual(Object.keys(log['jev-selection'][0].request.questions.handling_1.criteria), ['repair_now']);
+  assert.equal(log['jev-selection'][0].answers, null);
   const { terra, jev } = log.results[3].comparison;
   assert.equal(terra.corrections, 0);
-  assert.equal(jev.unusable, 'invalid_response');
+  assert.equal(jev.unusable, 'jev_invalid_response');
   assert.equal(jev.trace.selection.status, 'unavailable');
   for (const c of jev.conditions) assert.equal(c.projection.execution.issues[0].action.kind, 'in_progress');
 });

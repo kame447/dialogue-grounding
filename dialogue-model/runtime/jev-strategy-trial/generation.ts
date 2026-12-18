@@ -14,7 +14,7 @@ import { fitStructuredInput } from "./input-budget.ts";
 import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
-import { V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS } from "./v41-instructions.ts";
+import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -300,6 +300,10 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     }
     case "confirm_request":
       instruction = "この論点を置くことが相手の求めに含まれるか短く確かめてください。";
+      break;
+    case "gather":
+      // v41 only. Not a repair instruction, so the v41 repair naming lock does not apply.
+      instruction = V41_GATHER_DIRECTIVE;
       break;
   }
   const correction = "correctBefore" in action && action.correctBefore ? evidence.quotes[action.correctBefore] : undefined;

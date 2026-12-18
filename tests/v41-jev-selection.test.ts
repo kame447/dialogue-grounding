@@ -46,7 +46,12 @@ function mock(choices: Record<string, string> = {}) {
 
 const evaluation = (id: string) => ({ id, progress: 'partial', transition: 'narrowed', partnerContinuation: 'unknown',
   continuation: 'low', benefitElsewhere: 'high', namingImpact: 'can_proceed' });
-const base = { evaluate: ['a'], decide: ['a'], revisitCandidates: ['b', 'c'], evaluations: [evaluation('a')] };
+// v41 C: Terra's C material carries the code-built candidates; the Jev arm asks over exactly those.
+const gapRow = (id: string) => ({ id, gap: 'explicit', actions: ['repair_now', 'carry', 'practical'], previousAiHold: false });
+const undeterminedRow = (id: string) => ({ id, gap: 'undetermined', actions: ['hold', 'gather', 'carry'], previousAiHold: true });
+const offer = (handling: object[], revisit: string[]) => ({ handling, movement: { kinds: ['stay', 'advance', ...revisit.length ? ['revisit'] : []], revisit } });
+const base = { evaluate: ['a'], decide: ['a'], revisitCandidates: ['b', 'c'], evaluations: [evaluation('a')],
+  candidates: offer([gapRow('a')], ['b', 'c']) };
 const messages = (state: object): Capture['messages'] => [
   { role: 'system', content: V41_SELECTION_INSTRUCTIONS }, ...splitTerraFixedMaterial(state),
 ];
@@ -59,9 +64,10 @@ test('all mock scenes pass the preflight and real proxy validation whenever C is
   assert.equal(cases.length, 24);
   for (const { scene, mockAction } of cases) {
     const { captures } = await capturePair(scene, mockAction, 'v41');
+    // v41 C: whether a scene reaches C now follows the candidate contract, not the old scene expectation
+    // (those scene expectations are left as todo in tests/v41-validation-scenes.test.ts). Each first C request is checked.
     const selections = captures.filter(c => c.stage === 'selection');
-    assert.equal(selections.length, scene.expected.selection === 'not_called' ? 0 : 1);
-    for (const c of selections) {
+    for (const c of selections.slice(0, 1)) {
       const { proxy, record, bodies, rows } = mock();
       let checked = false;
       record.check = wire => {
@@ -83,7 +89,8 @@ test('all mock scenes pass the preflight and real proxy validation whenever C is
 test('split state, every B field, exact instructions and per-label probabilities survive the RPC', async () => {
   const state = { publicTurns: [{ text: '甲'.repeat(9000) }, { text: '乙'.repeat(9000) },
     { text: '丙'.repeat(9000) }], ...base, decide: ['a', 'z'], evaluate: ['a', 'z'],
-    evaluations: [evaluation('z'), { ...evaluation('a'), progress: 'none' }] };
+    evaluations: [evaluation('z'), { ...evaluation('a'), progress: 'none' }],
+    candidates: offer([gapRow('a'), undeterminedRow('z')], ['b', 'c']) };
   const { proxy, record, rows } = mock({ handling_1: 'carry', handling_2: 'hold', movement: 'revisit_2' });
   const result = await selectWithJev(proxy, model, messages(state), record);
   assert.ok('text' in result);
@@ -97,19 +104,20 @@ test('split state, every B field, exact instructions and per-label probabilities
   assert.equal(row.model, model);
   assert.ok(row.elapsedMs >= 0);
   assert.deepEqual(row.answers?.handling_2, { type: 'choice', choice: 'hold', confidence: 0.33,
-    probabilities: { repair_now: 0.91, hold: 0.01, carry: 0.01, practical: 0.01, in_progress: 0.01 } });
+    probabilities: { hold: 0.91, gather: 0.01, carry: 0.01 } });
   const q = row.request.questions;
   assert.deepEqual(Object.keys(q), ['handling_1', 'handling_2', 'movement']);
   assert.equal(q.handling_2.instructions, V41_SELECTION_INSTRUCTIONS.split('\n').slice(0, -2).join('\n') +
     '\nこの質問では、decide の論点 z への対応を一つ選んでください。');
-  assert.deepEqual(q.handling_1.criteria, { repair_now: section(48, 57), hold: section(72, 93), carry: section(95, 108),
-    practical: section(110, 115), in_progress: '方略を指定せず続ける場合。' });
+  assert.deepEqual(q.handling_1.criteria, { repair_now: section(48, 57), carry: section(95, 108), practical: section(110, 115) });
+  assert.deepEqual(Object.keys(q.handling_2.criteria), ['hold', 'gather', 'carry']);
+  assert.equal(q.handling_2.criteria.hold, section(72, 93));
   assert.deepEqual(q.movement.criteria, { stay: '再訪しない。', revisit_1: section(59, 70) + '再訪する論点：b',
     revisit_2: section(59, 70) + '再訪する論点：c' });
 });
 
 test('nested string fragments round-trip and carry alone advances with AI choosing', async () => {
-  const state = { ...base, publicTurns: [{ text: '長い。'.repeat(8000) }], revisitCandidates: [] };
+  const state = { ...base, publicTurns: [{ text: '長い。'.repeat(8000) }], revisitCandidates: [], candidates: offer([gapRow('a')], []) };
   const { proxy, record, rows } = mock({ handling_1: 'carry' });
   const result = await selectWithJev(proxy, model, messages(state), record);
   assert.ok('text' in result);

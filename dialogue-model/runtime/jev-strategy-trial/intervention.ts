@@ -20,20 +20,43 @@ export type ExecutionPlan = Omit<TrialPlan, "issues" | "arrival" | "requests"> &
 }>;
 export type InterventionChange = Readonly<{
   issueId: string;
-  from: "hold" | "carry";
-  to: Alternative | "keep_requested_hold" | "without_arrival";
+  /** "practical" only under the v41 extended setting (p3_p4_p5), whose alternative is not approved. */
+  from: "hold" | "carry" | "practical";
+  to: Alternative | "keep_requested_hold" | "without_arrival" | "p5_alternative";
   dependency: "issue" | "arrival" | "independent";
 }>;
+/** Which AI strategies the v41 condition manipulates. The default keeps the existing P3/P4-only manipulation. */
+export type V41ManipulationScope = "p3_p4" | "p3_p4_p5";
+/**
+ * The replacement point for a refused AI P5 under p3_p4_p5. The alternative and its naming constraints await the
+ * researcher's discussion, so no implementation exists and the runtime refuses to start with this setting.
+ */
+export type V41P5Alternative = (issue: Readonly<{ subject: PlanSubject; action: Extract<IssueAction, { kind: "practical" }> }>) =>
+  ExecutedIssueAction;
+export type V41Projection = Readonly<{ manipulation: V41ManipulationScope; p5Alternative?: V41P5Alternative }>;
 export type ProjectedExecution = Readonly<{
   strategy: Strategy;
   execution: ExecutionPlan;
   changes: readonly InterventionChange[];
 }>;
 
-/** Apply only the preselected condition-specific alternatives. The root is the common anchor for all carries. */
-export function projectExecution(plan: TrialPlan, strategy: Strategy): ProjectedExecution {
+/** v41: work that waits for the partner's reply, which an AI move to other work must not accompany. */
+export const WAITS_FOR_PARTNER: ReadonlySet<string> = new Set(["repair_now", "repair_before_revisit", "gather", "hold"]);
+
+/**
+ * Apply only the preselected condition-specific alternatives. The root is the common anchor for all carries.
+ * v41 (`v41` set): an AI move whose AI carries were all refused is removed even when a human-led carry remains, and the
+ * executed plan is checked so that no AI move survives next to work that waits for the partner.
+ */
+export function projectExecution(plan: TrialPlan, strategy: Strategy, v41?: V41Projection): ProjectedExecution {
   const changes: InterventionChange[] = [];
   function project(subject: PlanSubject, action: IssueAction, dependency: InterventionChange["dependency"]): ExecutedIssue {
+    if (v41 && strategy === "repair-first" && v41.manipulation === "p3_p4_p5" && action.kind === "practical" &&
+        action.origin.kind === "ai") {
+      if (!v41.p5Alternative) throw new TypeError("v41_p5_alternative_unapproved");
+      changes.push({ issueId: subject.id, from: "practical", to: "p5_alternative", dependency });
+      return { subject, action: v41.p5Alternative({ subject, action }) };
+    }
     if (action.kind !== "hold" && action.kind !== "carry") return { subject, action };
     const { kind, origin } = action;
     if (strategy === "repair-first" && "ifRefused" in action) {
@@ -57,7 +80,11 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy): Projected
   // A return with AI carries must not move after those carries have all been projected away.
   // A standalone return and a partner's requested move do not depend on an AI carry.
   const removedRevisitCarry = plan.root.kind === "revisit" && changes.some(change => change.from === "carry");
-  const root: PlanRoot = (plan.root.kind === "advance" || removedRevisitCarry) && !carrySurvived
+  // v41: a human-led carry does not keep an AI move alive after every AI carry was refused.
+  const removedAiMove = !!v41 && (plan.root.kind === "advance" || plan.root.kind === "revisit") &&
+    changes.some(change => change.from === "carry") &&
+    !issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
+  const root: PlanRoot = (plan.root.kind === "advance" || removedRevisitCarry) && !carrySurvived || removedAiMove
     ? { kind: "stay" } : plan.root;
   const reached = root.kind !== "stay" && root.destination !== null;
   const arrivalChoice = plan.arrival;
@@ -70,6 +97,10 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy): Projected
     } else {
       changes.push({ issueId: subject.id, from: "hold", to: "without_arrival", dependency });
     }
+  }
+  if (v41 && (root.kind === "advance" || root.kind === "revisit") && (root.kind === "advance" && !carrySurvived ||
+      [...issues, ...arrival?.kind === "issue" ? [arrival.issue] : []].some(({ action }) => WAITS_FOR_PARTNER.has(action.kind)))) {
+    throw new TypeError("invalid_v41_execution");
   }
   return {
     strategy, changes, execution: {

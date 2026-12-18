@@ -52,8 +52,11 @@ export type PlanSubject = EvidenceIssue & Readonly<{
   /** Why this issue is open: a gap stated in the conversation, or one the AI noticed and has not said. */
   gap?: Readonly<{ origin: "explicit" | "suspected"; quoteId: QuoteId; aspect: IssueAspect; gapLabel?: GapLabel }>;
 }>;
-/** The trial removes consulting as a fallback. A refused hold or carry is repaired on the spot. */
-export type Alternative = "repair_now";
+/**
+ * The trial removes consulting as a fallback. A refused hold or carry is repaired on the spot. v41 only: a refused AI
+ * hold, or a refused AI carry of an issue A recognizes as undetermined, becomes active information gathering instead.
+ */
+export type Alternative = "repair_now" | "gather";
 type AiOrigin = Extract<TrialOrigin, { kind: "ai" }>;
 type HumanOrigin = Extract<TrialOrigin, { kind: "human" }>;
 type Hold =
@@ -66,6 +69,8 @@ type Carry = Readonly<{ kind: "carry"; correctBefore?: QuoteId }> & (
 );
 export type IssueAction =
   | Readonly<{ kind: "in_progress" | "no_issue" | "unrelated_this_turn" | "repair_now" | "repair_before_revisit" | "consult" }>
+  // v41: information gathering on an undetermined issue. It is not a repair and does not disclose a gap.
+  | Readonly<{ kind: "gather" }>
   | Readonly<{ kind: "practical"; origin: TrialOrigin }>
   | Readonly<{ kind: "confirm_request"; quoteId: QuoteId }>
   | Readonly<{ kind: "resolve"; evidence: readonly [QuoteId, ...QuoteId[]] }>
@@ -285,7 +290,7 @@ function opportunities(branches: ReadonlyMap<string, Branch>, chosen: Branch, so
 }
 
 const ATTEMPT_LABELS = {
-  in_progress: "継続", repair_now: "修復", consult: "相談", practical: "実用上の合意提案", revisit: "再訪",
+  in_progress: "継続", repair_now: "修復", consult: "相談", practical: "実用上の合意提案", revisit: "再訪", gather: "情報収集",
 } as const;
 
 function attemptLabel(attempt: TrialAttempt): string {
