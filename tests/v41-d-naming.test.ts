@@ -50,6 +50,8 @@ test('a permitted figure under repair gets one conditional state and no separate
   const { request, system, all } = await run({ gaps: [gap(a, 'explicit', 'repair_now')], proposeNamesFor: [a] });
   assert.deepEqual(request.permittedNameFigures, [a]);
   assert.match(system, new RegExp(`新規提案：不可（${a} に限り、相手から名前を求められた場合だけ可）`));
+  // The permission row and the sentence for the permitted figures state the same condition for the same figures.
+  assert.equal([...system.matchAll(/相手から名前を求められた場合だけ/gu)].length, 2);
   assert.match(system, new RegExp(`このうち ${a} は今回の食い違いを扱っているため、相手から名前を求められた場合だけ提案できます`));
   assert.doesNotMatch(system, /一つ提案するか、見送って構いません/);
   // The general prohibition line no longer travels beside the permission.
@@ -60,6 +62,8 @@ test('a permitted figure under repair gets one conditional state and no separate
 test('only the repaired figure is conditional; another permitted figure stays open', async () => {
   const { system } = await run({ gaps: [gap(a, 'explicit', 'repair_now'), gap(b, 'undetermined', 'hold')], proposeNamesFor: [a, b] });
   assert.match(system, new RegExp(`新規提案：可（${b}）。${a} は相手から名前を求められた場合だけ可`));
+  assert.match(system, new RegExp(`このうち ${a} は今回の食い違いを扱っているため、相手から名前を求められた場合だけ提案できます`));
+  assert.doesNotMatch(system, new RegExp(`このうち[^。]*${b}`));
   assert.match(system, /会話の流れに沿って一つ提案するか、見送って構いません/);
 });
 

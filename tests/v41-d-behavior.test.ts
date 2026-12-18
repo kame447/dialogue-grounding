@@ -170,16 +170,21 @@ test('a human-led move is recorded as a proposal, not as a carry that took place
   assert.equal(attemptsOf(unknown.memory).at(-1)!.kind, 'carry');
 });
 
-test('a human-led return to an earlier issue is a proposal and does not record a revisit', async () => {
-  const movement = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
-  const respond = (stage: string, response: Row) => stage === 'selection'
-    ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
-  const options = { prior: waitingGap, index: 1, respond };
-  const led = await run({ gaps: [], movement, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
-  const legs = led.memory.issues.find(issue => issue.id === 'legs')!.attempts;
-  assert.equal(legs.some(attempt => attempt.kind === 'revisit'), false);
-  const last = legs.at(-1)!;
+// The AI's own return is offered only after a settled boundary: here a name was agreed on the AI's previous turn.
+const settled = { ...waitingGap, naming: { ...waitingGap.naming, agreements: [{ turn: 2, mode: 'full' as const, evidenceQuoteId: quote(0),
+  proposal: { turn: 2, name: '鳥', figureId: a, proposedBy: 'ai' as const, quoteId: quote(0) } }] } };
+const toLegs = (stage: string, response: Row) => stage === 'selection'
+  ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
+const legsAttempts = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'legs')!.attempts;
+
+test('an AI-chosen return while the partner leads is a proposal and records no revisit', async () => {
+  const led = await run({ gaps: [], initiative: { lead: 'human', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
+  assert.equal(led.execution.root.kind, 'revisit');
+  assert.equal(led.payload.次の作業.指示, prompts.V41_MOVE_PROPOSAL_APPROACH);
+  assert.equal(legsAttempts(led.memory).some(attempt => attempt.kind === 'revisit'), false);
+  const last = legsAttempts(led.memory).at(-1)!;
   assert.equal(last.kind === 'in_progress' && last.proposedMove?.kind, 'revisit');
-  const alone = await run({ gaps: [], movement }, options);
-  assert.equal(alone.memory.issues.find(issue => issue.id === 'legs')!.attempts.at(-1)!.kind, 'revisit');
+  // Without a human lead the same plan is carried out and recorded as a revisit.
+  const executed = await run({ gaps: [], initiative: { lead: 'ai', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
+  assert.equal(legsAttempts(executed.memory).at(-1)!.kind, 'revisit');
 });
