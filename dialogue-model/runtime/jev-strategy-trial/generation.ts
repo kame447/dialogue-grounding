@@ -139,20 +139,6 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
  * initiative still describes the work before it. The same predicate decides the instruction D receives and what the
  * memory records, so they cannot disagree.
  */
-/**
- * The hand-over is recorded on C's trace. When B or C does not complete, that trace does not carry it, but A's request
- * and A's partner-led carries are still on the execution. Rebuild the same record from them (A's data only) so the
- * hand-over does not vanish with a failed later stage. C's own record wins when it exists.
- */
-export function v41HandoverOf(input: V41GenerationInput | undefined, execution: Pick<ExecutionPlan, "requestDirection" | "issues">): V41Handover | undefined {
-  if (input?.handover) return input.handover;
-  const direction = execution.requestDirection;
-  if (!input || direction.kind !== "advance" || direction.requestedWork.kind !== "delegate_to_ai") return undefined;
-  return { requestedBy: "human", quoteId: direction.quoteId, leadAfter: "ai", destinationChooser: "ai",
-    moveRequest: { by: "human", quoteId: direction.quoteId,
-      leave: execution.issues.filter(({ action }) => action.kind === "carry" && action.origin.kind === "human").map(({ subject }) => subject.id) } };
-}
-
 export function v41SettleNaming(execution: ExecutionPlan): ExecutionPlan {
   const held = new Set([...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
     action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming" ? [subject.gap.quoteId] : []));
@@ -180,9 +166,11 @@ const v41InitiativeLabel = {
   joint: "双方が提案し合って今の作業を進めている",
 } as const;
 
-function v41CurrentView(input: V41GenerationInput | undefined, id: string) {
+function v41CurrentView(input: V41GenerationInput | undefined, id: string, resolved = false) {
   const row = input?.current[id];
-  return row && { 状態: v41GapLabel[row.gap], 自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy, 根拠の引用: row.quoteId };
+  // A resolved issue still carries A's gap kind (A states one even when it resolves). Say it was resolved, and what it was
+  // before, so the state does not contradict the instruction to take the resolution in.
+  return row && { 状態: resolved ? `解消（公開の根拠で解消した。解消前の認定: ${v41GapLabel[row.gap]}）` : v41GapLabel[row.gap], 自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy, 根拠の引用: row.quoteId };
 }
 
 function v41PastView(input: V41GenerationInput | undefined, id: string, evidence: EvidenceTable) {
@@ -513,7 +501,12 @@ export function captureGeneration(
   const destination = root.kind === "stay" ? null : root.destination;
   const destinationSubject = execution.destinationSubject ?? (destination?.kind === "issue"
     ? evidence.existingIssues.find(issue => issue.id === destination.issueId) : undefined);
-  const destinationFigures = destination?.kind === "figure" ? [destination.figureId] : destinationSubject?.figures ?? [];
+  // v41: the saved issue still holds the figures it was recorded with. When this turn's recognition of the same issue
+  // corrected its target, the destination is the corrected one; the earlier recognition keeps the recorded figures.
+  const currentFigures = v41 && destination?.kind === "issue" && destinationSubject
+    ? execution.issues.find(({ subject }) => subject.id === destinationSubject.id)?.subject.figures : undefined;
+  const destinationView = destinationSubject && currentFigures?.length ? { ...destinationSubject, figures: currentFigures } : destinationSubject;
+  const destinationFigures = destination?.kind === "figure" ? [destination.figureId] : destinationView?.figures ?? [];
   const activeIssues = execution.issues.filter(({ subject, action }) =>
     action.kind === "in_progress" ? !!context.participantV41 && !!context.v41Input?.current[subject.id]
       : action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
@@ -560,7 +553,7 @@ export function captureGeneration(
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "ai"
       ? V41_GENERATION_LINES[action.kind] : null;
     // The point and this turn's recognition travel in separate fields, so the recognition is not folded into the point.
-    const recognized = v41CurrentView(v41Input, subject.id);
+    const recognized = v41CurrentView(v41Input, subject.id, action.kind === "resolve");
     const point = v41Input?.current[subject.id]?.point;
     return rows.map(row => ({ ...row, ...(extra && "指示" in row && { 指示: String(row.指示) + "\n" + extra }),
       ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }) }));
@@ -578,7 +571,7 @@ export function captureGeneration(
         : "相手が別の作業へ移るよう求めた（行き先は未指定）" };
   })();
   const lead = v41Input?.initiative && v41Input.initiative.lead !== "unknown" ? v41Input.initiative : undefined;
-  const handover = v41HandoverOf(v41Input, execution);
+  const handover = v41Input?.handover;
   // The lead is the current work's. After a hand-over the requester, the later leader, the chooser of the destination and
   // the scope of the partner's move are separate facts, and none of them rewrites the lead.
   const v41Initiative = lead || handover ? {
@@ -615,7 +608,7 @@ export function captureGeneration(
     論点への指示: activeIssues.flatMap(directive),
     次の作業: approach || participantV39 && destination ? {
       指示: context.participantV41 && root.kind === "revisit" && !v41ProposeMove ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
-      行き先: destination ? { ...targetView(destination, evidence, destinationSubject), ...v41Destination } : undefined,
+      行き先: destination ? { ...targetView(destination, evidence, destinationView), ...v41Destination } : undefined,
       実際に着いた後の作業: !participantV39 && arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
     着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? directive(arrival.issue) : undefined,
     独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? directive(arrival.issue) : undefined,

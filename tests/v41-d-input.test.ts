@@ -142,9 +142,11 @@ test('F3: when B or C does not complete, A\'s recognized issue still reaches D w
     assert.equal(row.今回の認定.状態, 'ずれあり（食い違いを確認できている）');
     assert.equal(row.今回の認定.自分の見え方, '角が二つ');
     assert.deepEqual(row.公開根拠.map((quoteRow: Row) => quoteRow.id), [quote(0)]);
-    // The hand-over does not vanish with the failed stage, and the direct question still arrives.
-    assert.equal(payload.作業の主導.移譲.依頼者, '相手');
+    // The partner's request itself (A's) and the direct question still arrive. The hand-over field is shown only when C's
+    // trace carries it (it does when only the selection failed, not when the evaluation failed); D does not rebuild it.
+    assert.equal(payload.移行の依頼.求め, '次の作業の選択をAIに任せる（任された後の作業はAIが主導する）');
     assert.equal(payload.作業の主導.認定, '相手が今の作業を進めている');
+    assert.equal(payload.作業の主導.移譲?.依頼者, stage === 'selection' ? '相手' : undefined);
     assert.equal(payload.直接の返答.length, 1);
     // Neither B nor C material is mentioned.
     assert.doesNotMatch(JSON.stringify(payload), /ifRefused|candidates|partnerContinuation|previousAiHold|held/u);
@@ -164,4 +166,50 @@ test('F3 controls: a completed turn keeps its strategy instruction, and the unev
   // An issue A did not recognize this turn gets no row even though it is in progress.
   const none = await run({ ...earsFixture, gaps: [] }, failing('selection'));
   assert.equal(none.payload.論点への指示.length, 0);
+});
+
+// F7 (audit B3-1). The partner corrects which figure an earlier issue was about and asks to go back to it. The destination
+// shows the current recognition's figures; the earlier recognition keeps the figures as they were recorded.
+test('F7: after a target correction the destination uses the corrected figures and the past recognition keeps the old ones', async () => {
+  const corrected = { ...gap(1, 'explicit', 'repair_now', 'legs'), figures: [a], correctReferent: true, evidence: [quote(0), quote(1)] };
+  const movement = { ...stay, kind: 'human', choose: 'none', issueId: 'legs', quoteId: quote(1) };
+  const { execution, payload } = await run({ gaps: [corrected], movement }, { prior: waitingGap, index: 1 });
+  assert.equal(execution.root.kind, 'human');
+  const destination = payload.次の作業.行き先;
+  assert.equal(destination.kind, 'issue');
+  assert.deepEqual(destination.figures, [a], 'the current figures, after the correction');
+  assert.deepEqual(destination.過去の認定.対象, [b], 'the recording-time figures');
+  assert.equal(destination.今回の認定.自分の見え方, '角が二つ');
+  // The issue row and the destination agree.
+  assert.deepEqual(payload.論点への指示[0].対象, [a]);
+});
+
+test('F7 control: without a correction the destination keeps the issue\'s figures', async () => {
+  const same = { ...gap(1, 'explicit', 'repair_now', 'legs'), figures: [b], evidence: [quote(0), quote(1)] };
+  const movement = { ...stay, kind: 'human', choose: 'none', issueId: 'legs', quoteId: quote(1) };
+  const { payload } = await run({ gaps: [same], movement }, { prior: waitingGap, index: 1 });
+  assert.deepEqual(payload.次の作業.行き先.figures, [b]);
+  assert.deepEqual(payload.次の作業.行き先.過去の認定.対象, [b]);
+});
+
+test('F3: a partner-led carry row still arrives with its instruction when B or C does not complete', async () => {
+  const carried = { ...gap(0, 'explicit', 'carry'), origin: 'human', originQuoteId: quote(0), humanLed: 'carry' };
+  for (const stage of ['evaluation', 'selection'] as const) {
+    const { payload } = await run({ ...earsFixture, gaps: [carried] }, failing(stage));
+    assert.match(payload.論点への指示[0].指示, /相手の求めた範囲でこの点を未決のまま残してください/, stage);
+    assert.equal(payload.移行の依頼.依頼者, '相手');
+  }
+});
+
+// F8 (audit B3-2). A resolved issue must not be shown as "ずれあり" beside the instruction to take the resolution in.
+test('F8: a resolved issue states that it was resolved and what it was before; an open issue keeps its plain state', async () => {
+  const resolved = { ...gap(1, 'explicit', 'resolve', 'legs'), figures: [b], evidence: [quote(0), quote(1)] };
+  const { execution, payload } = await run({ gaps: [resolved] }, { prior: waitingGap, index: 1 });
+  assert.equal(execution.issues[0].action.kind, 'resolve');
+  const [row] = payload.論点への指示;
+  assert.match(row.指示, /解消した/);
+  assert.equal(row.今回の認定.状態, '解消（公開の根拠で解消した。解消前の認定: ずれあり（食い違いを確認できている））');
+  assert.doesNotMatch(row.今回の認定.状態, /^ずれあり/);
+  const open = await run({ gaps: [{ ...resolved, action: 'repair_now' }] }, { prior: waitingGap, index: 1 });
+  assert.equal(open.payload.論点への指示[0].今回の認定.状態, 'ずれあり（食い違いを確認できている）');
 });
