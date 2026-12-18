@@ -8,6 +8,7 @@ import { V41_RECOGNITION_INSTRUCTIONS, V41_EVALUATION_INSTRUCTIONS, V41_SELECTIO
   V41_PARTICIPANT_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { V41_RUNTIME_VERSION } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { VisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { readTrialGeneration } from '../dialogue-model/runtime/jev-strategy-trial/generation.ts';
 import { researchHash } from '../dialogue-model/runtime/v2/research-profile.ts';
 import { anchors, observationMemo, ownImage, slots } from './support/v26-scenarios/fixtures.ts';
 import { evaluation, stagedDecision } from './support/v41-staged-decision.ts';
@@ -165,4 +166,19 @@ test('v41 research record keeps why a declared name proposal was not recorded', 
   assert.equal((await proposed(`「鳥」にしよう。\n##提案 ${a} 鳥`)).namingProposalRejection, undefined);
   // No declaration at all is not a rejection either.
   assert.equal((await proposed('鳥かあ、どうだろう。')).namingProposalRejection, undefined);
+});
+
+test('the naming rejection code is added to a generation result only for v41; v34 to v40 results keep their old shape', () => {
+  const raw = '横の台形が気になるな。\n##提案 s2 横台';
+  // The counterexample from the full run: a proposal on a figure that is not permitted.
+  for (const flags of [[false, false, false, false], [true, true, false, false], [true, true, true, false], [true, true, true, true]] as const) {
+    const old = readTrialGeneration(raw, ['s1' as never], [], ...flags);
+    assert.equal('proposalRejection' in old, false, JSON.stringify(flags));
+    assert.equal(old.recordedProposal, null);
+  }
+  const v41 = readTrialGeneration(raw, ['s1' as never], [], true, true, true, true, true);
+  assert.deepEqual(v41.proposalRejection, ['figure_not_permitted', 'name_not_in_public_text']);
+  // The v41 flag changes nothing else in the result.
+  const { proposalRejection: _omitted, ...rest } = v41;
+  assert.deepEqual(rest, readTrialGeneration(raw, ['s1' as never], [], true, true, true, true));
 });

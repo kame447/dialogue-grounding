@@ -782,7 +782,7 @@ function reportedAdoption(report: string): HumanAdoptionReport | null {
 
 /** Separate private reports from the public wording. Validating the reports affects only the naming ledger. */
 export function readTrialGeneration(raw: string, permitted: readonly FigureId[], required: readonly FigureId[] = [],
-  agreedFixes = false, deferAdoption = false, participantV39 = false, participantV40 = false): TrialGenerationOutput & {
+  agreedFixes = false, deferAdoption = false, participantV39 = false, participantV40 = false, participantV41 = false): TrialGenerationOutput & {
     pendingNaming?: { required: readonly FigureId[]; declaration: 'missing' | 'malformed' | 'reported'; declined: boolean };
   } {
   const publicParts: string[] = [];
@@ -846,7 +846,7 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
   if (afterDeclaration.length && (!afterDeclaration.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
     return { ...publication, proposal: "malformed", recordedProposal: null };
   }
-  return { ...publication, proposal: "named", recordedProposal, ...(!recordedProposal && { proposalRejection }) };
+  return { ...publication, proposal: "named", recordedProposal, ...(participantV41 && !recordedProposal && { proposalRejection }) };
 }
 
 /** Validate private naming declarations against the chosen acts, without inferring meaning from public wording. */
