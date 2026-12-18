@@ -233,6 +233,9 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
   const namingSettled = plan.naming.flatMap(choice => choice.kind === "adopt_human_proposal" && execution.naming.some(other =>
     other.kind === "keep_human_proposal" && other.quoteId === choice.quoteId)
     ? [{ quoteId: choice.quoteId, from: "adopt_human_proposal" as const, reason: "held_same_judgment" as const }] : []);
+  // The retraction a rename made together with that adoption goes with it.
+  const retractionsSettled = plan.naming.flatMap(choice => choice.kind === "retract" && !execution.naming.includes(choice)
+    ? [{ figureId: choice.figureId, from: "retract" as const, reason: "paired_with_held_adoption" as const }] : []);
   return {
     plan: {
       frame, branch, inactive, root: plan.root, movement: movement(plan.root),
@@ -242,7 +245,7 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     },
     execution: {
       root: execution.root, movement: movement(execution.root), ...(moveExecution && { moveExecution }),
-      ...(namingSettled.length && { namingSettled }),
+      ...((namingSettled.length || retractionsSettled.length) && { namingSettled: [...namingSettled, ...retractionsSettled] }),
       ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
       issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
       arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
