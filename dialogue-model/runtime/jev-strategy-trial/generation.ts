@@ -621,9 +621,11 @@ export function captureGeneration(
         }) }) } } }),
   } : undefined;
   // For a return to an earlier issue, the earlier recognition and this turn's recognition (if any) are separate fields.
+  const destinationResolved = !!destinationSubject && execution.issues.some(({ subject, action }) => subject.id === destinationSubject.id && action.kind === "resolve");
   const v41Destination = v41 && destination?.kind === "issue" && destinationSubject ? {
     ...(v41PastView(v41Input, destinationSubject.id, evidence) && { 過去の認定: v41PastView(v41Input, destinationSubject.id, evidence) }),
-    ...(v41CurrentView(v41Input, destinationSubject.id) && { 今回の認定: v41CurrentView(v41Input, destinationSubject.id) }),
+    // The destination's state says what the issue row says: a resolved issue is shown as resolved in both places.
+    ...(v41CurrentView(v41Input, destinationSubject.id, destinationResolved) && { 今回の認定: v41CurrentView(v41Input, destinationSubject.id, destinationResolved) }),
   } : undefined;
   const makePayload = (history: readonly PublicTurn[] | undefined) => ({
     課題: participantV39 && !v41 ? undefined : context.task,
@@ -692,9 +694,10 @@ export function captureGeneration(
   const fixedPayload = makePayload(useWindow ? undefined : context.publicTurns);
   const directiveKeys = ["論点への指示", "着地後に扱う論点への指示", "独立に扱う論点への指示"] as const;
   const oversized = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000;
-  // v41 never loses these: what D must do, who it concerns and what A recognized, whom to answer, and how to end.
-  const v41Whole = ["課題", "直接の返答", "進行の確認", "終わり方", "作業の主導", "移行の依頼",
-    "合意済みの名前", "名前への指示", "相手の案の採用"] as const;
+  // v41 never loses these: what D must do, who it concerns and what A recognized, what the AI itself observed (the target, the
+  // comparison figure and their features), whom to answer, and how to end.
+  const v41Whole = ["課題", "自側の観察", "直接の返答", "進行の確認", "終わり方", "作業の主導", "移行の依頼",
+    "合意済みの名前", "名前への指示", "相手の案の採用", "命名合意後"] as const;
   // The rows and the next work are required in full: instruction, point, recognition and public grounds for each issue, and the
   // destination (with its earlier and current recognition) that the move field refers to.
   const required = ["次の作業", ...directiveKeys, ...v41Whole] as const;

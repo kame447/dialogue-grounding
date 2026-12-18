@@ -213,3 +213,21 @@ test('F8: a resolved issue states that it was resolved and what it was before; a
   const open = await run({ gaps: [{ ...resolved, action: 'repair_now' }] }, { prior: waitingGap, index: 1 });
   assert.equal(open.payload.論点への指示[0].今回の認定.状態, 'ずれあり（食い違いを確認できている）');
 });
+
+// G3 (re-audit R2-3): the destination of the move shows the same state as the issue row.
+test('G3: a destination issue that this turn resolves is shown as resolved in the destination too, with or without a correction', async () => {
+  const movement = { ...stay, kind: 'human', choose: 'none', issueId: 'legs', quoteId: quote(1) };
+  const label = '解消（公開の根拠で解消した。解消前の認定: ずれあり（食い違いを確認できている））';
+  for (const figures of [[b], [a]]) {
+    const resolved = { ...gap(1, 'explicit', 'resolve', 'legs'), figures, correctReferent: figures[0] === a, evidence: [quote(0), quote(1)] };
+    const { payload } = await run({ gaps: [resolved], movement }, { prior: waitingGap, index: 1 });
+    // The audit's counterexample: the row said resolved and the destination still said "ずれあり".
+    assert.equal(payload.論点への指示[0].今回の認定.状態, label);
+    assert.equal(payload.次の作業.行き先.今回の認定.状態, label);
+  }
+  // Control: an issue that is not resolved keeps the plain state in both places.
+  const open = { ...gap(1, 'explicit', 'repair_now', 'legs'), figures: [b], evidence: [quote(0), quote(1)] };
+  const { payload } = await run({ gaps: [open], movement }, { prior: waitingGap, index: 1 });
+  assert.equal(payload.論点への指示[0].今回の認定.状態, 'ずれあり（食い違いを確認できている）');
+  assert.equal(payload.次の作業.行き先.今回の認定.状態, 'ずれあり（食い違いを確認できている）');
+});

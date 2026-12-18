@@ -386,3 +386,25 @@ test('AI carry is subject to intervention, human holds and moves are preserved, 
     assert.match(practical.payload.論点への指示[0].指示, /この手番で名前を決める必要はありません/);
   }
 });
+
+// G4 (re-audit R2-4): the AI's own observation of the target and the comparison figure is a required field too.
+test('G4: over budget, the AI\'s own observation (target, comparison figure and features) stays and the keys are reported correctly', async () => {
+  const feature = '下端に小さな切り込み';
+  const fixture = { target: { figures: [b], center: b, comparisonFigures: [a] },
+    observations: [{ figureId: b, shapeFacts: [feature], uncertain: [] }, { figureId: a, shapeFacts: ['上に二つの角'], uncertain: [] }] };
+  for (const repeat of [800, 1600]) {
+    const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(repeat) + i }));
+    const { generation, payload } = await run({ ...fixture, gaps });
+    const budget = generation.inputBudget!;
+    assert.ok(budget.changedPathCount > 0 && budget.sentChars > 16_000, `over budget at ${repeat}`);
+    // The audit's counterexample: the field and its features were gone and the report said nothing was missing.
+    assert.ok(payload.自側の観察, `自側の観察 is sent at ${repeat}`);
+    assert.match(JSON.stringify(payload.自側の観察), new RegExp(feature));
+    assert.ok(budget.restoredKeys?.includes('自側の観察'));
+    assert.deepEqual(budget.unrestoredKeys, []);
+  }
+  // Control: the same turn at ordinary length sends the same field.
+  const short = await run({ ...fixture, gaps: [gap()] });
+  assert.equal(short.generation.inputBudget, undefined);
+  assert.match(JSON.stringify(short.payload.自側の観察), new RegExp(feature));
+});
