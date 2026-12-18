@@ -134,3 +134,35 @@ test('v41 restore accepts a valid move proposal and rejects a broken kind or a d
     assert.throws(() => make().restorePrivateState(withMove(bad), published, memoHash), JSON.stringify(bad));
   }
 });
+
+// F12 (audit B7-3). A declared proposal that is not recorded keeps its mechanical reason in the research record.
+test('v41 research record keeps why a declared name proposal was not recorded', async () => {
+  const [, b] = slots;
+  const permitted = { ...fixture, proposeNamesFor: [a] };
+  async function proposed(reply: string) {
+    const traces: { research: Record<string, unknown> }[] = [];
+    const runtime = createV41TurnRuntime({
+      strategy: 'bypass-enabled', own, resolved, timeouts: profile.timeouts,
+      observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail(); } },
+      async onPersistInFlight() {}, onJevTurnTrace(trace) { traces.push(trace as typeof traces[number]); },
+      client: { async complete(messages) {
+        const stage = stages.get(String(messages[0].content));
+        if (!stage) throw Error('unexpected stage');
+        return { text: stage === 'generation' ? reply : JSON.stringify(stagedDecision({ stage, messages }, permitted)) };
+      } },
+    });
+    await runtime.runAiTurn({ events, lastEventId: 'event-2', requestSeq: 1, privateState: await runtime.initializePrivateState() });
+    return traces.at(-1)!.research;
+  }
+  // A figure outside the permission, a name that is not in the public text, and both.
+  assert.deepEqual((await proposed(`「鳥」にしよう。\n##提案 ${b} 鳥`)).namingProposalRejection,
+    { proposalStatus: 'named', reasons: ['figure_not_permitted'] });
+  assert.deepEqual((await proposed(`どうだろう。\n##提案 ${a} 鳥`)).namingProposalRejection,
+    { proposalStatus: 'named', reasons: ['name_not_in_public_text'] });
+  assert.deepEqual((await proposed(`どうだろう。\n##提案 ${b} 鳥`)).namingProposalRejection,
+    { proposalStatus: 'named', reasons: ['figure_not_permitted', 'name_not_in_public_text'] });
+  // Control: a correct declaration is recorded and leaves no rejection.
+  assert.equal((await proposed(`「鳥」にしよう。\n##提案 ${a} 鳥`)).namingProposalRejection, undefined);
+  // No declaration at all is not a rejection either.
+  assert.equal((await proposed('鳥かあ、どうだろう。')).namingProposalRejection, undefined);
+});

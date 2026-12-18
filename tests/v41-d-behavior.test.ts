@@ -3,7 +3,7 @@ import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
 import { applyTrialUpdates, createTrialMemory, lastAiAttempt } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
-import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
+import { createTrialTurns, v38DecisionTrace } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
@@ -75,7 +75,8 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
   const result = await runtime.runTurn(input, strategy);
   assert.equal(result.status, 'published');
   return { execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest),
-    memory: result.state.memory };
+    memory: result.state.memory,
+    record: v38DecisionTrace(result.selected, result.projection, result.prepared.generationContext) };
 }
 
 test('gather is the same instruction whether C chose it or a refused P3 became it, and acknowledgment alone does not realize it', async () => {
@@ -303,4 +304,21 @@ test('F9: records written before the field existed (no proposedMoves) still work
   assert.equal(legs(withProposal).proposedMoves?.length, 1);
   // The same proposal id is not recorded twice.
   assert.equal(legs(applyTrialUpdates(withProposal, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] })).proposedMoves?.length, 1);
+});
+
+// F11 (audit B7-2). The research record keeps C's choice (plan) and says on the execution whether D was told to move or only to
+// propose or consult about moving.
+test('F11: a proposal-only turn is marked on the execution record while the plan keeps C\'s choice', async () => {
+  const fixture = { gaps: [{ ...gap(1, 'explicit', 'carry', 'ears') }], movement: advance };
+  const options = { prior: answered, index: 1 };
+  const led = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
+  assert.equal(led.record!.execution.moveExecution, 'proposed_not_executed');
+  // C's original choice is not rewritten: the plan still shows the movement C chose.
+  assert.equal(led.record!.plan.movement, 'start_independent_work');
+  assert.equal(led.record!.execution.movement, 'start_independent_work');
+  const executed = await run({ ...fixture, initiative: { lead: 'ai', quoteIds: [quote(1)] } }, options);
+  assert.equal(executed.record!.execution.moveExecution, 'executed');
+  // No move at all: the field is absent.
+  const stayed = await run({ gaps: [] }, { index: 1 });
+  assert.equal(stayed.record!.execution.moveExecution, undefined);
 });

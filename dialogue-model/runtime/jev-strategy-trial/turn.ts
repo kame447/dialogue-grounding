@@ -212,7 +212,8 @@ export function v38PrestageTrace(prepared: PreparedTurn) {
   };
 }
 
-export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution) {
+export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution,
+  generationContext?: Pick<GenerationContext, "participantV41" | "v41Input">) {
   const { plan, frame, branch, inactive } = selected;
   const { execution } = projection;
   const issue = ({ subject, action }: DecodedPlan["plan"]["issues"][number] | ExecutedIssue) => ({
@@ -225,6 +226,13 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     : root.kind;
   const { arrival } = plan;
   const after = execution.arrival;
+  // v41: the plan is C's choice and stays as it was. What D was told to do about it is recorded on the execution only.
+  const moveExecution = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit")
+    ? v41ProposesMove(generationContext, execution) ? "proposed_not_executed" as const : "executed" as const : undefined;
+  // v41: an adoption the plan carried that was replaced by the same-judgment hold (v41SettleNaming).
+  const namingSettled = plan.naming.flatMap(choice => choice.kind === "adopt_human_proposal" && execution.naming.some(other =>
+    other.kind === "keep_human_proposal" && other.quoteId === choice.quoteId)
+    ? [{ quoteId: choice.quoteId, from: "adopt_human_proposal" as const, reason: "held_same_judgment" as const }] : []);
   return {
     plan: {
       frame, branch, inactive, root: plan.root, movement: movement(plan.root),
@@ -233,7 +241,8 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
       arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
     },
     execution: {
-      root: execution.root, movement: movement(execution.root),
+      root: execution.root, movement: movement(execution.root), ...(moveExecution && { moveExecution }),
+      ...(namingSettled.length && { namingSettled }),
       ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
       issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
       arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
@@ -836,7 +845,8 @@ export function createTrialTurns(
     const report = generation.recordedProposal;
     const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
       proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
-    const result = { ...generation, ...(!recorded && { recordedProposal: null }),
+    const result = { ...generation, ...(!recorded && { recordedProposal: null,
+        proposalRejection: [...(generation.proposalRejection ?? []), "not_accepted_by_ledger" as const] }),
       ...(v38?.participantV39 && { recordedNaming: effectiveNaming.flatMap(choice =>
         choice.kind === "agree" || choice.kind === "retract" ? [{ kind: choice.kind, figure: choice.figureId,
           name: choice.kind === "agree" ? choice.proposal.name : choice.agreement.proposal.name, quoteId: choice.evidenceQuoteId }] : []) }),

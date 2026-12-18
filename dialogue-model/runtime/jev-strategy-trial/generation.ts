@@ -201,10 +201,14 @@ export type TerraGenerationRequest = Readonly<{
   }>;
 }>;
 type ProposedName = Readonly<{ figure: FigureId; name: string }>;
+/** Mechanical reasons a declared proposal was not recorded. Nothing is inferred from the meaning of the text. */
+export type ProposalRejection = "figure_not_permitted" | "name_not_in_public_text" | "not_accepted_by_ledger";
 export type TrialGenerationOutput = Readonly<{
   text: string;
   proposal: "not_requested" | "missing" | "malformed" | "none" | "named";
   recordedProposal: ProposedName | null;
+  /** Why a declared proposal ("named") has no recorded proposal. Absent when it was recorded or none was declared. */
+  proposalRejection?: readonly ProposalRejection[];
   recordedAdoption?: HumanAdoptionReport | null;
   recordedNaming?: readonly NamingPublicationReport[];
   declinedNaming?: readonly QuoteId[];
@@ -828,11 +832,13 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
   if (!report) return { ...publication, proposal: "malformed", recordedProposal: null };
   const { figure, name } = report;
   const recordedProposal = permitted.includes(figure) && text.includes(name) ? report : null;
+  const proposalRejection: ProposalRejection[] = [...(permitted.includes(figure) ? [] : ["figure_not_permitted" as const]),
+    ...(text.includes(name) ? [] : ["name_not_in_public_text" as const])];
   // Preserve an optional proposal on another figure until v38 can verify the adoption.
   if (afterDeclaration.length && (!afterDeclaration.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
     return { ...publication, proposal: "malformed", recordedProposal: null };
   }
-  return { ...publication, proposal: "named", recordedProposal };
+  return { ...publication, proposal: "named", recordedProposal, ...(!recordedProposal && { proposalRejection }) };
 }
 
 /** Validate private naming declarations against the chosen acts, without inferring meaning from public wording. */

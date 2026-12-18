@@ -718,11 +718,12 @@ export function createV36TurnRuntime(options: Options) {
       if (v38) research.detailChoices = v38ChoiceLabels(details.answers);
       const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
         v38 ? projection => {
-          Object.assign(research, v38DecisionTrace(selected, projection));
+          Object.assign(research, v38DecisionTrace(selected, projection, prepared.generationContext));
           trace = { ...trace, intervention: projection.changes, naming: selected.plan.naming };
         } : undefined));
       if (v38 && generated.historyWindow) research.historyWindow = generated.historyWindow;
       const { published, projection, generation } = generated;
+      if (generation.proposalRejection?.length) research.namingProposalRejection = { proposalStatus: generation.proposal, reasons: generation.proposalRejection };
       input.signal?.throwIfAborted();
       const { root, issues } = projection.execution;
       const destination = 'destination' in root ? root.destination : null;
@@ -1429,7 +1430,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       research.detailChoices = v38ChoiceLabels(details.answers);
       const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
         projection => {
-          Object.assign(research, v38DecisionTrace(selected, projection));
+          Object.assign(research, v38DecisionTrace(selected, projection, prepared.generationContext));
           observe(() => ({ planned: directionRow(selected.plan.requests.direction), frame: selected.frame,
             branch: selected.branch, opportunities, before: movement(selected.plan), after: movement(projection.execution),
             issues: issueRows(selected.plan, projection) }));
@@ -1438,6 +1439,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       if (generated.historyWindow) research.historyWindow = generated.historyWindow;
       if (generated.generationInputBudget) research.generationInputBudget = generated.generationInputBudget;
       const { published, projection, generation } = generated;
+      if (generation.proposalRejection?.length) research.namingProposalRejection = { proposalStatus: generation.proposal, reasons: generation.proposalRejection };
       checkActive(turn);
       const { root, issues } = projection.execution;
       const destination = 'destination' in root ? root.destination : null;

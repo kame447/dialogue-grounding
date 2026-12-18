@@ -3,7 +3,7 @@ import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
 import { createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
-import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
+import { createTrialTurns, v38DecisionTrace } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
@@ -137,4 +137,17 @@ test('F4: over budget, the adoption section keeps the candidate figures, the pro
   assert.match(text, /採用できる案/);
   assert.match(text, /##採用 引用ID 図形ID 名前/);
   assert.match(withAdoption.system, /相手案の採用：可/);
+});
+
+// F2, record side (parent request): the replacement is recorded on the execution; C's plan is not rewritten.
+test('F2 record: the replaced adoption is recorded on the execution, and the plan keeps the adoption C chose', async () => {
+  const held = await run({ naming: [adopt], gaps: [heldOn(q3, 'naming')] }, turns);
+  const record = v38DecisionTrace(held.result.selected, held.result.projection, held.result.prepared.generationContext);
+  assert.deepEqual(record.execution.namingSettled, [{ quoteId: q3, from: 'adopt_human_proposal', reason: 'held_same_judgment' }]);
+  assert.equal(held.result.selected.plan.naming.some(choice => choice.kind === 'adopt_human_proposal' && choice.quoteId === q3), true);
+  assert.equal(held.result.projection.execution.naming.some(choice => choice.kind === 'adopt_human_proposal'), false);
+  // Controls: no hold, nothing is recorded.
+  const none = await run({ naming: [adopt] }, turns);
+  const plain = v38DecisionTrace(none.result.selected, none.result.projection, none.result.prepared.generationContext);
+  assert.equal(plain.execution.namingSettled, undefined);
 });
