@@ -123,3 +123,45 @@ test('condition names, B/C material and the refused choice never reach D; the re
     assert.doesNotMatch(text, /repair-first|bypass-enabled|manipulation|strategy|ifRefused|candidates|partnerContinuation|benefitElsewhere|namingImpact|previousAiHold|p3_p4/u);
   }
 });
+
+// F3 (audit B2-1). An issue A recognized but no strategy was evaluated for (B or C failed, or C held it) still reaches D:
+// A's recognition and the public grounds, labelled as unevaluated, with no strategy instruction. The hand-over survives too.
+const delegation = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(0) };
+const earsFixture = { gaps: [gap(0, 'explicit', 'repair_now')], initiative: { lead: 'human', quoteIds: [quote(0)] },
+  movement: delegation, replies: [{ quoteId: quote(0), kind: 'answer' }] };
+const failing = (stage: 'evaluation' | 'selection') => ({ respond: (at: VisualDecisionRequest['stage'], response: Row) => at === stage ? {} : response });
+
+test('F3: when B or C does not complete, A\'s recognized issue still reaches D without a strategy instruction', async () => {
+  for (const stage of ['evaluation', 'selection'] as const) {
+    const { execution, payload } = await run(earsFixture, failing(stage));
+    assert.equal(execution.issues[0].action.kind, 'in_progress', stage);
+    assert.equal(payload.論点への指示.length, 1, stage);
+    const [row] = payload.論点への指示;
+    assert.equal(row.指示, undefined);
+    assert.match(row.対応, /未評価/);
+    assert.equal(row.今回の認定.状態, 'ずれあり（食い違いを確認できている）');
+    assert.equal(row.今回の認定.自分の見え方, '角が二つ');
+    assert.deepEqual(row.公開根拠.map((quoteRow: Row) => quoteRow.id), [quote(0)]);
+    // The hand-over does not vanish with the failed stage, and the direct question still arrives.
+    assert.equal(payload.作業の主導.移譲.依頼者, '相手');
+    assert.equal(payload.作業の主導.認定, '相手が今の作業を進めている');
+    assert.equal(payload.直接の返答.length, 1);
+    // Neither B nor C material is mentioned.
+    assert.doesNotMatch(JSON.stringify(payload), /ifRefused|candidates|partnerContinuation|previousAiHold|held/u);
+  }
+});
+
+test('F3 controls: a completed turn keeps its strategy instruction, and the unevaluated request is identical across conditions', async () => {
+  const done = await run({ ...earsFixture, gaps: [gap(0, 'explicit', 'repair_now')] });
+  assert.equal(done.execution.issues[0].action.kind, 'repair_now');
+  assert.ok(done.payload.論点への指示[0].指示);
+  assert.equal(done.payload.論点への指示[0].対応, undefined);
+  for (const stage of ['evaluation', 'selection'] as const) {
+    const first = await run(earsFixture, { ...failing(stage), strategy: 'bypass-enabled' });
+    const other = await run(earsFixture, { ...failing(stage), strategy: 'repair-first' });
+    assert.deepEqual(first.request.messages, other.request.messages);
+  }
+  // An issue A did not recognize this turn gets no row even though it is in progress.
+  const none = await run({ ...earsFixture, gaps: [] }, failing('selection'));
+  assert.equal(none.payload.論点への指示.length, 0);
+});

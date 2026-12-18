@@ -46,7 +46,21 @@ const waiting = createTrialMemory({ newIssues: [{ id: 'legs', figures: [b], poin
 const waitingGap = applyTrialUpdates(waiting, { recognitions: [{ issueId: 'legs', turn: 1, gap: 'explicit', status: 'open',
   figures: [b], quoteId: quote(0), evidence: [quote(0)], ownView: '足が二本', partnerView: '足が三本', discrepancy: '足の本数' }] });
 function material(request: Pick<VisualDecisionRequest, 'messages'>) {
-  return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
+  const first = request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!;
+  if (first.role !== 'system') return JSON.parse(first.content as string);
+  // Over the single-message limit the material is split into path-addressed system messages: put them back together.
+  const whole: Row = {};
+  for (const m of request.messages) {
+    if (m.role !== 'system' || typeof m.content !== 'string' || !m.content.startsWith('{"path"')) continue;
+    const { path, material: part, startIndex, startOffset } = JSON.parse(m.content);
+    let target: any = whole;
+    for (const key of path.slice(0, -1)) target = target[key] ??= typeof path[path.indexOf(key) + 1] === 'number' ? [] : {};
+    const last = path.at(-1);
+    if (startOffset !== undefined) target[last] = (target[last] ?? '') + part;
+    else if (startIndex !== undefined) target[last] = [...(target[last] ?? []), ...part];
+    else target[last] = part;
+  }
+  return whole;
 }
 async function run(fixture: Row = {}, options: {
   index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
@@ -266,6 +280,53 @@ test('long material preserves D instructions and examples even when issue eviden
     assert.equal(指示.match(/・人「/gu)?.length, 5);
     assert.equal(今回の認定.違い, gaps[index].discrepancy);
   }
+});
+
+// F5 (audit B2-2): the original-size long-material case. The three recognitions alone are about 19,000 characters, so the
+// required fields cannot be kept in full and under the 16,000-character target together. They are kept in full and the
+// overshoot is recorded; whether the cap may be exceeded is a pending researcher decision.
+test('long material at its original size keeps every required field in full and records the overshoot against the target', async () => {
+  const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(1600) + i }));
+  const { generation, payload } = await run({ gaps });
+  const budget = generation.inputBudget!;
+  assert.ok(budget.changedPathCount > 0);
+  assert.deepEqual(budget.unrestoredKeys, []);
+  assert.ok(budget.restoredKeys?.includes('論点への指示'));
+  assert.ok(budget.sentChars > 16_000, 'this input cannot fit the target with the required fields');
+  assert.equal(budget.overshootChars, budget.sentChars - 16_000);
+  assert.equal(payload.論点への指示.length, gaps.length);
+  for (const [index, row] of payload.論点への指示.entries()) {
+    assert.equal(row.今回の認定.違い, gaps[index].discrepancy);
+    assert.ok(row.指示.endsWith(prompts.V41_GENERATION_LINES.hold));
+    assert.equal(row.指示.match(/・人「/gu)?.length, 5);
+    assert.ok(row.要点 && row.公開根拠.length > 0, 'point and public grounds travel with the row');
+  }
+});
+
+// F4 (audit B2-2): destination, point and grounds of a long input. The partner names figure b as the next work.
+test('over budget, the destination, the point and the public grounds of each row, and the move field\'s target are kept', async () => {
+  const wide = { ...gap(0), action: 'repair_now', gap: 'explicit', ownView: '自分の見え方'.repeat(900), partnerView: '相手の見え方'.repeat(900),
+    discrepancy: '違い'.repeat(2650) };
+  const movement = { ...stay, kind: 'human', choose: 'none', figureId: b, quoteId: quote(0) };
+  const fixture = { gaps: [wide], movement, initiative: { lead: 'human', quoteIds: [quote(0)] }, replies: [{ quoteId: quote(0), kind: 'answer' }] };
+  const { generation, payload } = await run(fixture);
+  const budget = generation.inputBudget!;
+  assert.ok(budget.changedPathCount > 0 && budget.sentChars > 16_000, 'the case is over budget');
+  assert.ok(budget.restoredKeys?.includes('次の作業'));
+  assert.deepEqual(budget.unrestoredKeys, []);
+  // The move field refers to the next work, so the next work must carry the destination.
+  assert.match(payload.移行の依頼.求め, /次の作業」を参照/);
+  assert.equal(payload.次の作業.行き先.kind, 'figure');
+  assert.equal(payload.次の作業.行き先.figure, b);
+  const [row] = payload.論点への指示;
+  assert.equal(row.今回の認定.違い, wide.discrepancy);
+  assert.ok(row.要点 && row.公開根拠.length > 0);
+  assert.equal(payload.直接の返答.length, 1);
+  // Control: the same turn at ordinary length sends the same fields.
+  const short = await run({ ...fixture, gaps: [{ ...wide, ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てが違う' }] });
+  assert.equal(short.generation.inputBudget, undefined);
+  assert.deepEqual(Object.keys(short.payload.次の作業.行き先), Object.keys(payload.次の作業.行き先));
+  assert.deepEqual(Object.keys(short.payload.論点への指示[0]), Object.keys(row));
 });
 
 test('two repair pairs without progress never force a movement or override the next selection', async () => {

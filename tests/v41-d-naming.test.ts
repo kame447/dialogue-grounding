@@ -124,3 +124,17 @@ test('F2 controls: another aspect, another quote or no hold keep the adoption', 
   const other = await run({ naming: [adopt], gaps: [heldOn(q4, 'naming')] }, turns);
   assert.deepEqual(adoption(other.system, other.all), { allowed: true, section: true });
 });
+
+// F4 (audit B2-2): over budget, the adoption of the partner's proposal keeps its target, proposal and declaration format.
+test('F4: over budget, the adoption section keeps the candidate figures, the proposal and the declaration format', async () => {
+  const wide = (figure: string, action: string) => ({ ...gap(figure, 'explicit', action), quoteId: q3, evidence: [q3], discrepancy: '判断材料'.repeat(1600) + figure });
+  const withAdoption = await run({ naming: [adopt], gaps: [wide(a, 'repair_now'), wide(b, 'repair_now'), wide(slots[2], 'repair_now')] }, turns);
+  assert.ok(withAdoption.request.inputBudget && withAdoption.request.inputBudget.changedPathCount > 0, 'over budget');
+  assert.deepEqual(withAdoption.request.inputBudget.unrestoredKeys, []);
+  assert.ok(withAdoption.request.inputBudget.restoredKeys?.includes('相手の案の採用'));
+  const text = withAdoption.request.messages.flatMap(m => typeof m.content === 'string' ? [m.content] : []).join('\n');
+  assert.match(text, /対象の候補/);
+  assert.match(text, /採用できる案/);
+  assert.match(text, /##採用 引用ID 図形ID 名前/);
+  assert.match(withAdoption.system, /相手案の採用：可/);
+});

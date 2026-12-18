@@ -139,6 +139,20 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
  * initiative still describes the work before it. The same predicate decides the instruction D receives and what the
  * memory records, so they cannot disagree.
  */
+/**
+ * The hand-over is recorded on C's trace. When B or C does not complete, that trace does not carry it, but A's request
+ * and A's partner-led carries are still on the execution. Rebuild the same record from them (A's data only) so the
+ * hand-over does not vanish with a failed later stage. C's own record wins when it exists.
+ */
+export function v41HandoverOf(input: V41GenerationInput | undefined, execution: Pick<ExecutionPlan, "requestDirection" | "issues">): V41Handover | undefined {
+  if (input?.handover) return input.handover;
+  const direction = execution.requestDirection;
+  if (!input || direction.kind !== "advance" || direction.requestedWork.kind !== "delegate_to_ai") return undefined;
+  return { requestedBy: "human", quoteId: direction.quoteId, leadAfter: "ai", destinationChooser: "ai",
+    moveRequest: { by: "human", quoteId: direction.quoteId,
+      leave: execution.issues.filter(({ action }) => action.kind === "carry" && action.origin.kind === "human").map(({ subject }) => subject.id) } };
+}
+
 export function v41SettleNaming(execution: ExecutionPlan): ExecutionPlan {
   const held = new Set([...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
     action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming" ? [subject.gap.quoteId] : []));
@@ -159,6 +173,7 @@ const v41GapLabel = {
   suspected: "ずれの疑い（具体的な根拠から疑われている）",
   undetermined: "判断未確定（一致か食い違いかをまだ判断できない。ずれの認定ではない）",
 } satisfies Record<V41GapKind, string>;
+const V41_UNEVALUATED_ACTION = "この点への対応は未評価です（今回、方略の指示はありません。認定された具体的な点だけを踏まえてください）。";
 const v41InitiativeLabel = {
   ai: "AIが今の作業を進めている",
   human: "相手が今の作業を進めている",
@@ -188,6 +203,10 @@ export type TerraGenerationRequest = Readonly<{
   inputBudget?: InputBudgetReport & Readonly<{
     /** v41 only: top-level material that was restored in full after the reduction (instructions, recognitions, duties). */
     restoredKeys?: readonly string[];
+    /** v41 only: required fields that still differ from the built material after the restoration (empty when nothing is missing). */
+    unrestoredKeys?: readonly string[];
+    /** v41 only: characters sent above the 16,000-character target. The required fields are not cut to fit it. */
+    overshootChars?: number;
   }>;
   historyWindow?: Readonly<Omit<ReturnType<typeof windowTerraHistory>, "messages" | "restoredQuotes"> & {
     restoredQuoteIds: readonly QuoteId[];
@@ -300,7 +319,8 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 }
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
-  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false, proposeMove = false, holdVariant?: V41HoldVariant) {
+  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false, proposeMove = false, holdVariant?: V41HoldVariant,
+  recognizedIssue = false): Record<string, unknown>[] {
   // v41 keeps the instruction row for these: D must still be told what the partner asked or what resolved.
   if (v38?.participantV39 && !v41 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human")) return [];
@@ -308,6 +328,11 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
   let reason: string | undefined;
   switch (action.kind) {
     case "in_progress":
+      // v41: A recognized this issue but no strategy was evaluated or chosen for it (B or C did not complete, or C held it).
+      // D still gets A's recognition and the public grounds, without any strategy instruction.
+      if (v41 && recognizedIssue) return [{ 対象: subject.figures, 要点: subject.point, 対応: V41_UNEVALUATED_ACTION,
+        公開根拠: subject.evidence.map(id => evidence.quotes[id]).filter(quote => quote !== undefined) }];
+      return [];
     case "no_issue":
     case "unrelated_this_turn":
       return [];
@@ -489,8 +514,9 @@ export function captureGeneration(
   const destinationSubject = execution.destinationSubject ?? (destination?.kind === "issue"
     ? evidence.existingIssues.find(issue => issue.id === destination.issueId) : undefined);
   const destinationFigures = destination?.kind === "figure" ? [destination.figureId] : destinationSubject?.figures ?? [];
-  const activeIssues = execution.issues.filter(({ action }) =>
-    action.kind !== "in_progress" && action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
+  const activeIssues = execution.issues.filter(({ subject, action }) =>
+    action.kind === "in_progress" ? !!context.participantV41 && !!context.v41Input?.current[subject.id]
+      : action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
   const directQuestions = new Set(execution.replies.filter(duty => duty.kind === "answer").map(duty => duty.quoteId));
   const comparison = projectComparisonForGeneration(comparisonIndex, {
     questionFigures: evidence.qa.flatMap(question => directQuestions.has(question.questionQuoteId) ? question.figures : []),
@@ -526,7 +552,8 @@ export function captureGeneration(
   const finishing = participantV39 && !v41 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
   const directive = (issue: ExecutedIssue) => {
-    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41, v41ProposeMove, context.v41HoldVariant);
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41, v41ProposeMove, context.v41HoldVariant,
+      !!v41Input?.current[issue.subject.id]);
     if (!v41) return rows;
     const { action, subject } = issue;
     const extra = action.kind === "repair_now" || action.kind === "practical" ||
@@ -535,7 +562,7 @@ export function captureGeneration(
     // The point and this turn's recognition travel in separate fields, so the recognition is not folded into the point.
     const recognized = v41CurrentView(v41Input, subject.id);
     const point = v41Input?.current[subject.id]?.point;
-    return rows.map(row => ({ ...row, ...(extra && { 指示: row.指示 + "\n" + extra }),
+    return rows.map(row => ({ ...row, ...(extra && "指示" in row && { 指示: String(row.指示) + "\n" + extra }),
       ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }) }));
   };
   const v41Direction = (() => {
@@ -551,7 +578,7 @@ export function captureGeneration(
         : "相手が別の作業へ移るよう求めた（行き先は未指定）" };
   })();
   const lead = v41Input?.initiative && v41Input.initiative.lead !== "unknown" ? v41Input.initiative : undefined;
-  const handover = v41Input?.handover;
+  const handover = v41HandoverOf(v41Input, execution);
   // The lead is the current work's. After a hand-over the requester, the later leader, the chooser of the destination and
   // the scope of the partner's move are separate facts, and none of them rewrites the lead.
   const v41Initiative = lead || handover ? {
@@ -622,7 +649,7 @@ export function captureGeneration(
     ...(participantV39 && root.kind === "revisit" ? destinationSubject?.evidence ?? [] : []),
     ...(v41 ? [...(destinationSubject ? v41Input?.past[destinationSubject.id]?.evidence ?? [] : []),
       ...(v41Input?.initiative?.quoteIds ?? []),
-      ...(v41Input?.handover ? [v41Input.handover.quoteId, v41Input.handover.moveRequest.quoteId] : []),
+      ...(handover ? [handover.quoteId, handover.moveRequest.quoteId] : []),
       ...(execution.requestDirection.kind === "advance" || execution.requestDirection.kind === "close" ? [execution.requestDirection.quoteId] : [])] : []),
     ...execution.replies.map(duty => duty.quoteId),
     ...activeIssues.flatMap(({ subject, action }) => [
@@ -639,13 +666,13 @@ export function captureGeneration(
   const directiveKeys = ["論点への指示", "着地後に扱う論点への指示", "独立に扱う論点への指示"] as const;
   const oversized = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000;
   // v41 never loses these: what D must do, who it concerns and what A recognized, whom to answer, and how to end.
-  const v41Whole = ["課題", "直接の返答", "進行の確認", "終わり方", "作業の主導", "移行の依頼"] as const;
-  const directiveRows = (key: typeof directiveKeys[number]) => (fixedPayload[key] as readonly Record<string, unknown>[] | undefined)?.map(
-    ({ 対象, 指示, 今回の認定 }) => ({ 対象, 指示, 今回の認定 }));
-  const nextWork = { 指示: fixedPayload.次の作業?.指示, ...(v41Destination && { 行き先: v41Destination }) };
+  const v41Whole = ["課題", "直接の返答", "進行の確認", "終わり方", "作業の主導", "移行の依頼",
+    "合意済みの名前", "名前への指示", "相手の案の採用"] as const;
+  // The rows and the next work are required in full: instruction, point, recognition and public grounds for each issue, and the
+  // destination (with its earlier and current recognition) that the move field refers to.
+  const required = ["次の作業", ...directiveKeys, ...v41Whole] as const;
   const reserve = context.participantV41 && oversized ? JSON.stringify({
-    ...Object.fromEntries(directiveKeys.map(key => [key, directiveRows(key)])),
-    次の作業: nextWork,
+    ...Object.fromEntries(directiveKeys.map(key => [key, fixedPayload[key]])), 次の作業: fixedPayload.次の作業,
   }).length : 0;
   // Selected evidence can contain a very long old utterance even after the history window was bounded.
   // Bound this second path too, while retaining the current exchange and the externally selected actions.
@@ -660,23 +687,17 @@ export function captureGeneration(
       preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前", ...(v41 ? v41Whole : [])] }) : null;
   const projected = materialBudget ? JSON.parse(materialBudget.state) : fixedPayload;
   const restoredKeys: string[] = [];
+  const unrestoredKeys: string[] = [];
   if (context.participantV41 && materialBudget?.report) {
-    // Evidence can be excerpted, but D must receive the complete instruction, recognition and duty for each executed action.
-    for (const key of directiveKeys) {
-      const rows = fixedPayload[key] as readonly Record<string, unknown>[] | undefined;
-      if (!rows?.length) continue;
-      projected[key] = rows.map(({ 対象, 指示, 今回の認定 }, i) => ({ ...projected[key]?.[i], 対象, 指示, 今回の認定 }));
-      restoredKeys.push(key);
-    }
-    if (fixedPayload.次の作業?.指示) {
-      projected.次の作業 = { ...projected.次の作業, 指示: fixedPayload.次の作業.指示, ...(v41Destination && {
-        行き先: { ...projected.次の作業?.行き先, ...v41Destination } }) };
-      restoredKeys.push("次の作業");
-    }
-    for (const key of v41Whole) {
+    // Evidence can be excerpted, but D must receive each required field exactly as built. Nothing is dropped silently:
+    // a field that still differs after the restoration would be listed in unrestoredKeys.
+    for (const key of required) {
       if (fixedPayload[key] === undefined) continue;
       projected[key] = fixedPayload[key];
       restoredKeys.push(key);
+    }
+    for (const key of required) {
+      if (fixedPayload[key] !== undefined && JSON.stringify(projected[key]) !== JSON.stringify(fixedPayload[key])) unrestoredKeys.push(key);
     }
   }
   const material = splitTerraFixedMaterial(projected);
@@ -718,7 +739,8 @@ export function captureGeneration(
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
     ...(materialBudget?.report && { inputBudget: context.participantV41
-      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length, restoredKeys } : materialBudget.report }),
+      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length, restoredKeys, unrestoredKeys,
+        overshootChars: Math.max(0, JSON.stringify(projected).length - 16_000) } : materialBudget.report }),
     ...(historyWindow && { historyWindow }),
     messages: [
       { role: "system", content: context.participantV41 ? V41_PARTICIPANT_INSTRUCTIONS :
