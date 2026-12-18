@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
-import { applyTrialUpdates, createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
+import { applyTrialUpdates, createTrialMemory, lastAiAttempt } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
@@ -62,7 +62,8 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
   const result = await runtime.runTurn({ task: '共同命名', publicTurns: history(options.index ?? 0), prior: options.prior },
     options.strategy ?? 'bypass-enabled');
   assert.equal(result.status, 'published');
-  return { execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest) };
+  return { execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest),
+    memory: result.state.memory };
 }
 
 test('gather is the same instruction whether C chose it or a refused P3 became it, and acknowledgment alone does not realize it', async () => {
@@ -149,4 +150,36 @@ test('practical keeps its instruction without a naming success measure', async (
   const text = result.payload.論点への指示[0].指示 as string;
   assert.match(text, /この手番で名前を決める必要はありません/);
   assert.doesNotMatch(text, /提案率|必ず提案|すぐに提案/);
+});
+
+test('a human-led move is recorded as a proposal, not as a carry that took place; an AI-led one is a carry', async () => {
+  const fixture = { gaps: [{ ...gap(1, 'explicit', 'carry', 'ears') }], movement: advance };
+  const options = { prior: answered, index: 1 };
+  const attemptsOf = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'ears')!.attempts;
+  const led = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
+  const proposed = attemptsOf(led.memory).at(-1)!;
+  assert.equal(proposed.kind, 'in_progress');
+  assert.equal(proposed.kind === 'in_progress' && proposed.proposedMove?.kind, 'carry');
+  assert.equal(attemptsOf(led.memory).some(attempt => attempt.kind === 'carry'), false);
+  // The proposal is neutral: the issue's last AI action is still the earlier repair, so no carry was counted.
+  assert.deepEqual(lastAiAttempt(led.memory.issues.find(issue => issue.id === 'ears')!), { kind: 'repair_now', turn: 2 });
+  const executed = await run({ ...fixture, initiative: { lead: 'ai', quoteIds: [quote(1)] } }, options);
+  assert.equal(attemptsOf(executed.memory).at(-1)!.kind, 'carry');
+  assert.deepEqual(lastAiAttempt(executed.memory.issues.find(issue => issue.id === 'ears')!), { kind: 'carry', turn: 4 });
+  const unknown = await run(fixture, options);
+  assert.equal(attemptsOf(unknown.memory).at(-1)!.kind, 'carry');
+});
+
+test('a human-led return to an earlier issue is a proposal and does not record a revisit', async () => {
+  const movement = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
+  const respond = (stage: string, response: Row) => stage === 'selection'
+    ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
+  const options = { prior: waitingGap, index: 1, respond };
+  const led = await run({ gaps: [], movement, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
+  const legs = led.memory.issues.find(issue => issue.id === 'legs')!.attempts;
+  assert.equal(legs.some(attempt => attempt.kind === 'revisit'), false);
+  const last = legs.at(-1)!;
+  assert.equal(last.kind === 'in_progress' && last.proposedMove?.kind, 'revisit');
+  const alone = await run({ gaps: [], movement }, options);
+  assert.equal(alone.memory.issues.find(issue => issue.id === 'legs')!.attempts.at(-1)!.kind, 'revisit');
 });

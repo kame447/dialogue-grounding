@@ -43,14 +43,19 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   assert.equal(digest(B), '3cdc021ed6f1c22dac38c2fa807391b774537bd8fcc613885674abef2b8eb6e8');
   assert.equal(digest(C), '3dae3ffb31e3ba952504367898414155e9a5c849cdab76d3ac5cdc4996931b21');
   assert.equal(digest(previousC(C)), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
-  // D adds only the stage-2 function lines to ffed53b9's bytes: removing exactly them restores the old digest.
-  assert.equal(instructions.V41_D_FUNCTION_LINES.reduce((text, line) => {
+  // D differs from ffed53b9 by the stage-2 function lines and the replaced naming lock line only (proof below).
+  // The ffed53b9 general naming lock line ("修復を指示された図形は…命名は見送って") is replaced by the per-figure conditional
+  // state in the naming permission (generation.ts); putting it back before the last line completes the proof.
+  const oldLock = '論点への指示で今の疑問や食い違いを解消するよう指示された図形は、相手から名前を求められた場合を除き、同じ発話で名前を提案せず、その図形の命名は見送ってください。';
+  const withoutFunctions = instructions.V41_D_FUNCTION_LINES.reduce((text, line) => {
     assert.equal(text.split(line + '\n').length, 2, line);
     return text.replace(line + '\n', () => '');
-  }, D).length < D.length, true);
-  assert.equal(digest(instructions.V41_D_FUNCTION_LINES.reduce((text, line) => text.replace(line + '\n', () => ''), D)),
-    '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
-  assert.equal(digest(D), 'e8ea4f49ec1c12bc9f899f7c8fa363373eb70287696f653cefc74024d217a871');
+  }, D);
+  assert.ok(!D.includes('命名は見送ってください'));
+  const restored = withoutFunctions.split('\n');
+  restored.splice(restored.length - 1, 0, oldLock);
+  assert.equal(digest(restored.join('\n')), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
+  assert.equal(digest(D), '389d95d55953906e3f43fea7bc05a968469b2b1a9451089e640e683db9be4974');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
   assert.notEqual(digest(A), '68257f692cbad8440459977eb74092884cdb319c790166738d506bb02adc1e51');
   assert.ok(C.includes(instructions.V41_AGREED_INSTRUCTIONS));

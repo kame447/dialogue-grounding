@@ -17,7 +17,12 @@ type AttemptRecord = Readonly<{
 }>;
 export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
-  | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin }>
+  /**
+   * v41: `proposedMove` records that the AI only proposed or consulted about moving to other work (the partner leads the
+   * current work). It is neutral like any in_progress entry: not a carry, not a revisit, and not a move that took place.
+   * Whether it was accepted, refused or started is settled by the next public reply and A's next recognition.
+   */
+  | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin; proposedMove?: Readonly<{ kind: 'carry' | 'revisit'; destination: WorkTarget }> }>
   | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
   // v41: information gathering on an undetermined issue (not a repair; it never discloses a gap).
   | Readonly<{ kind: 'gather' }>
@@ -100,6 +105,12 @@ function copyAttempt(attempt: TrialAttempt): TrialAttempt {
     return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin), destination: Object.freeze({ ...attempt.destination, ...(attempt.destination.kind === 'ai_choice' && { figures: Object.freeze([...attempt.destination.figures]) }) }) });
   }
   if (attempt.kind === 'hold') return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
+  if (attempt.kind === 'in_progress' && attempt.proposedMove) {
+    const { kind, destination } = attempt.proposedMove;
+    return Object.freeze({ ...base, kind: attempt.kind, ...(attempt.origin && { origin: copyOrigin(attempt.origin) }),
+      proposedMove: Object.freeze({ kind, destination: Object.freeze({ ...destination,
+        ...(destination.kind === 'ai_choice' && { figures: Object.freeze([...destination.figures]) }) }) }) });
+  }
   if ((attempt.kind === 'practical' || attempt.kind === 'in_progress') && attempt.origin) {
     return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
   }

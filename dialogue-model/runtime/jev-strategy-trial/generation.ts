@@ -128,6 +128,15 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
   return { current, past, ...(trace.initiative && { initiative: trace.initiative }) };
 }
 
+/**
+ * v41: while the partner leads the current work, the AI's move to other work is a proposal or consultation. The same
+ * predicate decides the instruction D receives and what the memory records, so they cannot disagree.
+ */
+export function v41ProposesMove(context: Pick<GenerationContext, "participantV41" | "v41Input">, root: ExecutionPlan["root"]): boolean {
+  return context.participantV41 === true && (root.kind === "advance" || root.kind === "revisit") &&
+    context.v41Input?.initiative?.lead === "human";
+}
+
 const v41GapLabel = {
   explicit: "ずれあり（食い違いを確認できている）",
   suspected: "ずれの疑い（具体的な根拠から疑われている）",
@@ -475,7 +484,7 @@ export function captureGeneration(
   });
   // The partner leads the current work: the AI's move to other work is a proposal or consultation, not a move.
   // Unknown, joint or AI-led work is executed. The omitted initiative field is not read as AI-led.
-  const v41ProposeMove = v41 && (root.kind === "advance" || root.kind === "revisit") && v41Input?.initiative?.lead === "human";
+  const v41ProposeMove = v41ProposesMove(context, root);
   const v41AiCarry = execution.issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
   const approach = root.kind === "stay" ? undefined :
     v41ProposeMove ? V41_MOVE_PROPOSAL_APPROACH :
@@ -640,9 +649,20 @@ export function captureGeneration(
     }
   }
   const material = splitTerraFixedMaterial(projected);
+  // v41 naming permission has one source. A's shared-target permission (permittedNameFigures) is settled here together with
+  // this turn's action: a figure whose repair is being handled gets one conditional state (new proposal only if the
+  // partner asks for a name), never both a permission and a separate prohibition. Only new proposals on those figures
+  // are affected; adoptions, agreements, withdrawals and other figures or issues are not.
+  const repairFigures = new Set(v41 ? [...execution.issues, ...(arrival?.kind === "issue" ? [arrival.issue] : [])].flatMap(({ subject, action }) =>
+    action.kind === "repair_now" || action.kind === "repair_before_revisit" ? subject.figures : []) : []);
+  const conditionalNameFigures = permittedNameFigures.filter(figure => repairFigures.has(figure));
+  const openNameFigures = permittedNameFigures.filter(figure => !repairFigures.has(figure));
+  const v41Proposal = !conditionalNameFigures.length ? "可（指定された対象のみ）"
+    : openNameFigures.length ? `可（${openNameFigures.join("、")}）。${conditionalNameFigures.join("、")} は相手から名前を求められた場合だけ可`
+    : `不可（${conditionalNameFigures.join("、")} に限り、相手から名前を求められた場合だけ可）`;
   const namingPermission = participantV39 ? [
     "今回の命名操作:",
-    `新規提案：${context.participantV40 ? permittedNameFigures.length ? "可（指定された対象のみ）" : "不可（今回は新規提案の指定なし）"
+    `新規提案：${context.participantV40 ? permittedNameFigures.length ? (v41 ? v41Proposal : "可（指定された対象のみ）") : "不可（今回は新規提案の指定なし）"
       : permittedNameFigures.length ? "対象共有が成立した図形で可" : "対象共有の成立が確認されていないため不可"}。`,
     `相手案の採用：${adoptionFigures.length ? "可（指定された案と対象のみ）" : "不可"}。`,
     `新たな合意の確定：${execution.naming.some(action => action.kind === "agree") || adoptionFigures.length ? "可（指定の合意・採用のみ）" : "不可"}。`,
@@ -684,7 +704,7 @@ export function captureGeneration(
         (namingPermission ? namingPermission + "\n" : "") + (requiredNameFigures.length
           ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}${adoptionException}`
           : permittedNameFigures.length
-            ? `${participantV39 ? "共同命名に十分な対象共有が成立した図形は" : "呼び名の提案が許可された図形は"} ${permittedNameFigures.join("、")} です。会話の流れに沿って一つ提案するか、見送って構いません。提案する場合は、${nameReport}見送る場合は「##提案 なし」を付けてください。`
+            ? `${participantV39 ? "共同命名に十分な対象共有が成立した図形は" : "呼び名の提案が許可された図形は"} ${permittedNameFigures.join("、")} です。${conditionalNameFigures.length ? `このうち ${conditionalNameFigures.join("、")} は今回の食い違いを扱っているため、相手から名前を求められた場合だけ提案できます。` : ""}${openNameFigures.length || !v41 ? "会話の流れに沿って一つ提案するか、見送って構いません。" : ""}提案する場合は、${nameReport}見送る場合は「##提案 なし」を付けてください。`
             : "") }] : []),
     ],
   };

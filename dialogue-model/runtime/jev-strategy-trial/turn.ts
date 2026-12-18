@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration } from "./generation.ts";
+import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41ProposesMove } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -301,7 +301,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   function addAttempt(issueId: string, action: Omit<Extract<TrialAttempt, { kind: "hold" }>, "id" | "turn" | "evidence"> |
     Omit<Extract<TrialAttempt, { kind: "carry" }>, "id" | "turn" | "evidence"> |
     Readonly<{ kind: "practical"; origin: TrialOrigin }> |
-    Readonly<{ kind: "in_progress"; origin?: TrialOrigin }> |
+    Readonly<{ kind: "in_progress"; origin?: TrialOrigin; proposedMove?: Extract<TrialAttempt, { kind: "in_progress" }>["proposedMove"] }> |
     Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation" | "gather"; executedAs?: TrialAttempt["executedAs"] }>,
   quoteIds: readonly QuoteId[]): void {
     if (generationContext.v38?.participantV39 && (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human") {
@@ -325,6 +325,9 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     if (action.kind === "resolve") {
       resolutions.push({ issueId: id, resolution: { turn, evidence: action.evidence } });
       addEvidence(id, action.evidence);
+    } else if (action.kind === "carry" && memoryDestination && action.origin.kind === "ai" && v41ProposesMove(generationContext, root)) {
+      // v41: the partner leads the work, so D only proposed the move. It is not recorded as a carry that took place.
+      addAttempt(id, { kind: "in_progress", proposedMove: { kind: "carry", destination: memoryDestination } }, sources);
     } else if (action.kind === "carry" && memoryDestination) {
       const citations = [...sources, ...(action.correctBefore ? [action.correctBefore] : []),
         ...(destination?.kind === "public_topic" ? [destination.quoteId] : [])];
@@ -363,7 +366,10 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   }
   if (destinationId && (prior.issues.some(issue => issue.id === destinationId) || newIssues.has(destinationId))) {
     const sources = root.kind === "human" ? root.origin.evidence : [];
-    addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
+    if (root.kind === "revisit" && memoryDestination && v41ProposesMove(generationContext, root)) {
+      // v41: a proposed return is not a revisit that took place; A's next recognition settles it.
+      addAttempt(destinationId, { kind: "in_progress", proposedMove: { kind: "revisit", destination: memoryDestination } }, sources);
+    } else addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
       ...(generationContext.v38 && root.kind === "human" && { origin: root.origin }) }, sources);
   }
   if (execution.arrival?.kind === "issue") record(execution.arrival.issue);
