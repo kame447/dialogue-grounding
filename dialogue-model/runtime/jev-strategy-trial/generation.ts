@@ -15,7 +15,7 @@ import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
 import type { TrialMemory } from "./memory.ts";
-import type { V41GapKind, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
+import type { V41GapKind, V41Handover, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
 import { V41_CARRY_PROPOSAL, V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_MOVE_PROPOSAL_APPROACH, V41_PARTICIPANT_INSTRUCTIONS,
   V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH } from "./v41-instructions.ts";
 
@@ -112,6 +112,8 @@ export type V41GenerationInput = Readonly<{
   /** The latest recognition saved before this turn by issue ID, kept apart from the current one. */
   past: Readonly<Record<string, V41SavedRecognition>>;
   initiative?: V41Initiative;
+  /** The hand-over of the next step ("次お願い") that A recognized and C kept. It is not C's choice or candidate. */
+  handover?: V41Handover;
 }>;
 
 /** Take only A's recognition, A's initiative and the saved recognitions. Nothing of B or C is read. */
@@ -125,16 +127,20 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
   }
   const past: Record<string, V41SavedRecognition> = {};
   for (const issue of prior.issues) if (issue.latestRecognition) past[issue.id] = issue.latestRecognition;
-  return { current, past, ...(trace.initiative && { initiative: trace.initiative }) };
+  return { current, past, ...(trace.initiative && { initiative: trace.initiative }), ...(trace.handover && { handover: trace.handover }) };
 }
 
 /**
- * v41: while the partner leads the current work, the AI's move to other work is a proposal or consultation. The same
- * predicate decides the instruction D receives and what the memory records, so they cannot disagree.
+ * v41: while the partner leads the current work, the AI's own move to other work is a proposal or consultation. A move
+ * the partner asked for or delegated this turn (requestDirection is an advance) is carried out: the requester and the
+ * leader of the work after the hand-over are different people. After a hand-over the next work is AI-led even though A's
+ * initiative still describes the work before it. The same predicate decides the instruction D receives and what the
+ * memory records, so they cannot disagree.
  */
-export function v41ProposesMove(context: Pick<GenerationContext, "participantV41" | "v41Input">, root: ExecutionPlan["root"]): boolean {
+export function v41ProposesMove(context: Pick<GenerationContext, "participantV41" | "v41Input">,
+  { root, requestDirection }: Pick<ExecutionPlan, "root" | "requestDirection">): boolean {
   return context.participantV41 === true && (root.kind === "advance" || root.kind === "revisit") &&
-    context.v41Input?.initiative?.lead === "human";
+    requestDirection.kind !== "advance" && !context.v41Input?.handover && context.v41Input?.initiative?.lead === "human";
 }
 
 const v41GapLabel = {
@@ -484,7 +490,7 @@ export function captureGeneration(
   });
   // The partner leads the current work: the AI's move to other work is a proposal or consultation, not a move.
   // Unknown, joint or AI-led work is executed. The omitted initiative field is not read as AI-led.
-  const v41ProposeMove = v41ProposesMove(context, root);
+  const v41ProposeMove = v41ProposesMove(context, execution);
   const v41AiCarry = execution.issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
   const approach = root.kind === "stay" ? undefined :
     v41ProposeMove ? V41_MOVE_PROPOSAL_APPROACH :
@@ -532,9 +538,21 @@ export function captureGeneration(
         : work.kind === "specified" ? "相手が次の作業を指定した（行き先は「次の作業」を参照）"
         : "相手が別の作業へ移るよう求めた（行き先は未指定）" };
   })();
-  const v41Initiative = v41Input?.initiative && v41Input.initiative.lead !== "unknown" ? {
-    認定: v41InitiativeLabel[v41Input.initiative.lead],
-    公開根拠: v41Input.initiative.quoteIds.map(id => evidence.quotes[id]).filter(quote => quote !== undefined),
+  const lead = v41Input?.initiative && v41Input.initiative.lead !== "unknown" ? v41Input.initiative : undefined;
+  const handover = v41Input?.handover;
+  // The lead is the current work's. After a hand-over the requester, the later leader, the chooser of the destination and
+  // the scope of the partner's move are separate facts, and none of them rewrites the lead.
+  const v41Initiative = lead || handover ? {
+    ...(lead && { 認定: v41InitiativeLabel[lead.lead as keyof typeof v41InitiativeLabel], 公開根拠: lead.quoteIds.map(id => evidence.quotes[id]).filter(quote => quote !== undefined) }),
+    ...(handover && { 移譲: {
+      依頼者: "相手", 移譲後の作業の主導: "AI（次の作業と次の応答はAIが主導する。上の認定は任される前の作業のもの）", 行き先の選択者: "AI",
+      移動の求め: { 公開根拠: evidence.quotes[handover.moveRequest.quoteId],
+        範囲: handover.moveRequest.leave.length ? "相手が明示的に離れるよう求めた論点（それ以外の論点を手放す求めではない）"
+          : "主導権を任されただけで、今の論点を手放す求めではない",
+        ...(handover.moveRequest.leave.length && { 離れる論点: handover.moveRequest.leave.map(id => {
+          const subject = execution.issues.find(issue => issue.subject.id === id)?.subject;
+          return { 対象: subject?.figures ?? v41Input?.past[id]?.figures ?? [], 要点: subject?.point ?? v41Input?.current[id]?.point };
+        }) }) } } }),
   } : undefined;
   // For a return to an earlier issue, the earlier recognition and this turn's recognition (if any) are separate fields.
   const v41Destination = v41 && destination?.kind === "issue" && destinationSubject ? {
@@ -592,6 +610,7 @@ export function captureGeneration(
     ...(participantV39 && root.kind === "revisit" ? destinationSubject?.evidence ?? [] : []),
     ...(v41 ? [...(destinationSubject ? v41Input?.past[destinationSubject.id]?.evidence ?? [] : []),
       ...(v41Input?.initiative?.quoteIds ?? []),
+      ...(v41Input?.handover ? [v41Input.handover.quoteId, v41Input.handover.moveRequest.quoteId] : []),
       ...(execution.requestDirection.kind === "advance" || execution.requestDirection.kind === "close" ? [execution.requestDirection.quoteId] : [])] : []),
     ...execution.replies.map(duty => duty.quoteId),
     ...activeIssues.flatMap(({ subject, action }) => [

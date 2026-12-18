@@ -48,7 +48,10 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
   return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
 }
 async function run(fixture: Row = {}, options: { index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
-  respond?: (stage: VisualDecisionRequest['stage'], response: Row) => Row; assess?: Parameters<typeof stagedDecision>[2] } = {}) {
+  respond?: (stage: VisualDecisionRequest['stage'], response: Row) => Row; assess?: Parameters<typeof stagedDecision>[2];
+  /** Go through a saved checkpoint (JSON round trip) before generating. */
+  via?: 'checkpoint' } = {}) {
+  const sent: Pick<VisualDecisionRequest, 'messages'>[] = [];
   const runtime = createTrialTurns(trial, {
     participantV41: true,
     async jev() { assert.fail('unexpected JEV'); },
@@ -56,11 +59,19 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
       const response = stagedDecision(request, { ...base, ...fixture }, options.assess);
       return JSON.stringify(options.respond ? options.respond(request.stage, response) : response);
     },
-    async generate() { return '鳥かあ、どうだろう。'; },
+    async generate({ messages }) { sent.push({ messages }); return '鳥かあ、どうだろう。'; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
-  const result = await runtime.runTurn({ task: '共同命名', publicTurns: history(options.index ?? 0), prior: options.prior },
-    options.strategy ?? 'bypass-enabled');
+  const input = { task: '共同命名', publicTurns: history(options.index ?? 0), prior: options.prior };
+  const strategy = options.strategy ?? 'bypass-enabled';
+  if (options.via) {
+    const prepared = await runtime.prepareTurn(input);
+    const saved = JSON.parse(JSON.stringify(runtime.stages.checkpointTurn(prepared)));
+    const staged = runtime.stages.restoreTurn(saved, input.task, input.publicTurns);
+    const generated = await runtime.stages.generateStagedTurn(staged, staged.visualDecision!.selected, strategy);
+    return { execution: generated.projection.execution, request: sent[0], payload: material(sent[0]), memory: generated.state.memory };
+  }
+  const result = await runtime.runTurn(input, strategy);
   assert.equal(result.status, 'published');
   return { execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest),
     memory: result.state.memory };
@@ -121,7 +132,7 @@ test('P4 is executed unless the partner leads the work; a human-led P4 is a prop
   assert.equal(proposal.payload.作業の主導.認定, '相手が今の作業を進めている');
 });
 
-test('an independent P2 and a P2 after P4 are different instructions; a human-led return is a proposal', async () => {
+test('an independent P2 and a P2 after P4 are different instructions; a delegated return is carried out even when the partner leads', async () => {
   const movement = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
   const respond = (stage: string, response: Row) => stage === 'selection'
     ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
@@ -131,7 +142,9 @@ test('an independent P2 and a P2 after P4 are different instructions; a human-le
   assert.ok(alone.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH));
   assert.ok(alone.payload.次の作業.指示.endsWith(prompts.V41_GENERATION_LINES.revisit));
   const led = await run({ gaps: [], movement, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
-  assert.equal(led.payload.次の作業.指示, prompts.V41_MOVE_PROPOSAL_APPROACH);
+  // The partner delegated the move: the requester and the leader of the work after the hand-over are different people.
+  assert.ok(led.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH));
+  assert.match(led.payload.移行の依頼.求め, /次の作業の選択をAIに任せる/);
 });
 
 test('the same executed plan gives the same D request in both conditions', async () => {
@@ -187,4 +200,47 @@ test('an AI-chosen return while the partner leads is a proposal and records no r
   // Without a human lead the same plan is carried out and recorded as a revisit.
   const executed = await run({ gaps: [], initiative: { lead: 'ai', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
   assert.equal(legsAttempts(executed.memory).at(-1)!.kind, 'revisit');
+});
+
+// The partner asked for or delegated a move this turn while A still recognizes the partner as leading the present work.
+const asked = (choose: 'ai' | 'none') => ({ gaps: [], movement: { ...stay, kind: 'human', choose, quoteId: quote(1) },
+  initiative: { lead: 'human', quoteIds: [quote(1)] } });
+const returnToLegs = (stage: string, response: Row) => stage === 'selection'
+  ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
+
+test('a move the partner asked for or delegated is carried out and recorded as a revisit, and the request reaches D', async () => {
+  const wanted = { ai: /次の作業の選択をAIに任せる/, none: /別の作業へ移るよう求めた/ } as const;
+  for (const choose of ['ai', 'none'] as const) {
+    const result = await run(asked(choose), { prior: waitingGap, index: 1, respond: returnToLegs });
+    assert.equal(result.execution.root.kind, 'revisit');
+    assert.equal(result.execution.requestDirection.kind, 'advance');
+    assert.ok(result.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH), choose);
+    assert.doesNotMatch(result.payload.次の作業.指示, /実際に始めません/);
+    assert.match(result.payload.移行の依頼.求め, wanted[choose]);
+    assert.equal(result.payload.移行の依頼.依頼者, '相手');
+    assert.equal(legsAttempts(result.memory).at(-1)!.kind, 'revisit', choose);
+  }
+});
+
+test('after a hand-over the next work is AI-led: D receives who asked, who leads next, who chooses, and the scope', async () => {
+  const result = await run(asked('ai'), { prior: waitingGap, index: 1, respond: returnToLegs });
+  const lead = result.payload.作業の主導;
+  // A's recognition of the present work stays as it was; the hand-over is a separate field.
+  assert.match(lead.認定, /相手が今の作業を進めている/);
+  assert.equal(lead.移譲.依頼者, '相手');
+  assert.match(lead.移譲.移譲後の作業の主導, /^AI/);
+  assert.equal(lead.移譲.行き先の選択者, 'AI');
+  assert.match(lead.移譲.移動の求め.範囲, /手放す求めではない/);
+  assert.equal(lead.移譲.移動の求め.離れる論点, undefined);
+  assert.ok(lead.移譲.移動の求め.公開根拠);
+  // Without a hand-over the field is absent.
+  const none = await run({ gaps: [], initiative: { lead: 'human', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: returnToLegs });
+  assert.equal(none.payload.作業の主導.移譲, undefined);
+});
+
+test('the same request and hand-over reach D after a saved checkpoint is restored', async () => {
+  const direct = await run(asked('ai'), { prior: waitingGap, index: 1, respond: returnToLegs });
+  const restored = await run(asked('ai'), { prior: waitingGap, index: 1, respond: returnToLegs, via: 'checkpoint' });
+  assert.deepEqual(restored.request.messages, direct.request.messages);
+  assert.equal(legsAttempts(restored.memory).at(-1)!.kind, 'revisit');
 });

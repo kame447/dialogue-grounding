@@ -55,7 +55,7 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   const restored = withoutFunctions.split('\n');
   restored.splice(restored.length - 1, 0, oldLock);
   assert.equal(digest(restored.join('\n')), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
-  assert.equal(digest(D), '389d95d55953906e3f43fea7bc05a968469b2b1a9451089e640e683db9be4974');
+  assert.equal(digest(D), '5b9f179028a3c791bcfd99f5a09d6d62b8a5955df37d1b1c167ce2fd66734f73');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
   assert.notEqual(digest(A), '68257f692cbad8440459977eb74092884cdb319c790166738d506bb02adc1e51');
   assert.ok(C.includes(instructions.V41_AGREED_INSTRUCTIONS));

@@ -325,7 +325,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     if (action.kind === "resolve") {
       resolutions.push({ issueId: id, resolution: { turn, evidence: action.evidence } });
       addEvidence(id, action.evidence);
-    } else if (action.kind === "carry" && memoryDestination && action.origin.kind === "ai" && v41ProposesMove(generationContext, root)) {
+    } else if (action.kind === "carry" && memoryDestination && action.origin.kind === "ai" && v41ProposesMove(generationContext, execution)) {
       // v41: the partner leads the work, so D only proposed the move. It is not recorded as a carry that took place.
       addAttempt(id, { kind: "in_progress", proposedMove: { kind: "carry", destination: memoryDestination } }, sources);
     } else if (action.kind === "carry" && memoryDestination) {
@@ -366,7 +366,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   }
   if (destinationId && (prior.issues.some(issue => issue.id === destinationId) || newIssues.has(destinationId))) {
     const sources = root.kind === "human" ? root.origin.evidence : [];
-    if (root.kind === "revisit" && memoryDestination && v41ProposesMove(generationContext, root)) {
+    if (root.kind === "revisit" && memoryDestination && v41ProposesMove(generationContext, execution)) {
       // v41: a proposed return is not a revisit that took place; A's next recognition settles it.
       addAttempt(destinationId, { kind: "in_progress", proposedMove: { kind: "revisit", destination: memoryDestination } }, sources);
     } else addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
