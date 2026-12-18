@@ -84,7 +84,10 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy, v41?: V41P
   // v41: a move that depended on refused AI carries is removed; the partner's explicit request is never a refused carry.
   const { direction } = plan.requests;
   const handedOver = direction.kind === "advance" && direction.requestedWork.kind === "delegate_to_ai";
-  const aiLedMove = (root: PlanRoot) => root.kind === "advance" || root.kind === "revisit" || root.kind === "human" && handedOver;
+  // A handed-over move is AI-led unless the partner explicitly left part of the work (a partner-led carry keeps it).
+  const partnerLeave = plan.issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "human");
+  const aiLedMove = (root: PlanRoot) => root.kind === "advance" || root.kind === "revisit" ||
+    root.kind === "human" && handedOver && !partnerLeave;
   const removedAiMove = !!v41 && aiLedMove(plan.root) && changes.some(change => change.from === "carry") &&
     !issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
   const root: PlanRoot = (plan.root.kind === "advance" || removedRevisitCarry) && !carrySurvived || removedAiMove
@@ -103,14 +106,17 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy, v41?: V41P
   }
   const aiWaits = (action: ExecutedIssueAction) => WAITS_FOR_PARTNER.has(action.kind) &&
     !(action.kind === "hold" && action.origin.kind === "human");
+  // Under a handover a partner-led hold is the partner's own request, as in the selection check.
+  const waits = (action: ExecutedIssueAction) => handedOver ? aiWaits(action) : WAITS_FOR_PARTNER.has(action.kind);
   if (v41 && ((root.kind === "advance" || root.kind === "revisit") && (root.kind === "advance" && !carrySurvived ||
-      [...issues, ...arrival?.kind === "issue" ? [arrival.issue] : []].some(({ action }) => WAITS_FOR_PARTNER.has(action.kind))) ||
+      [...issues, ...arrival?.kind === "issue" ? [arrival.issue] : []].some(({ action }) => waits(action))) ||
       root.kind === "human" && handedOver && issues.some(({ action }) => aiWaits(action)))) {
     throw new TypeError("invalid_v41_execution");
   }
   return {
     strategy, changes, execution: {
       root, ...(reached && plan.destinationSubject && { destinationSubject: plan.destinationSubject }),
+      ...(plan.handover && { handover: plan.handover }),
       issues, arrival, requestDirection: plan.requests.direction, confirmDirection: plan.confirmDirection,
       ...(plan.severity && { severity: plan.severity }),
       waitingIssueCount: plan.waitingIssueCount, revisitOpportunity: plan.revisitOpportunity,

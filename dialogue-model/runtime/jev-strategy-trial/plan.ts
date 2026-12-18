@@ -19,6 +19,7 @@ import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
 import type { V38Context } from "./v38-variant.ts";
+import type { V41Handover } from "./visual-contract.ts";
 import type { ObserveV39Opportunities, V39Opportunities, V39OpportunityRow } from "./v39-contract.ts";
 import type { GapLabel } from "./memory.ts";
 import { projectV38Judgment } from "./transition-v38.ts";
@@ -92,6 +93,8 @@ type RevisitFacts = Readonly<{
 }>;
 export type TrialPlan = RevisitFacts & Readonly<{
   root: PlanRoot;
+  /** v41: the partner handed the next step to the AI (kept apart from the root and the requests for D). */
+  handover?: V41Handover;
   severity?: Readonly<Record<string, V38IssueSeverity>>;
   destinationSubject?: PlanSubject;
   requests: RecognizedRequests;

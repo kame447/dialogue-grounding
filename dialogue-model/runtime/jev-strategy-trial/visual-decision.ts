@@ -505,6 +505,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       if (!currentNamingAgreement(prior.naming, figureId) && !naming.some(n => 'figureId' in n && n.figureId === figureId))
         naming.push({ kind: 'may_propose', figureId });
     }
+    // v41: the next work is chosen among figures still unnamed after this turn's naming (an acceptance now counts).
+    const moveLedger = v41 ? applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1) : prior.naming;
     const movement = row(value.movement);
     const movementKind = one(movement.kind, ['stay', 'advance', 'revisit', 'human']);
     const choose = one(movement.choose, ['none', 'ai', 'human']);
@@ -516,7 +518,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       : movement.figureId != null ? movement.aspect != null
         ? { kind: 'aspect' as const, figureId: figure(movement.figureId), aspect: one(movement.aspect, ['whole', 'contrast', 'orientation', 'naming']) }
         : { kind: 'figure' as const, figureId: figure(movement.figureId) }
-      : choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(f => !currentNamingAgreement(prior.naming, f)) }
+      : choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(f => !currentNamingAgreement(moveLedger, f)) }
       : choose === 'human' ? { kind: 'partner_choice' as const } : null;
     if (destination?.kind === 'issue' && !prior.issues.some(i => i.id === destination.issueId)) fail();
     if (movementKind === 'human' && !mQuote || movementKind !== 'stay' && movementKind !== 'human' && !destination) fail();
@@ -627,7 +629,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const newFigure = destination?.kind === 'figure' || destination?.kind === 'aspect' &&
       carries.every(s => !s.subject.figures.includes(destination.figureId));
     if ((root.kind === 'advance' && newFigure) || (invalidReturn && carries.length)) {
-      const candidates = figures.filter(f => !currentNamingAgreement(prior.naming, f) &&
+      const candidates = figures.filter(f => !currentNamingAgreement(moveLedger, f) &&
         carries.every(s => !s.subject.figures.includes(f)));
       if (candidates.length) root = { kind: 'advance', destination: { kind: 'ai_choice', figures: candidates } };
     }
@@ -669,7 +671,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       attention, referents: { status: 'recorded', throughTurn: evidence.throughTurn, unknown: [], values: referenceValues },
       newIssues, requests, replies, judgments, reobserve: null,
       resolutions, naming, namingLedger, parentCoverage };
-    const plan: TrialPlan = { root, requests, issues: subjects, arrival: root.kind !== 'stay' && destination ? { kind: 'work' } : null,
+    const plan: TrialPlan = { root, requests, ...(handover && { handover }), issues: subjects, arrival: root.kind !== 'stay' && destination ? { kind: 'work' } : null,
       ...(root.kind !== 'stay' && root.destination?.kind === 'issue' && destinationSubject && { destinationSubject: { ...destinationSubject, ref: { kind: 'existing', id: destinationSubject.id } } }),
       confirmDirection: false, replies, naming, parentCoverage, close: one(value.close, ['continue', 'consult', 'acknowledge_human']),
       waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length,
@@ -741,8 +743,13 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         destinationChooser: 'ai', moveRequest: { by: 'human', quoteId: direction.quoteId,
           leave: issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').map(i => i.subject.id) } }
       : undefined;
-    /** The partner explicitly left the current work: leaving this turn's issues follows that request, not an AI P4. */
+    /** The partner explicitly left part of the current work (A's partner-led carries): that move is kept. */
     const explicitLeave = !!handover && handover.moveRequest.leave.length > 0;
+    const STAY = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
+    // Under a handover, a failed or skipped B/C does not move the AI off AI-led issues it has not decided; the handover
+    // and the partner's request stay recorded. An explicit leave keeps the partner's move.
+    const fallback = handover ? decodeDecision({ ...value, movement: !explicitLeave && decide.length ? STAY : movement,
+      gaps: neutral }, notSelected, notEvaluated, initiative, recognizedRequests, handover) : first;
     // v41: the program builds the strategy candidates from A's states, the definitions and what can be carried out.
     // The condition never reaches this point; both conditions get the same candidates.
     // Figures still without an agreed name after this turn's naming (an acceptance now counts).
@@ -770,11 +777,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         !!seen && seen.status === 'open' && (seen.gap === 'explicit' || seen.gap === 'suspected') &&
         issue.figures.length > 0 && issue.figures.some(f => unnamed.includes(f)) && leftForOtherWork(issue);
     }).map(issue => issue.id);
-    // v41: a settled boundary does not cut in on a partner who has already started on another unnamed figure.
-    const startedElsewhere = v41 && currentTarget.some(f => unnamed.includes(f) &&
-      !prior.issues.some(i => eligibleRevisit.includes(i.id) && i.figures.includes(f)));
-    const canRevisit = issues.every(i => i.action.kind === 'resolve') && eligibleRevisit.length > 0 &&
-      (requestedNext || movement.kind === 'stay' && (settledNow || settledJustBefore) && !startedElsewhere);
+    // v41: at a settled boundary, a partner already working on an unnamed figure is not cut off. A standalone P2 there
+    // may only return to an issue on that figure.
+    const partnerOn = v41 ? currentTarget.filter(f => unnamed.includes(f)) : [];
+    const boundaryRevisit = eligibleRevisit.filter(id => !partnerOn.length ||
+      prior.issues.some(i => i.id === id && i.figures.some(f => partnerOn.includes(f))));
+    const canRevisit = issues.every(i => i.action.kind === 'resolve') && (requestedNext ? eligibleRevisit.length > 0
+      : movement.kind === 'stay' && (settledNow || settledJustBefore) && boundaryRevisit.length > 0);
+    const revisitTargets = canRevisit && !requestedNext ? boundaryRevisit : eligibleRevisit;
     const reasons: VisualSelectionTrace['reasons'] = decide.length ? ['gap'] : canRevisit ? ['revisit'] : [];
     const recognized = {
       target: first.summary.target, observations: first.summary.observations, replies: recognition.replies,
@@ -783,7 +793,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       proposeNamesFor: value.proposeNamesFor, parentCoverage, movement, close: value.close,
       gaps: gaps.map((gap, index) => ({ ...gap, id: issues[index].subject.id })),
     };
-    const scope = { reasons, decide, revisitCandidates: eligibleRevisit.length };
+    const scope = { reasons, decide, revisitCandidates: revisitTargets.length };
     const gapOf = (id: string): V41GapKind => first.trace.gaps.find(g => g.issueId === id)?.gap ?? fail();
     const subjectOf = (id: string) => issues.find(i => i.subject.id === id)?.subject ?? fail();
     // The AI can choose where to go: no partner move, or the partner handed the choice of the next work to the AI.
@@ -799,7 +809,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // P4 with an AI-chosen destination, or a partner handing over the next step: B evaluates the P2 targets in the same
     // call (no exchange → not_applicable). C is offered a revisit only to targets B evaluated.
     const revisitEvaluated = canRevisit || v41 && eligibleRevisit.length > 0 && (carryIds.length > 0 || requestedNext);
-    const evaluate = canRevisit ? eligibleRevisit : [...decide, ...revisitEvaluated ? eligibleRevisit : []];
+    const evaluate = canRevisit ? revisitTargets : [...decide, ...revisitEvaluated ? eligibleRevisit : []];
     /** P5's sharing condition follows A's naming grounds (agreed name, adoption this turn, proposeNamesFor). */
     const shared = (id: string) => subjectOf(id).figures.length > 0 && subjectOf(id).figures.every(f => currentNamingAgreement(recognition.namingLedger, f) ||
       recognition.naming.some(c => c.kind === 'may_propose' && c.figureId === f ||
@@ -810,23 +820,26 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         const carry = carryIds.includes(id);
         const practical = evaluations.find(e => e.id === id)?.namingImpact === 'can_proceed' && shared(id);
         const previous = prior.issues.find(i => i.id === id), attempt = previous && lastAiAttempt(previous);
-        const previousAiHold = attempt?.kind === 'hold' && attempt.turn === latestAiTurn;
+        // The last effective AI handling of this issue; neutral turns (a failed B or C) do not reset it.
+        const previousAiHold = attempt?.kind === 'hold';
         // A repeated P3 needs actual progress since the last hold and a partner not judged low or unknown to continue
         // (spec 06). These are necessary conditions only; C still judges the strong sign in the public dialogue.
         const row = evaluations.find(e => e.id === id);
         const hold = !previousAiHold || (row?.progress === 'advanced' || row?.progress === 'partial') &&
           (row?.partnerContinuation === 'high' || row?.partnerContinuation === 'medium');
-        const actions: V41HandlingAction[] = explicitLeave ? ['carry', ...practical ? ['practical' as const] : []]
-          : gap === 'undetermined'
+        const normal: V41HandlingAction[] = gap === 'undetermined'
           ? [...hold ? ['hold' as const] : [], 'gather', ...carry ? ['carry' as const] : []]
           : ['repair_now', ...carry ? ['carry' as const] : [], ...practical ? ['practical' as const] : []];
+        // The partner's explicit leave keeps the move. An issue outside it stays AI-led with its normal candidates, minus
+        // those that contradict the kept move in either condition (waiting now, or an AI carry that waits once refused).
+        const actions = explicitLeave ? normal.filter(a => a === 'practical') : normal;
         return { id, gap, actions, previousAiHold };
       });
       const offerRevisit = revisitEvaluated;
       const kinds: V41Candidates['movement']['kinds'] = movement.kind === 'stay'
         ? ['stay', ...carryIds.some(advanceFrom) ? ['advance' as const] : [], ...offerRevisit ? ['revisit' as const] : []]
         : ['stay', ...requestedNext && offerRevisit ? ['revisit' as const] : []];
-      return { handling, movement: { kinds, revisit: kinds.includes('revisit') ? eligibleRevisit : [] } };
+      return { handling, movement: { kinds, revisit: kinds.includes('revisit') ? revisitTargets : [] } };
     }
     /** C's answer must stay inside the candidates and must not start contradictory work; nothing is rewritten here. */
     function checkSelection(candidates: V41Candidates, handling: readonly { id: string; action: string }[], move: Row) {
@@ -842,22 +855,21 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
           carries && kind === 'stay' && movement.kind === 'stay') throw new TypeError(selectionMoveWithoutCarry);
       const chosen = new Map(handling.map(h => [h.id, h.action]));
       const actions = issues.map(i => chosen.get(i.subject.id) ?? i.action.kind);
-      // After a handover the move to the next work is AI-led too: carrying an issue there while waiting on another is
-      // contradictory work in one turn.
-      if ((kind === 'advance' || kind === 'revisit' || handover && carries) && actions.some(a => WAITS_FOR_PARTNER.has(a)))
-        throw new TypeError(selectionConflict);
+      // After a handover the move to the next work is AI-led too: carrying an issue there while the AI waits on another is
+      // contradictory work in one turn. A partner-led hold is the partner's own request and does not count here.
+      const waits = handover ? handling.some(h => WAITS_FOR_PARTNER.has(h.action)) : actions.some(a => WAITS_FOR_PARTNER.has(a));
+      if ((kind === 'advance' || kind === 'revisit' || handover && carries) && waits) throw new TypeError(selectionConflict);
     }
 
     function prepareSelection(evaluation?: V41EvaluationTrace): PreparedVisualSelection {
       const candidates = v41 && evaluation?.status === 'ok' ? candidatesFor(evaluation.evaluations) : null;
       const request = reasons.length && (!v41 || evaluation?.status === 'ok')
         ? textRequest(recognized, candidates
-          ? { evaluate, decide, revisitCandidates: eligibleRevisit, candidates, initiative, ...(handover && { handover }) }
+          ? { evaluate, decide, revisitCandidates: revisitTargets, candidates, initiative, ...(handover && { handover }) }
           : { decide, revisitCandidates }, evaluation?.evaluations) : null;
       const trace = { ...(v41 ? notSelected : notCalled), ...scope, ...(candidates && { candidates }),
         inputBudget: request?.inputBudget ?? null };
-      const decision = { ...first, trace: { ...first.trace, ...(handover && { handover }), ...(evaluation && { evaluation }),
-        selection: trace } };
+      const decision = { ...fallback, trace: { ...fallback.trace, ...(evaluation && { evaluation }), selection: trace } };
 
       function decodeSelection(raw: string): VisualDecision {
         if (v41 && evaluation?.status !== 'ok') fail();
@@ -880,15 +892,12 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
           const h = byId.get(issues[index].subject.id);
           if (!h) return gap;
           return { ...gap, action: h.action, ...('actual' in h && { actual: h.actual, continueHere: h.continueHere,
-            benefitElsewhere: h.benefitElsewhere }),
-            // Leaving an issue under the partner's explicit request to leave is the partner's move, never manipulated.
-            ...(explicitLeave && h.action === 'carry' && { origin: 'human', originQuoteId: handover!.quoteId }) };
+            benefitElsewhere: h.benefitElsewhere }) };
         });
         // After a handover the AI leads: choosing to wait on a current issue keeps the AI on the current work this turn.
         // The handover and the partner's request stay recorded.
         const continueHere = !!handover && kind === 'stay' && selection.handling.some(h => WAITS_FOR_PARTNER.has(h.action));
-        const next = continueHere ? { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null }
-          : useSelected ? selected : movement;
+        const next = continueHere ? STAY : useSelected ? selected : movement;
         return decodeDecision({ ...value, movement: next, gaps: merged }, selection, evaluation, initiative,
           v41 ? recognizedRequests : undefined, handover);
       }
@@ -917,7 +926,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         const evaluations = readV41Evaluations(parseResponse(raw).evaluations, evaluate, allowed);
         return prepareSelection({ ...trace, status: 'ok', evaluations });
       },
-      unavailable: fallbackReason => ({ ...first, trace: { ...first.trace,
+      unavailable: fallbackReason => ({ ...fallback, trace: { ...fallback.trace,
         evaluation: { ...trace, status: 'unavailable', fallbackReason } } }),
     } };
   }

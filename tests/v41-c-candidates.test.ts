@@ -48,8 +48,8 @@ function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = hist
   return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns, own, observationMemo,
     prior, previousAttention: null }).decode(JSON.stringify({ ...base, ...fixture }));
 }
-function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({})) {
-  const B = prepare(prior, fixture).evaluation!;
+function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1)) {
+  const B = prepare(prior, fixture, 1, turns).evaluation!;
   const allowed = new Map(stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
   const evaluations = stageRows<string>(B.request.messages, 'evaluate').map(id => {
     const row = { id, ...evaluation, ...assess(id) };
@@ -306,23 +306,39 @@ const handedOver = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
 const plainRepair = { manipulation: 'p3_p4' as const };
 const delegated = { kind: 'advance', quoteId: quote(1), initiator: 'human', requestedWork: { kind: 'delegate_to_ai' } };
 
-test('handover: an explicit leave keeps the partner move, its carries and the delegation in both conditions (audit F1)', () => {
+test('handover: an explicit leave keeps the partner move; other issues stay AI-led minus contradicting choices (re-audit 1)', () => {
   const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
-  const { C, candidates, material } = stages(withLegs, { gaps: [leave, gap('undetermined', null, [c])], movement: handedOver });
-  assert.deepEqual(material.handover, { requestedBy: 'human', quoteId: quote(1), leadAfter: 'ai', destinationChooser: 'ai',
+  // A new undetermined issue outside the leave: every normal candidate (hold, gather) would contradict the kept move,
+  // and practical is not a candidate for an undetermined issue. No candidate remains (the held case in report.md).
+  const held = stages(withLegs, { gaps: [leave, gap('undetermined', null, [c])], movement: handedOver });
+  assert.deepEqual(held.material.handover, { requestedBy: 'human', quoteId: quote(1), leadAfter: 'ai', destinationChooser: 'ai',
     moveRequest: { by: 'human', quoteId: quote(1), leave: ['tip'] } });
-  assert.deepEqual(material.initiative, { lead: 'unknown', quoteIds: [] });
-  const [own] = candidates.handling;
-  assert.deepEqual(own.actions, ['carry']);
-  assert.deepEqual(candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['legs'] });
-  const decision = C.decode(select([{ id: own.id, action: 'carry' }], { ...stay, kind: 'revisit', issueId: 'legs' })) as VisualDecision;
-  const { plan } = decision.selected;
-  assert.deepEqual(plan.requests.direction, delegated);
-  assert.equal(decision.trace.handover?.moveRequest.leave[0], 'tip');
-  assert.deepEqual(plan.issues.map(i => [i.action.kind, 'origin' in i.action ? i.action.origin.kind : null]), [['carry', 'human'], ['carry', 'human']]);
-  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
-    const { execution, changes } = projectExecution(plan, strategy, plainRepair);
-    assert.deepEqual([execution.root.kind, changes.length, execution.requestDirection], ['revisit', 0, delegated], strategy);
+  assert.deepEqual(held.material.initiative, { lead: 'unknown', quoteIds: [] });
+  assert.deepEqual(held.candidates.handling.map(h => h.actions), [[]]);
+  const local = held.candidates.handling[0].id;
+  for (const action of ['carry', 'gather', 'practical']) {
+    assert.equal(rejection(() => held.C.decode(select([{ id: local, action }]))).message, 'invalid_v41_selection:outside_candidates', action);
+  }
+  // C unavailable: the partner's move, its carry and the delegation stay; the AI-led issue stays undecided, never partner-led.
+  const neutral = held.C.unavailable('invalid_response').selected.plan;
+  assert.deepEqual([neutral.root.kind, neutral.requests.direction, neutral.handover?.moveRequest.leave],
+    ['human', delegated, ['tip']]);
+  assert.deepEqual(neutral.issues.map(i => [i.action.kind, 'origin' in i.action ? i.action.origin.kind : null]), [['carry', 'human'], ['in_progress', null]]);
+  // An ordinary gap outside the leave with can_proceed on a shared target can take P5; a partner hold does not block the move.
+  const partnerHold = { ...gap('explicit', null, [b]), humanLed: 'hold', humanLedQuoteId: quote(1) };
+  const ok = stages(withLegs, { gaps: [leave, partnerHold, gap('explicit', null, [c])], proposeNamesFor: [c], movement: handedOver },
+    () => ({ namingImpact: 'can_proceed' }));
+  const [row] = ok.candidates.handling;
+  assert.deepEqual(row.actions, ['practical']);
+  for (const movement of [stay, { ...stay, kind: 'revisit', issueId: 'legs' }]) {
+    const { plan } = (ok.C.decode(select([{ id: row.id, action: 'practical' }], movement)) as VisualDecision).selected;
+    assert.deepEqual(plan.issues.map(i => [i.action.kind, 'origin' in i.action ? i.action.origin.kind : null]),
+      [['carry', 'human'], ['hold', 'human'], ['practical', 'ai']]);
+    for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+      const { execution, changes } = projectExecution(plan, strategy, plainRepair);
+      assert.deepEqual([execution.root.kind, changes.length, execution.requestDirection, execution.handover?.leadAfter],
+        [movement.kind === 'stay' ? 'human' : 'revisit', 0, delegated, 'ai'], strategy + movement.kind);
+    }
   }
 });
 
@@ -361,4 +377,57 @@ test('handover: a standalone P2 or the delegated new figure is AI-led work that 
     assert.deepEqual([execution.root.kind, changes.length, execution.requestDirection],
       [movement.kind === 'stay' ? 'human' : 'revisit', 0, delegated], movement.kind);
   }
+});
+
+test('re-audit 2: with a handover, a failed B or C keeps the delegation and the handover but does not leave AI-led issues', () => {
+  const fixture = { gaps: [gap('undetermined')], movement: handedOver };
+  const { candidates, C } = stages(createTrialMemory(), fixture);
+  assert.deepEqual(candidates.handling.map(h => h.actions), [['hold', 'gather']]);
+  const B = prepare(createTrialMemory(), fixture).evaluation!;
+  for (const failed of [B.unavailable('invalid_response'), C.unavailable('invalid_response')]) {
+    const { plan } = failed.selected;
+    assert.deepEqual([plan.root.kind, plan.arrival, plan.requests.direction, plan.handover?.leadAfter, failed.trace.handover?.quoteId],
+      ['stay', null, delegated, 'ai', quote(1)]);
+    assert.deepEqual(projectExecution(plan, 'repair-first', plainRepair).execution.handover, plan.handover);
+  }
+});
+
+test('re-audit 3: the move to new work excludes figures named this turn; a boundary P2 follows a partner already on a figure', () => {
+  const aiText = '二つ目って呼ぼうか。';
+  const turns = history(1).map(t => t.turn === 2 ? { ...t, text: aiText } : t);
+  const aiQuote = `q_2_0_${aiText.length}` as const;
+  const offer = { figureId: b, name: '二つ目', quoteId: aiQuote, turn: 2, proposedBy: 'ai' as const };
+  const named = { ...answered, naming: { ...answered.naming, proposals: [...answered.naming.proposals, offer] } };
+  const accept = { kind: 'accept', quoteId: quote(1), figureId: b, name: null, priorQuoteId: aiQuote, handling: 'adopt', mode: 'full', correctReferent: false };
+  const { C } = stages(named, { gaps: [gap('explicit', 'tip')], naming: [accept] }, () => ({}), turns);
+  const { plan } = (C.decode(select([{ id: 'tip', action: 'carry' }], { ...stay, kind: 'advance', choose: 'ai' })) as VisualDecision).selected;
+  assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'ai_choice', figures: [c] });
+  const handed = stages(named, { gaps: [gap('explicit', 'tip')], naming: [accept], movement: handedOver }, () => ({}), turns);
+  const kept = (handed.C.decode(select([{ id: 'tip', action: 'repair_now' }], stay)) as VisualDecision).selected.plan;
+  assert.equal(kept.root.kind, 'stay');
+  const delegatedOnly = prepare(named, { naming: [accept], movement: handedOver }, 1, turns).decision.selected.plan;
+  assert.deepEqual(delegatedOnly.root.kind === 'human' && delegatedOnly.root.destination, { kind: 'ai_choice', figures: [a, c] });
+  // Past mismatches on a and b, an agreement on c at the last AI turn, and the partner now asks about another part of a.
+  const proposal = { figureId: c, name: '魚', quoteId: quote(0), turn: 2, proposedBy: 'human' as const };
+  const base2 = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a]), issue('legs', [b])] }),
+    { recognitions: [recognized('tip', [a]), recognized('legs', [b])] });
+  const settled = { ...base2, naming: { ...base2.naming, proposals: [proposal],
+    agreements: [{ proposal, evidenceQuoteId: quote(0), turn: 2, mode: 'full' as const }] } };
+  const onA = { target: { figures: [a], center: a, comparisonFigures: [] }, initiative: { lead: 'human', quoteIds: [quote(1)] } };
+  const boundary = stages(settled, onA);
+  assert.deepEqual(stageRows<string>(boundary.B.request.messages, 'evaluate'), ['tip']);
+  assert.deepEqual(boundary.candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['tip'] });
+  assert.equal(rejection(() => boundary.C.decode(select([], { ...stay, kind: 'revisit', issueId: 'legs' }))).message,
+    'invalid_v41_selection:outside_candidates');
+});
+
+test('re-audit 4: a neutral turn after an AI hold does not reset the repeated-P3 conditions', () => {
+  const prior = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a])], attempts: [
+    { issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'hold', origin: { kind: 'ai' }, evidence: [quote(0)] } },
+    { issueId: 'tip', attempt: { id: 'tip@4', turn: 4, kind: 'in_progress', evidence: [quote(1)] } }] }),
+  { recognitions: [recognized('tip', [a], 'undetermined')] });
+  const repeat = { ...gap('undetermined', 'tip'), quoteId: quote(2), evidence: [quote(2)] };
+  const { candidates } = stages(prior, { gaps: [repeat] }, () => ({ progress: 'none', partnerContinuation: 'low' } as Partial<V41Evaluation>),
+    history(2));
+  assert.deepEqual(candidates.handling.map(h => [h.previousAiHold, h.actions]), [[true, ['gather', 'carry']]]);
 });
