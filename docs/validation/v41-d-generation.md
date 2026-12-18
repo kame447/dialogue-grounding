@@ -70,12 +70,13 @@
 
 - 新規：`v41-d-input`（5）、`v41-d-behavior`（12）、`v41-d-naming`（3）、`v41-d-compare`（6）。
 - 更新：`v41-staged-decision`（長文材料・人主導 hold/carry の行・revisit の文言）、`v41-instructions`（D digest と置換証明）。
-- 広域（v38〜v41・participant・memory・jev・parity、移譲対応後）：1981 件中 pass 1973、fail 1（parity の failure fixture のソース SHA 検査。基点の再取得で解消する）、他は skip／todo。
+- 広域（v38〜v41・participant・memory・jev・parity、fixture 再取得後の最終）：1987 件中 pass 1980、fail 0、skip 7。
+- Node 22.23.4（CI 相当）：D の新規試験・instructions・staged-decision・parity の 48 件が全件 pass。
 - 型検査：`tsc -p tsconfig.runtime.json` はエラーなし。
 
 ## 未確認
 
 - 実モデルでの D の発話品質（実 API 禁止）。
 - A〜D 統合後の挙動と E2E。
-- Node 22（CI）での全件。
+- 全件回帰（`npm test`）。親が一度だけ実行する想定。
 - 研究記録行（`onJevTurnTrace`）の全フィールド。
