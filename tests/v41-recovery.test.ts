@@ -140,7 +140,7 @@ test('v41 restore accepts a valid move proposal and rejects a broken kind or a d
 test('v41 research record keeps why a declared name proposal was not recorded', async () => {
   const [, b] = slots;
   const permitted = { ...fixture, proposeNamesFor: [a] };
-  async function proposed(reply: string) {
+  async function proposed(reply: string, plan: Record<string, unknown> = permitted) {
     const traces: { research: Record<string, unknown> }[] = [];
     const runtime = createV41TurnRuntime({
       strategy: 'bypass-enabled', own, resolved, timeouts: profile.timeouts,
@@ -149,7 +149,7 @@ test('v41 research record keeps why a declared name proposal was not recorded', 
       client: { async complete(messages) {
         const stage = stages.get(String(messages[0].content));
         if (!stage) throw Error('unexpected stage');
-        return { text: stage === 'generation' ? reply : JSON.stringify(stagedDecision({ stage, messages }, permitted)) };
+        return { text: stage === 'generation' ? reply : JSON.stringify(stagedDecision({ stage, messages }, plan)) };
       } },
     });
     await runtime.runAiTurn({ events, lastEventId: 'event-2', requestSeq: 1, privateState: await runtime.initializePrivateState() });
@@ -166,6 +166,25 @@ test('v41 research record keeps why a declared name proposal was not recorded', 
   assert.equal((await proposed(`「鳥」にしよう。\n##提案 ${a} 鳥`)).namingProposalRejection, undefined);
   // No declaration at all is not a rejection either.
   assert.equal((await proposed('鳥かあ、どうだろう。')).namingProposalRejection, undefined);
+  // G5 (re-audit R2-8): a turn with no permitted figure keeps the reason too. The audit's counterexample left nothing here.
+  const closed = { ...fixture, proposeNamesFor: [] };
+  assert.deepEqual((await proposed(`「鳥」にしよう。\n##提案 ${a} 鳥`, closed)).namingProposalRejection,
+    { proposalStatus: 'not_requested', reasons: ['figure_not_permitted'] });
+  assert.deepEqual((await proposed(`どうだろう。\n##提案 ${b} 鳥`, closed)).namingProposalRejection,
+    { proposalStatus: 'not_requested', reasons: ['figure_not_permitted', 'name_not_in_public_text'] });
+  // Controls: no private line, or a declaration of "none", is not a violation.
+  assert.equal((await proposed('どうだろう。', closed)).namingProposalRejection, undefined);
+  assert.equal((await proposed('どうだろう。\n##提案 なし', closed)).namingProposalRejection, undefined);
+});
+
+test('G5: with no permitted figure, v41 reports the rejection and the ledger-facing result is otherwise unchanged; older versions are not touched', () => {
+  const raw = '「鳥」にしよう。\n##提案 s1 鳥';
+  const strip = ({ proposalRejection: _gone, ...rest }: ReturnType<typeof readTrialGeneration>) => rest;
+  const v41 = readTrialGeneration(raw, [], [], true, true, true, true, true);
+  assert.deepEqual(v41.proposalRejection, ['figure_not_permitted']);
+  assert.deepEqual(strip(v41), readTrialGeneration(raw, [], [], true, true, true, true));
+  for (const flags of [[false, false, false, false], [true, true, false, false], [true, true, true, false], [true, true, true, true]] as const)
+    assert.equal('proposalRejection' in readTrialGeneration(raw, [], [], ...flags), false);
 });
 
 test('the naming rejection code is added to a generation result only for v41; v34 to v40 results keep their old shape', () => {

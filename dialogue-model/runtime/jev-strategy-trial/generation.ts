@@ -854,7 +854,13 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
       declined: reports.length > 0 && reports.every(line => /^[:：]?\s*なし\s*$/u.test(line)) } }) };
   const afterDeclaration = adoption ? required.filter(figure => figure !== adoption.figure) : required;
   const requiredProposals = deferAdoption ? required : afterDeclaration;
-  if (!permitted.length) return { ...publication, proposal: "not_requested", recordedProposal: null };
+  if (!permitted.length) {
+    // v41 only: a named private proposal when no figure was permitted is recorded as a rejection (the ledger still gets nothing).
+    const named = participantV41 && reports.length && reports.every(report => report.trim() === reports[0].trim())
+      ? reportedName(reports[0].replace(/^[:：]/u, " ")) : null;
+    const rejection: ProposalRejection[] = named ? ["figure_not_permitted", ...(text.includes(named.name) ? [] : ["name_not_in_public_text" as const])] : [];
+    return { ...publication, proposal: "not_requested", recordedProposal: null, ...(rejection.length && { proposalRejection: rejection }) };
+  }
   if (!reports.length) return { ...publication, proposal: required.length && !requiredProposals.length ? "not_requested" : "missing", recordedProposal: null };
   const proposal = reports[0].replace(/^[:：]/u, " ");
   if (reports.some(report => report.replace(/^[:：]/u, " ").trim() !== proposal.trim())) {
