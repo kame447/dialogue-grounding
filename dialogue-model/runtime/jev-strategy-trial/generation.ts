@@ -17,7 +17,7 @@ import type { V38SeverityReason } from "./severity-v38.ts";
 import type { TrialMemory } from "./memory.ts";
 import type { V41GapKind, V41Handover, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
 import { V41_CARRY_PROPOSAL, V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_MOVE_PROPOSAL_APPROACH, V41_PARTICIPANT_INSTRUCTIONS,
-  V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH } from "./v41-instructions.ts";
+  V41_HOLD_VARIANTS, V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH, type V41HoldVariant } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -97,6 +97,8 @@ export type GenerationContext = Readonly<{
   participantV41?: true;
   /** v41 only: A's recognition of this turn and the saved earlier ones. Never B's evaluation or C's choice. */
   v41Input?: V41GenerationInput;
+  /** D-only comparison harness only: a candidate hold instruction in place of the provisional default (H0). Never set in production. */
+  v41HoldVariant?: V41HoldVariant;
   /** Selected visual findings from the same turn; full rotation/comparison archives are not resent. */
   visualSummary?: Readonly<Record<string, unknown>>;
   historyLimits?: TerraHistoryLimits;
@@ -289,7 +291,7 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 }
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
-  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false, proposeMove = false) {
+  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false, proposeMove = false, holdVariant?: V41HoldVariant) {
   // v41 keeps the instruction row for these: D must still be told what the partner asked or what resolved.
   if (v38?.participantV39 && !v41 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human")) return [];
@@ -306,6 +308,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     case "hold":
       instruction = action.origin.kind === "human"
         ? "この点の判断を置きたいという相手の求めに応じてください。"
+        : v41 && holdVariant ? V41_HOLD_VARIANTS[holdVariant]
         : v38?.variant.expression === "provisional"
         ? [
           "相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。",
@@ -514,7 +517,7 @@ export function captureGeneration(
   const finishing = participantV39 && !v41 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
   const directive = (issue: ExecutedIssue) => {
-    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41, v41ProposeMove);
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41, v41ProposeMove, context.v41HoldVariant);
     if (!v41) return rows;
     const { action, subject } = issue;
     const extra = action.kind === "repair_now" || action.kind === "practical" ||

@@ -191,6 +191,29 @@ export const V41_GENERATION_LINES = {
  */
 export const V41_GATHER_DIRECTIVE = 'この点は、相手の見え方と自分の見え方が一致するか食い違うかをまだ判断できていません。通常の対話として、判断に必要な情報を集めてください。相手の見え方を尋ねるか、関連する自分の見え方を伝えるか、いずれかを実際に行い、相づちだけ、または判断を曖昧に保留するだけで終えないでください。食い違いがあると決めつけたり、修復として扱ったりしないでください。';
 
+/**
+ * Candidate hold (P3) instructions for the D-only comparison. They are NOT connected to the default. The provisional
+ * default (H0) is the example-bearing text in generation.ts and stays byte-unchanged; the researcher chooses the method.
+ * H1 is H0 without the example utterances. H2 keeps the same human utterances with replies of varied form and length.
+ * The agreed P3 line (V41_GENERATION_LINES.hold) and the "no added features or questions" line follow every variant.
+ */
+const HOLD_FUNCTION = [
+  '相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。',
+  '',
+  '自分の認識状態やそれまでの会話に応じて表現を選んでください。部分的な理解や図形を探そうとする姿勢を自然に伝えても構いません。ただし、理解や一致が成立したように伝えたり、相手に確認や追加説明を求めたりしないでください。',
+];
+export const V41_HOLD_H1 = [...HOLD_FUNCTION, '', '特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。'].join('\n');
+export const V41_HOLD_H2 = [...HOLD_FUNCTION, '',
+  '以下は応答の方向性を示す例です。特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。', '',
+  '・人「白鳥が首を伸ばしてるみたいに見える。」→「首を伸ばした白鳥、イメージはできるよ。こっちの図形とどう重なるかは、もう少し見てみる」',
+  '・人「猫が座ってこっち見てるみたいだな。」→「座った猫ね。まだぴんと来てないけど、そう思って見直してるところ」',
+  '・人「この出っ張りがくちばしに見えるんだよね。」→「出っ張りがくちばし。うーん、まだ何とも言えないな」',
+  '・人「なんとなく鳥っぽい気もするけど。」→「鳥っぽさね、分からなくはない。ただ、まだはっきりとは言えなくて」',
+  '・人「横向きのウサギみたいな形があるよ。」→「横向きのウサギ、探してみる。こっちにあるかどうかはまだ分からないけど」',
+].join('\n');
+export const V41_HOLD_VARIANTS = { H1: V41_HOLD_H1, H2: V41_HOLD_H2 } as const;
+export type V41HoldVariant = keyof typeof V41_HOLD_VARIANTS;
+
 /** D's directive for P1/P2 repair of a recognized gap. It states the function; the agreed P1 lines follow it. */
 export const V41_REPAIR_DIRECTIVE = '認定されたこのずれの具体的な点（今回の認定の違い）を扱ってください。聞かれたことには先に答え、自分の見え方、説明し直し、訂正、必要な一点の確認から、状況に合うものを選んでください。質問だけに偏らないでください。自分の側にそれらしい図形が見当たらないことは認識差の候補として扱えますが、特徴の一部の差だけで別の図形と断定しないでください。';
 

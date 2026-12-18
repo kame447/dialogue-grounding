@@ -43,6 +43,7 @@ import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./prog
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
+import type { V41HoldVariant } from "./v41-instructions.ts";
 import { V41_RECOGNITION_VERSION } from "./visual-contract.ts";
 import type { VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
@@ -86,6 +87,8 @@ export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   decideVisual?: VisualDecisionPort;
   participantV41?: true;
+  /** D-only comparison harness only (v41): a candidate hold instruction in place of the provisional default. Never set in production. */
+  v41HoldVariant?: V41HoldVariant;
   /** Optional research telemetry; it never supplies evidence or changes the selected answer. */
   onJevInputBudget?: (entry: JevInputBudgetTrace) => void;
   extractSemanticUnits?: SemanticExtractionPort;
@@ -537,7 +540,8 @@ export function createTrialTurns(
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
         ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(visual && { participantV40: true, visualSummary: visual.summary }),
-        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true, v41Input: buildV41GenerationInput(visual.trace, prior) }),
+        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true, v41Input: buildV41GenerationInput(visual.trace, prior),
+          ...(ports.v41HoldVariant && { v41HoldVariant: ports.v41HoldVariant }) }),
         ...(historyLimits && { historyLimits }) } };
   }
 
