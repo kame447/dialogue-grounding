@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41ProposesMove, v41SettleNaming } from "./generation.ts";
+import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41HeldNamingFigures, v41ProposesMove, v41SettleNaming } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -229,13 +229,18 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
   // v41: the plan is C's choice and stays as it was. What D was told to do about it is recorded on the execution only.
   const moveExecution = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit")
     ? v41ProposesMove(generationContext, execution) ? "proposed_not_executed" as const : "executed" as const : undefined;
-  // v41: an adoption the plan carried that was replaced by the same-judgment hold (v41SettleNaming).
-  const namingSettled = plan.naming.flatMap(choice => choice.kind === "adopt_human_proposal" && execution.naming.some(other =>
-    other.kind === "keep_human_proposal" && other.quoteId === choice.quoteId)
-    ? [{ quoteId: choice.quoteId, from: "adopt_human_proposal" as const, reason: "held_same_judgment" as const }] : []);
-  // The retraction a rename made together with that adoption goes with it.
-  const retractionsSettled = plan.naming.flatMap(choice => choice.kind === "retract" && !execution.naming.includes(choice)
-    ? [{ figureId: choice.figureId, from: "retract" as const, reason: "paired_with_held_adoption" as const }] : []);
+  // v41: the naming operations of the plan that the held naming judgment removed from the execution (v41SettleNaming).
+  // An adoption replaced by a keep is still an adoption that was not carried out.
+  const heldFigures = generationContext?.participantV41 ? v41HeldNamingFigures(execution) : new Set<string>();
+  const carried = (choice: ExecutionPlan["naming"][number]) => execution.naming.includes(choice);
+  type Settled = Readonly<{ quoteId?: string; figureId?: string; from: "adopt_human_proposal" | "agree" | "retract"; reason: "held_same_judgment" | "paired_with_held_operation" }>;
+  const namingSettled: readonly Settled[] = !heldFigures.size ? [] : plan.naming.flatMap((choice): Settled[] => {
+    if (carried(choice) || choice.kind !== "adopt_human_proposal" && choice.kind !== "agree" && choice.kind !== "retract") return [];
+    const figure = choice.kind === "adopt_human_proposal" ? choice.source?.figureId ?? null : choice.figureId;
+    const reason = figure !== null && heldFigures.has(figure) ? "held_same_judgment" as const : "paired_with_held_operation" as const;
+    return choice.kind === "adopt_human_proposal"
+      ? [{ quoteId: choice.quoteId, from: choice.kind, reason }] : [{ figureId: choice.figureId, from: choice.kind, reason }];
+  });
   return {
     plan: {
       frame, branch, inactive, root: plan.root, movement: movement(plan.root),
@@ -245,7 +250,7 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     },
     execution: {
       root: execution.root, movement: movement(execution.root), ...(moveExecution && { moveExecution }),
-      ...((namingSettled.length || retractionsSettled.length) && { namingSettled: [...namingSettled, ...retractionsSettled] }),
+      ...(namingSettled.length && { namingSettled }),
       ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
       issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
       arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,

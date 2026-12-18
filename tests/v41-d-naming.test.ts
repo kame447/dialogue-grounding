@@ -32,7 +32,7 @@ const base = { target: { figures: [a], center: a, comparisonFigures: [] }, refer
   replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay, close: 'continue' };
 
 async function run(fixture: Row, publicTurns: readonly { turn: number; speaker: 'human' | 'ai'; text: string }[] = [{ turn: 1, speaker: 'human', text }], reply = '鳥かあ、どうだろう。',
-  prior = createTrialMemory()) {
+  prior = createTrialMemory(), strategy: 'bypass-enabled' | 'repair-first' = 'bypass-enabled') {
   const runtime = createTrialTurns(trial, {
     participantV41: true,
     async jev() { assert.fail('unexpected JEV'); },
@@ -40,7 +40,7 @@ async function run(fixture: Row, publicTurns: readonly { turn: number; speaker: 
     async generate() { return reply; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
-  const result = await runtime.runTurn({ task: '共同命名', publicTurns, prior }, 'bypass-enabled');
+  const result = await runtime.runTurn({ task: '共同命名', publicTurns, prior }, strategy);
   assert.equal(result.status, 'published');
   const request = result.generationRequest;
   const contents = request.messages.flatMap(m => typeof m.content === 'string' ? [m.content] : []);
@@ -99,7 +99,7 @@ const turns = [{ turn: 1, speaker: 'human' as const, text: earlier }, { turn: 2,
   { turn: 3, speaker: 'human' as const, text: offer }, { turn: 4, speaker: 'human' as const, text: extra }];
 const q4 = `q_4_0_${extra.length}`, q3 = `q_3_0_${offer.length}`;
 const adopt = { kind: 'propose', quoteId: q3, figureId: a, name: '折れ耳', priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
-const heldOn = (quoteId: string, aspect: string, figure = a) => ({ ...gap(figure, 'undetermined', 'hold'), quoteId, evidence: [quoteId], aspect });
+const heldOn = (quoteId: string, aspect: string, figure: string = a) => ({ ...gap(figure, 'undetermined', 'hold'), quoteId, evidence: [quoteId], aspect });
 const adoption = (system: string, all: string) => ({ allowed: /相手案の採用：可/.test(system), section: /相手の案の採用/.test(all) });
 
 test('F2: an AI hold on the same naming judgment removes the adoption of that proposal for the turn', async () => {
@@ -121,8 +121,11 @@ test('F2 controls: another aspect, another quote or no hold keep the adoption', 
   // Same quote but the held judgment is not about naming.
   const whole = await run({ naming: [adopt], gaps: [heldOn(q3, 'whole')] }, turns);
   assert.deepEqual(adoption(whole.system, whole.all), { allowed: true, section: true });
-  // A naming hold on the other current quote.
-  const other = await run({ naming: [adopt], gaps: [heldOn(q4, 'naming')] }, turns);
+  // A naming hold on the same figure under another quote still holds that figure's naming judgment: the unit is the figure.
+  const sameFigure = await run({ naming: [adopt], gaps: [heldOn(q4, 'naming')] }, turns);
+  assert.deepEqual(adoption(sameFigure.system, sameFigure.all), { allowed: false, section: false });
+  // A naming hold on another figure leaves the adoption alone, whatever quote it cites.
+  const other = await run({ naming: [adopt], gaps: [heldOn(q4, 'naming', b)] }, turns);
   assert.deepEqual(adoption(other.system, other.all), { allowed: true, section: true });
 });
 
@@ -186,11 +189,15 @@ test('G1: a reconfirmation of the same proposal is held as well, matched through
   const holding = await run({ naming: [reconfirm], gaps: [held] }, history, reply, one.result.state.memory);
   assert.deepEqual(adoption(holding.system, holding.all), { allowed: false, section: false });
   assert.equal(holding.result.state.memory.naming.agreements.length, 0);
-  // Controls: without the hold it is agreed; a hold whose evidence lacks the original quote does not remove it.
+  // H1 (re-audit 3, blocking 2): the same hold whose evidence lacks the original quote holds it too; the figure decides.
+  const thisQuoteOnly = await run({ naming: [reconfirm], gaps: [{ ...held, evidence: [q3r] }] }, history, reply, one.result.state.memory);
+  assert.deepEqual(adoption(thisQuoteOnly.system, thisQuoteOnly.all), { allowed: false, section: false });
+  assert.equal(thisQuoteOnly.result.state.memory.naming.agreements.length, 0);
+  // Controls: without the hold it is agreed; a hold on another figure does not remove it.
   const free = await run({ naming: [reconfirm] }, history, reply, one.result.state.memory);
   assert.equal(free.result.state.memory.naming.agreements.length, 1);
-  const unrelated = await run({ naming: [reconfirm], gaps: [{ ...held, evidence: [q3r] }] }, history, reply, one.result.state.memory);
-  assert.deepEqual(adoption(unrelated.system, unrelated.all), { allowed: true, section: true });
+  const elsewhere = await run({ naming: [reconfirm], gaps: [{ ...held, figures: [b] }] }, history, reply, one.result.state.memory);
+  assert.deepEqual(adoption(elsewhere.system, elsewhere.all), { allowed: true, section: true });
 });
 
 test('G2: a rename that is held takes its retraction of the old name with it; a withdrawal on its own stays', async () => {
@@ -212,14 +219,63 @@ test('G2: a rename that is held takes its retraction of the old name with it; a 
   assert.equal(holding.result.projection.execution.naming.some(choice => choice.kind === 'retract'), false);
   assert.doesNotMatch(holding.system, /撤回：可/);
   const record = v38DecisionTrace(holding.result.selected, holding.result.projection, holding.result.prepared.generationContext);
-  assert.deepEqual(record.execution.namingSettled?.map(row => row.from), ['adopt_human_proposal', 'retract']);
+  assert.deepEqual(record.execution.namingSettled?.map(row => row.from).sort(), ['adopt_human_proposal', 'retract']);
   // Control: without the hold, the rename retracts the old name and agrees the new one.
   const both = `いいね。\n##撤回 ${q4} ${a} 鳥\n##採用 ${q4} ${a} 折れ耳`;
   const free = await run({ naming: [renameAct] }, history, both, prior);
   assert.equal(free.result.state.memory.naming.withdrawals.length, 1);
   assert.equal(free.result.state.memory.naming.agreements.length, 2);
-  // A withdrawal on its own is not paired with any adoption, so a held naming judgment for the same figure leaves it alone.
+  // H1: a withdrawal on its own is a naming operation on the held figure as well, so it is not carried out either.
   const withdraw = { kind: 'withdraw', quoteId: q4, figureId: a, name: null, priorQuoteId: null, handling: 'keep', mode: 'full', correctReferent: false };
   const alone = await run({ naming: [withdraw], gaps: [held] }, history, retract, prior);
-  assert.equal(alone.result.projection.execution.naming.some(choice => choice.kind === 'retract'), true);
+  assert.equal(alone.result.projection.execution.naming.some(choice => choice.kind === 'retract'), false);
+  assert.equal(alone.result.state.memory.naming.withdrawals.length, 0);
+  // Control: a hold on another figure leaves the withdrawal.
+  const elsewhere = await run({ naming: [withdraw], gaps: [{ ...held, figures: [b] }] }, history, retract, prior);
+  assert.equal(elsewhere.result.projection.execution.naming.some(choice => choice.kind === 'retract'), true);
+});
+
+// ---- Fix round 3 (audit 3, blocking 1): a held target correction leaves the established agreement and its proposal alone ----------
+test('H1/H2: holding a target correction removes both halves of it; the agreement on the old figure and its proposal stay', async () => {
+  const first = '「鳥」にしよう。', q1 = quoteOf(1, first);
+  const fix = 'ごめん、「鳥」は隣の形の方だよ。片側だけ羽が上がって見える方。', q3 = quoteOf(3, fix);
+  const again = '突き出した小さい方が羽で、そこだけ上向きだよ。その形が「鳥」でいい？', q5 = quoteOf(5, again);
+  const agree = { kind: 'propose', quoteId: q1, figureId: a, name: '鳥', priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
+  const correct = { kind: 'correct', quoteId: q3, figureId: b, name: null, priorQuoteId: q1, handling: 'adopt', mode: 'full', correctReferent: true };
+  const reconfirm = { kind: 'reconfirm', quoteId: q5, figureId: b, name: null, priorQuoteId: q1, handling: 'adopt', mode: 'full', correctReferent: false };
+  const target = { target: { figures: [b], center: b, comparisonFigures: [a] } };
+  const heldB = { ...gap(b, 'undetermined', 'hold'), quoteId: q3, evidence: [q1, q3], aspect: 'naming' };
+  const one = await run({ naming: [agree] }, [{ turn: 1, speaker: 'human', text: first }], `うん、「鳥」でいいね。\n##採用 ${q1} ${a} 鳥`);
+  assert.equal(one.result.state.memory.naming.agreements.length, 1);
+  const history3 = [{ turn: 1, speaker: 'human' as const, text: first }, { turn: 2, speaker: 'ai' as const, text: 'うん、「鳥」でいいね。' },
+    { turn: 3, speaker: 'human' as const, text: fix }];
+  const history5 = [...history3, { turn: 4, speaker: 'ai' as const, text: 'ちょっと考え中。' }, { turn: 5, speaker: 'human' as const, text: again }];
+  const memory = (value: { result: { state: { memory: ReturnType<typeof createTrialMemory> } } }, restore: boolean) =>
+    restore ? JSON.parse(JSON.stringify(value.result.state.memory)) as ReturnType<typeof createTrialMemory> : value.result.state.memory;
+  for (const restore of [false, true]) {
+    const held = await run({ ...target, naming: [correct], gaps: [heldB] }, history3, 'ちょっと考え中。', memory(one, restore));
+    const naming = held.result.state.memory.naming;
+    // The audit's counterexample: the original proposal was moved to b and set back to unadopted.
+    assert.equal(naming.withdrawals.length, 0);
+    assert.equal(naming.agreements.length, 1);
+    assert.equal(naming.agreements[0].proposal.figureId, a);
+    assert.equal(naming.humanSources?.find(source => source.quoteId === q1)?.figureId, a, 'the proposal keeps its figure');
+    assert.equal(naming.unadoptedHumanProposalQuoteIds?.includes(q1 as never) ?? false, false, 'the established proposal is not turned back into an unadopted one');
+    assert.equal(held.result.projection.execution.naming.length, 0, 'both halves of the correction are out of the execution');
+    const record = v38DecisionTrace(held.result.selected, held.result.projection, held.result.prepared.generationContext);
+    assert.deepEqual(record.execution.namingSettled?.map(row => row.from).sort(), ['adopt_human_proposal', 'retract']);
+    // Then an ordinary reconfirmation for b does not make a second agreement from the same proposal.
+    const next = await run({ ...target, naming: [reconfirm] }, history5, `うん、「鳥」でいいよ。\n##採用 ${q1} ${b} 鳥`, memory(held, restore));
+    assert.equal(next.result.state.memory.naming.agreements.length, 1);
+    assert.equal(next.result.state.memory.naming.agreements[0].proposal.figureId, a);
+  }
+  // Controls: without a hold, and with the hold turned into gather by repair-first, the correction retracts a and agrees b as before.
+  const declared = `いいよ、隣の「鳥」ね。\n##撤回 ${q3} ${a} 鳥\n##採用 ${q1} ${b} 鳥`;
+  const free = await run({ ...target, naming: [correct] }, history3, declared, one.result.state.memory);
+  const gathered = await run({ ...target, naming: [correct], gaps: [heldB] }, history3, declared, one.result.state.memory, 'repair-first');
+  for (const row of [free, gathered]) {
+    assert.equal(row.result.state.memory.naming.withdrawals.length, 1);
+    assert.equal(row.result.state.memory.naming.agreements.at(-1)?.proposal.figureId, b);
+  }
+  assert.equal(gathered.result.projection.execution.issues.some(({ action }) => action.kind === 'hold'), false, 'the hold became gather');
 });

@@ -149,35 +149,54 @@ export function directiveIssues(execution: ExecutionPlan, context: Pick<Generati
       : action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
 }
 
+/** The figures the AI holds the naming judgment of this turn (AI-origin holds on a naming gap). */
+export function v41HeldNamingFigures(execution: ExecutionPlan): ReadonlySet<string> {
+  return new Set([...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
+    action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming" ? subject.figures : []));
+}
+
 /**
- * v41: when the AI holds a naming gap this turn, an adoption that rests on the same judgment is not carried out. The match is
- * mechanical: the adoption's figure is one of the held issue's figures, and its source quote is the held gap's quote or one
- * of the held issue's public evidence quotes (a reconfirmation points back to the original proposal, which the held issue
- * keeps in its evidence). A rename's retraction of the old name is the other half of the same act, so it goes with the
- * adoption. A retraction on its own (a withdrawal) stays.
+ * v41: a figure whose naming judgment the AI holds this turn gets no naming operation in the execution: no adoption of the
+ * partner's proposal, no agreement, no retraction. The unit is the figure, not a quote, so no citation form (this turn's
+ * quote, the original proposal's quote) can slip a held judgment through. Operations on other figures are untouched, and a
+ * new AI proposal still follows the permission. An operation that is one half of a pair (a rename's retraction and
+ * adoption; a target correction's retraction of the agreement on the old figure and adoption on the new one) goes with its
+ * other half. An unadopted partner proposal stays as it was (keep); an adoption that would have moved an established
+ * agreement's proposal to another figure is dropped without a keep, so the established agreement and its proposal are not
+ * rewritten (the correction stays in the public history and the research record).
  */
 export function v41SettleNaming(execution: ExecutionPlan): ExecutionPlan {
-  const holds = [...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
-    action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming"
-      ? [{ figures: new Set<string>(subject.figures), quotes: new Set<string>([subject.gap.quoteId, ...subject.evidence]) }] : []);
-  if (!holds.length) return execution;
-  const held = (choice: NamingChoice) => choice.kind === "adopt_human_proposal" && choice.source?.figureId != null &&
-    holds.some(({ figures, quotes }) => figures.has(choice.source!.figureId!) && quotes.has(choice.quoteId));
-  const settled = new Set(execution.naming.flatMap((choice, index) => held(choice) ? [index] : []));
-  if (!settled.size) return execution;
-  const dropped = new Set<number>();
-  execution.naming.forEach((choice, index) => {
-    if (choice.kind !== "retract") return;
-    // The retraction that the rename act placed before its adoption: the same figure, or the agreement the adoption displaces.
-    for (const at of settled) if (at > index && execution.naming.slice(index + 1, at).every(other => other.kind === "retract")) {
-      const adoption = execution.naming[at];
-      if (adoption.kind === "adopt_human_proposal" &&
-          (choice.figureId === adoption.source?.figureId || choice.agreement.proposal.quoteId === adoption.quoteId)) dropped.add(index);
-    }
+  const held = v41HeldNamingFigures(execution);
+  if (!held.size) return execution;
+  const { naming } = execution;
+  const figureOf = (choice: NamingChoice) => choice.kind === "adopt_human_proposal" ? choice.source?.figureId ?? null
+    : choice.kind === "agree" || choice.kind === "retract" ? choice.figureId : null;
+  const removed = new Set<number>(naming.flatMap((choice, index) => {
+    const figure = figureOf(choice);
+    return figure !== null && held.has(figure) && (choice.kind === "adopt_human_proposal" || choice.kind === "agree" || choice.kind === "retract") ? [index] : [];
+  }));
+  if (!removed.size) return execution;
+  // Pairs: a rename's retraction sits just before its adoption on the same figure; a correction's displaced retraction is the
+  // agreement made from the very proposal that the adoption moves.
+  const pairs: [number, number][] = [];
+  naming.forEach((adoption, at) => {
+    if (adoption.kind !== "adopt_human_proposal") return;
+    naming.forEach((retraction, index) => {
+      if (retraction.kind !== "retract") return;
+      const displaced = retraction.agreement.proposal.quoteId === adoption.quoteId;
+      const rename = index < at && retraction.figureId === adoption.source?.figureId && naming.slice(index + 1, at).every(other => other.kind === "retract");
+      if (displaced || rename) pairs.push([index, at]);
+    });
   });
-  return { ...execution, naming: execution.naming.flatMap((choice, index): NamingChoice[] =>
-    dropped.has(index) ? [] : settled.has(index) && choice.kind === "adopt_human_proposal"
-      ? [{ kind: "keep_human_proposal", quoteId: choice.quoteId, source: choice.source }] : [choice]) };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [retract, adopt] of pairs) if (removed.has(retract) !== removed.has(adopt)) { removed.add(retract); removed.add(adopt); changed = true; }
+  }
+  const established = (adoption: Extract<NamingChoice, { kind: "adopt_human_proposal" }>) =>
+    naming.some(choice => choice.kind === "retract" && choice.agreement.proposal.quoteId === adoption.quoteId);
+  return { ...execution, naming: naming.flatMap((choice, index): NamingChoice[] => !removed.has(index) ? [choice]
+    : choice.kind === "adopt_human_proposal" && !established(choice)
+      ? [{ kind: "keep_human_proposal", quoteId: choice.quoteId, source: choice.source }] : []) };
 }
 
 export function v41ProposesMove(context: Pick<GenerationContext, "participantV41" | "v41Input">,
