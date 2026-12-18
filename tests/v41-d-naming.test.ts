@@ -31,19 +31,19 @@ const gap = (figure: string, kind: string, action: string) => ({ existingIssueId
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
   replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay, close: 'continue' };
 
-async function run(fixture: Row) {
+async function run(fixture: Row, publicTurns: readonly { turn: number; speaker: 'human' | 'ai'; text: string }[] = [{ turn: 1, speaker: 'human', text }], reply = '鳥かあ、どうだろう。') {
   const runtime = createTrialTurns(trial, {
     participantV41: true,
     async jev() { assert.fail('unexpected JEV'); },
     async decideVisual(request) { return JSON.stringify(stagedDecision(request, { ...base, ...fixture })); },
-    async generate() { return '鳥かあ、どうだろう。'; },
+    async generate() { return reply; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
-  const result = await runtime.runTurn({ task: '共同命名', publicTurns: [{ turn: 1, speaker: 'human', text }], prior: createTrialMemory() }, 'bypass-enabled');
+  const result = await runtime.runTurn({ task: '共同命名', publicTurns, prior: createTrialMemory() }, 'bypass-enabled');
   assert.equal(result.status, 'published');
   const request = result.generationRequest;
   const contents = request.messages.flatMap(m => typeof m.content === 'string' ? [m.content] : []);
-  return { request, system: contents.at(-1)!, all: contents.join('\n') };
+  return { request, system: contents.at(-1)!, all: contents.join('\n'), result };
 }
 
 test('a permitted figure under repair gets one conditional state and no separate prohibition', async () => {
@@ -73,4 +73,54 @@ test('without a repair the request is unchanged: gather, hold and a repair on an
     assert.match(system, /新規提案：可（指定された対象のみ）/);
     assert.doesNotMatch(system, /相手から名前を求められた場合/);
   }
+});
+
+// F1 (audit B1-1). A request over the budget sends a reduced copy of the plan. It must not carry a raw naming action that
+// the single source of this turn's permission has already settled otherwise.
+test('F1: an over-budget request does not carry the raw naming plan beside the settled permission', async () => {
+  const long = (figure: string, action: string) => ({ ...gap(figure, 'explicit', action), discrepancy: '判断材料'.repeat(1600) + figure });
+  const { request, system, all } = await run({ gaps: [long(a, 'repair_now'), long(b, 'repair_now'), long(slots[2], 'repair_now')], proposeNamesFor: [a] });
+  assert.ok(request.inputBudget && request.inputBudget.changedPathCount > 0, 'the request is over budget');
+  assert.match(system, new RegExp(`新規提案：不可（${a} に限り、相手から名前を求められた場合だけ可）`));
+  assert.ok(!/may_propose|propose_now/.test(all), 'raw naming plan travels beside the permission');
+  // Control: the same input at ordinary length never carried it.
+  const short = await run({ gaps: [gap(a, 'explicit', 'repair_now')], proposeNamesFor: [a] });
+  assert.ok(!/may_propose|propose_now/.test(short.all));
+  assert.equal(short.system, system);
+});
+
+// F2 (audit B1-3). The same naming judgment is held and its proposal adopted in one turn: only a mechanical match of the
+// public quote and the naming aspect removes the adoption; other proposals, figures and aspects are untouched.
+const offer = '「折れ耳」は、この図形の形に合いそうかな。片耳が折れてるみたいで。';
+const earlier = '耳のところが気になるね。';
+const extra = 'あと、耳の下のほうも見てほしい。';
+const turns = [{ turn: 1, speaker: 'human' as const, text: earlier }, { turn: 2, speaker: 'ai' as const, text: 'うん、そこは見てるよ。' },
+  { turn: 3, speaker: 'human' as const, text: offer }, { turn: 4, speaker: 'human' as const, text: extra }];
+const q4 = `q_4_0_${extra.length}`, q3 = `q_3_0_${offer.length}`;
+const adopt = { kind: 'propose', quoteId: q3, figureId: a, name: '折れ耳', priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
+const heldOn = (quoteId: string, aspect: string, figure = a) => ({ ...gap(figure, 'undetermined', 'hold'), quoteId, evidence: [quoteId], aspect });
+const adoption = (system: string, all: string) => ({ allowed: /相手案の採用：可/.test(system), section: /相手の案の採用/.test(all) });
+
+test('F2: an AI hold on the same naming judgment removes the adoption of that proposal for the turn', async () => {
+  const held = await run({ naming: [adopt], gaps: [heldOn(q3, 'naming')] }, turns);
+  assert.deepEqual(adoption(held.system, held.all), { allowed: false, section: false });
+  assert.match(held.system, /新たな合意の確定：不可/);
+  // Even when D declares the adoption anyway, the ledger does not agree a name the AI is holding in the same turn.
+  const reply = `うーん、まだ決めかねる。\n##採用 ${q3} ${a} 折れ耳`;
+  const declared = await run({ naming: [adopt], gaps: [heldOn(q3, 'naming')] }, turns, reply);
+  assert.equal(declared.result.state.memory.naming.agreements.length, 0);
+  // Control: the same declaration without the hold is agreed (the audit's counterexample needs the hold).
+  const agreed = await run({ naming: [adopt] }, turns, reply);
+  assert.equal(agreed.result.state.memory.naming.agreements.length, 1);
+});
+
+test('F2 controls: another aspect, another quote or no hold keep the adoption', async () => {
+  const none = await run({ naming: [adopt] }, turns);
+  assert.deepEqual(adoption(none.system, none.all), { allowed: true, section: true });
+  // Same quote but the held judgment is not about naming.
+  const whole = await run({ naming: [adopt], gaps: [heldOn(q3, 'whole')] }, turns);
+  assert.deepEqual(adoption(whole.system, whole.all), { allowed: true, section: true });
+  // A naming hold on the other current quote.
+  const other = await run({ naming: [adopt], gaps: [heldOn(q4, 'naming')] }, turns);
+  assert.deepEqual(adoption(other.system, other.all), { allowed: true, section: true });
 });

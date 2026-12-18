@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41ProposesMove } from "./generation.ts";
+import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41ProposesMove, v41SettleNaming } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -838,9 +838,14 @@ export function createTrialTurns(
     return { generation: v38 ? settleNaming(result, state.memory.naming, effectiveNaming, published.turn) : result, published, state };
   }
 
+  // v41: an adoption of the very proposal whose naming judgment the AI holds is not part of this turn's execution.
+  function settledProjection(prepared: StagedTurn, projection: ProjectedExecution): ProjectedExecution {
+    return prepared.generationContext.participantV41 ? { ...projection, execution: v41SettleNaming(projection.execution) } : projection;
+  }
+
   async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal,
     onProjection?: (projection: ProjectedExecution) => void) {
-    const projection = projectExecution(selected.plan, strategy, v41Projection(prepared));
+    const projection = settledProjection(prepared, projectExecution(selected.plan, strategy, v41Projection(prepared)));
     if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
     const generation = await generateForRequest(request, signal);
@@ -899,7 +904,7 @@ export function createTrialTurns(
         return { status: "failed", runtimeVersion, stage: "plan", kind, prepared, planAnswers, ...planningRecord() };
       }
     }
-    const projection = projectExecution(selected.plan, strategy, v41Projection(prepared));
+    const projection = settledProjection(prepared, projectExecution(selected.plan, strategy, v41Projection(prepared)));
     const generationRequest = captureGeneration(prepared.generationContext, projection.execution);
     const trialPlan = { runtimeVersion, prepared, planAnswers, selected, projection, generationRequest, ...planningRecord() } as const;
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };

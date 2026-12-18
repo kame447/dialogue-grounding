@@ -139,6 +139,15 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
  * initiative still describes the work before it. The same predicate decides the instruction D receives and what the
  * memory records, so they cannot disagree.
  */
+export function v41SettleNaming(execution: ExecutionPlan): ExecutionPlan {
+  const held = new Set([...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
+    action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming" ? [subject.gap.quoteId] : []));
+  if (!held.size || !execution.naming.some(choice => choice.kind === "adopt_human_proposal" && held.has(choice.quoteId))) return execution;
+  return { ...execution, naming: execution.naming.map((choice): NamingChoice =>
+    choice.kind === "adopt_human_proposal" && held.has(choice.quoteId)
+      ? { kind: "keep_human_proposal", quoteId: choice.quoteId, source: choice.source } : choice) };
+}
+
 export function v41ProposesMove(context: Pick<GenerationContext, "participantV41" | "v41Input">,
   { root, requestDirection }: Pick<ExecutionPlan, "root" | "requestDirection">): boolean {
   return context.participantV41 === true && (root.kind === "advance" || root.kind === "revisit") &&
@@ -646,7 +655,7 @@ export function captureGeneration(
       latestAi: [...context.publicTurns].reverse().find(turn => turn.speaker === "ai") ?? null,
       selectedPlan: { root: execution.root, close: execution.close,
         issues: activeIssues.map(({ subject, action }) => ({ figures: subject.figures, action })),
-        naming: execution.naming },
+        ...(!v41 && { naming: execution.naming }) },
     }, { maxChars: Math.max(1024, 16_000 - reserve), focusText: quoteIds.join(" "),
       preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前", ...(v41 ? v41Whole : [])] }) : null;
   const projected = materialBudget ? JSON.parse(materialBudget.state) : fixedPayload;
