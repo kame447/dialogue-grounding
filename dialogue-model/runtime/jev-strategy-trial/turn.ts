@@ -848,8 +848,9 @@ export function createTrialTurns(
     const report = generation.recordedProposal;
     const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
       proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
+    // The ledger's refusal is a reason only v41 records; for earlier versions the result keeps its old shape.
     const result = { ...generation, ...(!recorded && { recordedProposal: null,
-        proposalRejection: [...(generation.proposalRejection ?? []), "not_accepted_by_ledger" as const] }),
+        ...(prepared.generationContext.participantV41 && { proposalRejection: [...(generation.proposalRejection ?? []), "not_accepted_by_ledger" as const] }) }),
       ...(v38?.participantV39 && { recordedNaming: effectiveNaming.flatMap(choice =>
         choice.kind === "agree" || choice.kind === "retract" ? [{ kind: choice.kind, figure: choice.figureId,
           name: choice.kind === "agree" ? choice.proposal.name : choice.agreement.proposal.name, quoteId: choice.evidenceQuoteId }] : []) }),

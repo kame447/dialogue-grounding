@@ -723,7 +723,6 @@ export function createV36TurnRuntime(options: Options) {
         } : undefined));
       if (v38 && generated.historyWindow) research.historyWindow = generated.historyWindow;
       const { published, projection, generation } = generated;
-      if (generation.proposalRejection?.length) research.namingProposalRejection = { proposalStatus: generation.proposal, reasons: generation.proposalRejection };
       input.signal?.throwIfAborted();
       const { root, issues } = projection.execution;
       const destination = 'destination' in root ? root.destination : null;
@@ -1439,7 +1438,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       if (generated.historyWindow) research.historyWindow = generated.historyWindow;
       if (generated.generationInputBudget) research.generationInputBudget = generated.generationInputBudget;
       const { published, projection, generation } = generated;
-      if (generation.proposalRejection?.length) research.namingProposalRejection = { proposalStatus: generation.proposal, reasons: generation.proposalRejection };
+      if (participantV41 && generation.proposalRejection?.length) research.namingProposalRejection = { proposalStatus: generation.proposal, reasons: generation.proposalRejection };
       checkActive(turn);
       const { root, issues } = projection.execution;
       const destination = 'destination' in root ? root.destination : null;
