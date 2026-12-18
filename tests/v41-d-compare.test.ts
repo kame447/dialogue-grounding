@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, realpathSync, readdirSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildDRequest, blindedTable, executeDCompare, isDRequest, loadDPlan, mockProxy, prepareDPlan, requestSha256, withoutIssueInstructions,
-  D_MODEL, type DMethod, type DPlan, type DScene } from '../dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts';
+import { buildDRequest, blindedTable, executeDCompare, isDRequest, loadDPlan, mockProxy, prepareDPlan, requestSha256, runDCompare, withoutHoldInstructions,
+  withoutIssueInstructions, D_MODEL, type DMethod, type DPlan, type DScene } from '../dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts';
 import { evaluate, recognize, select } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
 import { harness } from '../dialogue-model/runtime/diagnostics/v41-validation/runtime.ts';
 import { mechanismBoard, validationScenes, VALIDATION_SLOTS } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
@@ -37,7 +37,7 @@ async function record(id: string, action: string, source = 'ordinary-question'):
   return { ...scene, saved };
 }
 const planOf = (scenes: DScene[], extra: Partial<DPlan['limits']> = {}): DPlan => ({ version: 'v41_d_compare_v1', model: D_MODEL, seed: 7, scenes,
-  limits: { calls: 20, input: 2_000_000, output: 1000, timeoutMs: 5000, outputReserve: 100, ...extra } });
+  limits: { calls: 20, input: 2_000_000, output: 100_000, timeoutMs: 5000, outputReserve: 8192, ...extra } });
 const holdRow = (messages: readonly { content: unknown }[]) => {
   for (const m of messages) if (typeof m.content === 'string' && m.content.startsWith('{')) {
     const part = JSON.parse(m.content);
@@ -47,6 +47,17 @@ const holdRow = (messages: readonly { content: unknown }[]) => {
 };
 const quiet = async <T>(run: () => Promise<T>) => { const code = process.exitCode; try { return await run(); } finally { process.exitCode = code; } };
 const privateRoot = () => realpathSync(mkdtempSync(join(tmpdir(), 'v41-d-compare-')));
+/** Run the way the CLI does: the plan is a file, and its hash is what is approved. */
+let runNumber = 0;
+function execute(plan: DPlan, extra: { proxy?: ReturnType<typeof mockProxy>; planFile?: string; sha?: string } = {}) {
+  const text = JSON.stringify(plan);
+  const planPath = join(privateRoot(), 'plan.json');
+  writeFileSync(planPath, text);
+  return quiet(() => executeDCompare({ mode: 'dry-run', plan, planPath: extra.planFile ?? planPath,
+    planSha256: extra.sha ?? createHash('sha256').update(text).digest('hex'), privateRoot: privateRoot(),
+    directory: `d-dry-20261219-${String(100000 + ++runNumber).slice(1)}`, ...(extra.proxy && { proxy: extra.proxy }) }));
+}
+const sceneOf = async (id: string, action = 'hold') => record(id, action);
 
 test('H0 keeps the provisional text; H1 and H2 replace only the hold instruction text', async () => {
   const scene = await record('p3-a', 'hold');
@@ -93,8 +104,7 @@ test('a frozen plan needs the request SHA-256 of every method, and a mismatch st
 test('the dry run writes the private files, hides the method in the researcher table and keeps the key apart', async () => {
   const scene = await record('p3-a', 'hold');
   const plan = planOf([scene, await record('p3-b', 'hold')]);
-  const outcome = await quiet(() => executeDCompare({ mode: 'dry-run', plan, planPath: 'plan.json', planSha256: '0'.repeat(64),
-    privateRoot: privateRoot(), directory: 'd-dry-20261219-000000' }));
+  const outcome = await execute(plan);
   assert.equal(outcome.status, 'complete');
   assert.equal(outcome.calls, 12);
   const files = readdirSync(outcome.root).sort();
@@ -114,8 +124,7 @@ test('the dry run writes the private files, hides the method in the researcher t
 
 test('limits: the plan must fit the call budget, a failed call is never sent again, and the output budget stops the next call', async () => {
   const scene = await record('p3-a', 'hold');
-  await assert.rejects(executeDCompare({ mode: 'dry-run', plan: planOf([scene], { calls: 5 }), planPath: 'p', planSha256: '0'.repeat(64),
-    privateRoot: privateRoot(), directory: 'd-dry-20261219-000001' }), (error: Error) => error.message.includes('plan_budget'));
+  await assert.rejects(execute(planOf([scene], { calls: 5 })), (error: Error) => error.message.includes('plan_budget'));
   // The second call fails: the run stops with exactly two calls, never retrying and never sending the third.
   const inner = mockProxy();
   let proxyCalls = 0;
@@ -123,15 +132,13 @@ test('limits: the plan must fit the call budget, a failed call is never sent aga
     proxyCalls++;
     return proxyCalls === 2 ? { status: 500, data: {} } : inner.participantUsageGeneration(...args);
   } };
-  const failed = await quiet(() => executeDCompare({ mode: 'dry-run', plan: planOf([scene]), planPath: 'p', planSha256: '0'.repeat(64),
-    privateRoot: privateRoot(), directory: 'd-dry-20261219-000002', proxy: flaky }));
+  const failed = await execute(planOf([scene]), { proxy: flaky });
   assert.equal(failed.status, 'stopped');
   assert.equal(proxyCalls, 2);
   assert.equal(JSON.parse(readFileSync(join(failed.root, 'summary.json'), 'utf8')).code, 'http_500');
   assert.equal(readdirSync(failed.root).includes('researcher-table.md'), false);
-  // 12 output tokens per call: with a 20-token limit and a 10-token reserve only one call fits.
-  const bounded = await quiet(() => executeDCompare({ mode: 'dry-run', plan: planOf([scene], { output: 20, outputReserve: 10 }), planPath: 'p',
-    planSha256: '0'.repeat(64), privateRoot: privateRoot(), directory: 'd-dry-20261219-000003' }));
+  // 12 output tokens per call: with an 8,200-token limit and the fixed 8,192-token reserve only one call fits.
+  const bounded = await execute(planOf([scene], { output: 8200, outputReserve: 8192 }));
   assert.equal(bounded.status, 'stopped');
   assert.equal(bounded.calls, 1);
 });
@@ -150,9 +157,186 @@ test('the candidates are reachable only through the comparison port, never from 
   assert.doesNotMatch(wiring, /v41HoldVariant|V41_HOLD_H/);
 });
 
-function loadPlan(scene: DScene) {
+
+// ---- Fix round 1 (audit B5–B7) ----------------------------------------------------------------------------------------------
+
+test('F13: scene ids must be plain unique strings, and the request about to be sent must be the frozen one', async () => {
+  const scene = await sceneOf('p3-a');
+  // The audit's counterexample: a numeric id and a string id that print the same.
+  const numeric = { ...scene, id: 98427711 } as unknown as DScene;
+  assert.throws(() => loadPlan(numeric), /plan_scene_id/);
+  await assert.rejects(prepareDPlan(planOf([numeric, { ...scene, id: '98427711' }])), /plan_scene_id/);
+  assert.throws(() => loadPlan({ ...scene, id: 'has space' }), /plan_scene_id/);
+  assert.throws(() => loadPlan({ ...scene, id: '' }), /plan_scene_id/);
+  await assert.rejects(prepareDPlan(planOf([scene, { ...scene }])), /plan_scene/);
+  // Control: an ordinary string id passes.
+  assert.equal((await prepareDPlan(planOf([{ ...scene, id: '98427711' }]))).jobs.length, 6);
+  // Send time: swap in a request that no longer matches its frozen hash, or whose scene pins another hash.
+  const pinned: DScene = { ...scene, repeats: 1, requestSha256: Object.fromEntries(await Promise.all((['H0', 'H1', 'H2'] as DMethod[]).map(async m =>
+    [m, requestSha256((await buildDRequest(scene, m)).messages)]))) };
+  const plan = planOf([pinned]);
+  const prepared = await prepareDPlan(plan, true);
+  const ledger = { calls: () => 0, input: () => 0, output: () => 0, unknown: () => 0 };
+  const sent: unknown[] = [];
+  const send = async (messages: unknown) => { sent.push(messages); return reply(); };
+  const key = JSON.stringify([pinned.id, 'H1']);
+  const swapped = { ...prepared, requests: new Map(prepared.requests) };
+  swapped.requests.set(key, { ...prepared.requests.get(key)!, messages: prepared.requests.get(JSON.stringify([pinned.id, 'H0']))!.messages });
+  await assert.rejects(runDCompare({ plan, prepared: swapped, send, log: () => {}, budget: ledger }), /request_hash/);
+  const repinned = { ...prepared, jobs: prepared.jobs.map(j => j.method === 'H2' ? { ...j, scene: { ...j.scene, requestSha256: { ...j.scene.requestSha256, H2: '1'.repeat(64) } } } : j) };
+  await assert.rejects(runDCompare({ plan, prepared: repinned, send, log: () => {}, budget: ledger }), /request_hash/);
+  // Control: the unchanged frozen run sends all three.
+  sent.length = 0;
+  assert.equal((await runDCompare({ plan, prepared, send, log: () => {}, budget: ledger })).length, 3);
+});
+
+test('F14: a P3 scene needs C\'s own-hold choice that was executed; partner holds and duplicate methods are refused; methods differ only in hold rows', async () => {
+  const scene = await sceneOf('p3-a');
+  // A partner-requested hold is executed as a hold, but C did not choose it and it is not the AI's.
+  const recognition = JSON.parse(scene.saved.recognition);
+  recognition.gaps[0].humanLed = 'hold';
+  recognition.gaps[0].humanLedQuoteId = recognition.gaps[0].quoteId;
+  const human = { ...scene, id: 'p3-human', saved: { ...scene.saved, recognition: JSON.stringify(recognition) } };
+  const { actions } = await buildDRequest(human, 'H0');
+  assert.ok(actions.includes('hold'), 'the audit\'s counterexample: it is a hold in the executed plan');
+  await assert.rejects(prepareDPlan(planOf([human])), /not_hold|human_hold/);
+  // Control: the AI's own hold chosen by C passes; a refused hold that became gather does not.
+  assert.equal((await prepareDPlan(planOf([scene]))).jobs.length, 6);
+  await assert.rejects(prepareDPlan(planOf([{ ...scene, strategy: 'repair-first' }])), /not_hold/);
+  assert.throws(() => loadPlan({ ...scene, methods: ['H0', 'H0'] }), /plan_scene/);
+  // Methods may differ in the hold row's instruction only.
+  const [h0, h1] = await Promise.all((['H0', 'H1'] as DMethod[]).map(m => buildDRequest(scene, m)));
+  assert.equal(withoutHoldInstructions(h0.messages, h0), withoutHoldInstructions(h1.messages, h1));
+  assert.notEqual(JSON.stringify(h0.messages), JSON.stringify(h1.messages));
+  const tampered = h1.messages.map(m => typeof m.content === 'string' && m.content.startsWith('{') && JSON.parse(m.content).課題 !== undefined
+    ? { ...m, content: JSON.stringify({ ...JSON.parse(m.content), 課題: '別の課題' }) } : m);
+  assert.notEqual(withoutHoldInstructions(h0.messages, h0), withoutHoldInstructions(tampered, h1), 'a difference outside the hold row is caught');
+  const otherRow = h1.messages.map(m => {
+    if (typeof m.content !== 'string' || !m.content.startsWith('{')) return m;
+    const part = JSON.parse(m.content);
+    if (!Array.isArray(part.論点への指示)) return m;
+    return { ...m, content: JSON.stringify({ ...part, 論点への指示: part.論点への指示.map((row: object) => ({ ...row, 対象: ['別'] })) }) };
+  });
+  assert.notEqual(withoutHoldInstructions(h0.messages, h0), withoutHoldInstructions(otherRow, h1), 'the hold row\'s other fields are compared too');
+});
+
+test('F15: a missing or unusable saved reply is not a normal scene; an intended failure must say so and must happen', async () => {
+  const scene = await sceneOf('p3-a');
+  const missingC = { ...scene, saved: { ...scene.saved, selection: undefined } };
+  const missingB = { ...scene, saved: { ...scene.saved, evaluation: undefined } };
+  const emptyA = { ...scene, saved: { ...scene.saved, recognition: '{}' } };
+  await assert.rejects(prepareDPlan(planOf([missingC])), /stage_failed:p3-a:selection/);
+  await assert.rejects(prepareDPlan(planOf([missingB])), /stage_failed:p3-a:evaluation/);
+  await assert.rejects(prepareDPlan(planOf([emptyA])), /stage_failed:p3-a:recognition|no_visual_decision/);
+  // A verify scene states the action it expects; an intended failure names the stage and then really must fail.
+  const verify = (extra: Partial<DScene>): DScene => ({ ...scene, id: 'verify-a', group: 'verify', methods: ['H0'], repeats: 1, ...extra });
+  assert.equal((await prepareDPlan(planOf([verify({ expectActions: ['hold'] })]))).jobs.length, 1);
+  await assert.rejects(prepareDPlan(planOf([verify({ expectActions: ['repair_now'] })])), /unexpected_action/);
+  assert.throws(() => loadPlan(verify({})), /plan_scene/);
+  const intended = verify({ saved: missingC.saved, failureStage: 'selection', expectActions: ['in_progress'] });
+  assert.equal((await prepareDPlan(planOf([intended]))).jobs.length, 1);
+  await assert.rejects(prepareDPlan(planOf([verify({ failureStage: 'selection', expectActions: ['hold'] })])), /stage_not_failed:verify-a:selection/);
+  // The intended failure does not excuse another stage failing.
+  await assert.rejects(prepareDPlan(planOf([verify({ saved: { ...missingC.saved, evaluation: undefined }, failureStage: 'selection',
+    expectActions: ['in_progress'] })])), /stage_failed:verify-a:evaluation/);
+  assert.throws(() => loadPlan({ ...scene, failureStage: 'selection' }), /plan_scene/);
+});
+
+const reply = (extra: { usage?: { inputTokens: number | null; outputTokens: number | null }; finishReason?: string | null } = {}) => ({
+  text: '模擬', model: D_MODEL, finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 12 }, serviceTier: { requested: 'fast' as const, served: 'fast' }, ...extra });
+/** A proxy that returns the mock reply but lets a test change the Nth response. */
+function proxyWith(change: (n: number, data: Record<string, unknown>) => Record<string, unknown>) {
+  const inner = mockProxy();
+  let n = 0;
+  const payloads: Record<string, unknown>[] = [];
+  const proxy = { ...inner, async participantUsageGeneration(...args: Parameters<typeof inner.participantUsageGeneration>) {
+    payloads.push(args[0] as Record<string, unknown>);
+    const result = await inner.participantUsageGeneration(...args);
+    return { ...result, data: change(++n, result.data as Record<string, unknown>) };
+  } };
+  return { proxy, payloads };
+}
+
+test('F16: the last response is checked too; unknown usage, a cut-off reply or an overshoot ends the run as incomplete', async () => {
+  const plan = planOf([await sceneOf('p3-a')]);
+  const last = 6;
+  const noUsage = await execute(plan, { proxy: proxyWith((n, data) => n === last ? { ...data, usage: undefined } : data).proxy });
+  assert.equal(noUsage.status, 'stopped');
+  assert.equal(JSON.parse(readFileSync(join(noUsage.root, 'summary.json'), 'utf8')).code, 'unknown_usage');
+  assert.equal(readdirSync(noUsage.root).includes('researcher-table.md'), false);
+  const cut = await execute(plan, { proxy: proxyWith((n, data) => ({ ...data, choices: [{ ...(data.choices as object[])[0], finish_reason: n === last ? 'length' : 'stop' }] })).proxy });
+  assert.equal(cut.status, 'stopped');
+  assert.equal(JSON.parse(readFileSync(join(cut.root, 'summary.json'), 'utf8')).code, 'finish_length');
+  assert.equal(readdirSync(cut.root).includes('researcher-table.md'), false);
+  // The audit's overshoot: a response that reports more output than the whole run may use.
+  const over = await execute(planOf([await sceneOf('p3-a')], { output: 8300 }), { proxy: proxyWith((n, data) => ({ ...data,
+    usage: { prompt_tokens: 100, completion_tokens: n === 1 ? 9000 : 12 } })).proxy });
+  assert.equal(over.status, 'stopped');
+  assert.equal(readdirSync(over.root).includes('researcher-table.md'), false);
+  // Control: a clean run with the same plan completes and writes the table.
+  const clean = await execute(plan);
+  assert.equal(clean.status, 'complete');
+  assert.equal(readdirSync(clean.root).includes('researcher-table.md'), true);
+});
+
+test('F17: the output reserve is one fixed value; below it the run stops without sending, and no call is sent with a smaller cap', async () => {
+  const scene = await sceneOf('p3-a');
+  // The audit's plan (limit 30, reserve 5) shrank the cap per call. It is not a valid plan any more.
+  assert.throws(() => loadPlan(scene, { output: 30, outputReserve: 5 }), /plan_shape/);
+  assert.throws(() => loadPlan(scene, { output: 100, outputReserve: 8191 }), /plan_shape/);
+  assert.throws(() => loadPlan(scene, { output: 8000, outputReserve: 8192 }), /plan_shape/);
+  // Every call of every method carries the same generation settings: none has a cap of its own.
+  const calm = proxyWith((_n, data) => data);
+  const done = await execute(planOf([scene]), { proxy: calm.proxy });
+  assert.equal(done.status, 'complete');
+  assert.equal(calm.payloads.length, 6);
+  assert.ok(calm.payloads.every(payload => !('max_completion_tokens' in payload)));
+  // When the remaining budget is below the reserve the next call is not sent at all (and still carries no cap before that).
+  const tight = proxyWith((_n, data) => data);
+  const stopped = await execute(planOf([scene], { output: 8200, outputReserve: 8192 }), { proxy: tight.proxy });
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(tight.payloads.length, 1);
+  assert.ok(tight.payloads.every(payload => !('max_completion_tokens' in payload)));
+  assert.equal(JSON.parse(readFileSync(join(stopped.root, 'summary.json'), 'utf8')).code, 'output_budget_next');
+});
+
+test('F18: calling executeDCompare directly re-reads the plan file and checks its hash like the CLI', async () => {
+  const plan = planOf([await sceneOf('p3-a')]);
+  const base = join(privateRoot(), 'plan.json');
+  writeFileSync(base, JSON.stringify(plan));
+  const sha = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+  assert.equal((await execute(plan, { planFile: base, sha })).status, 'complete');
+  // A different hash than the file's, a file that was edited after approval, and a plan object that is not the file's.
+  await assert.rejects(execute(plan, { planFile: base, sha: '0'.repeat(64) }), /plan_hash/);
+  const edited = join(privateRoot(), 'plan.json');
+  writeFileSync(edited, JSON.stringify({ ...plan, seed: 8 }));
+  await assert.rejects(execute(plan, { planFile: edited, sha }), /plan_hash/);
+  const other = join(privateRoot(), 'plan.json');
+  const otherText = JSON.stringify({ ...plan, seed: 9 });
+  writeFileSync(other, otherText);
+  await assert.rejects(execute(plan, { planFile: other, sha: createHash('sha256').update(otherText).digest('hex') }), /plan_mismatch/);
+  // Nothing was written for a refused plan beyond the earlier complete run.
+  await assert.rejects(execute(plan, { planFile: join(privateRoot(), 'absent.json'), sha }));
+});
+
+test('F19: the researcher table shows the public speech only; the raw reply stays in the private record', async () => {
+  const plan = planOf([await sceneOf('p3-a')]);
+  const { proxy } = proxyWith((n, data) => ({ ...data, choices: [{ message: { content: `まだわからないな。${n}\n##提案 なし\n##提案 ${VALIDATION_SLOTS[0]} 鳥\n##採用 q_1_0_5 ${VALIDATION_SLOTS[1]} 猫` },
+    finish_reason: 'stop' }] }));
+  const outcome = await execute(plan, { proxy });
+  assert.equal(outcome.status, 'complete');
+  const table = readFileSync(join(outcome.root, 'researcher-table.md'), 'utf8');
+  assert.doesNotMatch(table.replace(/^## R\d\d$/gmu, ''), /##|提案|採用|q_\d+_|s-\d{4}/u);
+  assert.match(table, /発話：まだわからないな。\d/u);
+  const rows = readFileSync(join(outcome.root, 'results.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(rows.every(row => row.text.includes('##提案') && !row.publicText.includes('##')));
+  // A reply that is only private lines is shown as having no public speech, never as the lines themselves.
+  assert.match(blindedTable([{ job: { scene: plan.scenes[0], method: 'H0', repeat: 1 }, text: '##提案 なし' }], 7).table, /（公開発話なし）/);
+});
+
+function loadPlan(scene: DScene, limits: Partial<DPlan['limits']> = {}) {
   const path = join(privateRoot(), 'plan.json');
-  const text = JSON.stringify(planOf([scene]));
+  const text = JSON.stringify(planOf([scene], limits));
   writeFileSync(path, text);
   return loadDPlan(path, createHash('sha256').update(text).digest('hex'));
 }

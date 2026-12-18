@@ -139,6 +139,16 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
  * initiative still describes the work before it. The same predicate decides the instruction D receives and what the
  * memory records, so they cannot disagree.
  */
+/**
+ * The issues that get an instruction row, in row order. One definition for the request builder and the comparison harness.
+ * v41 also gives an in-progress issue a row when A recognized it this turn (no strategy was evaluated for it).
+ */
+export function directiveIssues(execution: ExecutionPlan, context: Pick<GenerationContext, "participantV41" | "v41Input">): readonly ExecutedIssue[] {
+  return execution.issues.filter(({ subject, action }) =>
+    action.kind === "in_progress" ? !!context.participantV41 && !!context.v41Input?.current[subject.id]
+      : action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
+}
+
 export function v41SettleNaming(execution: ExecutionPlan): ExecutionPlan {
   const held = new Set([...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
     action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming" ? [subject.gap.quoteId] : []));
@@ -511,9 +521,7 @@ export function captureGeneration(
     ? execution.issues.find(({ subject }) => subject.id === destinationSubject.id)?.subject.figures : undefined;
   const destinationView = destinationSubject && currentFigures?.length ? { ...destinationSubject, figures: currentFigures } : destinationSubject;
   const destinationFigures = destination?.kind === "figure" ? [destination.figureId] : destinationView?.figures ?? [];
-  const activeIssues = execution.issues.filter(({ subject, action }) =>
-    action.kind === "in_progress" ? !!context.participantV41 && !!context.v41Input?.current[subject.id]
-      : action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
+  const activeIssues = directiveIssues(execution, context);
   const directQuestions = new Set(execution.replies.filter(duty => duty.kind === "answer").map(duty => duty.quoteId));
   const comparison = projectComparisonForGeneration(comparisonIndex, {
     questionFigures: evidence.qa.flatMap(question => directQuestions.has(question.questionQuoteId) ? question.figures : []),

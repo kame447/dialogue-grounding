@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Attention } from '../../jev-strategy-trial/attention.ts';
 import type { TrialMemory } from '../../jev-strategy-trial/memory.ts';
+import { directiveIssues, readTrialGeneration } from '../../jev-strategy-trial/generation.ts';
 import type { TrialTurnPorts } from '../../jev-strategy-trial/turn.ts';
 import { V41_PARTICIPANT_INSTRUCTIONS, type V41HoldVariant } from '../../jev-strategy-trial/v41-instructions.ts';
 import type { RequestMessage, PublicTurn } from '../../v26/contract.ts';
@@ -36,6 +37,10 @@ export type DScene = {
   prior: TrialMemory;
   /** Raw A, B and C replies as saved. Replayed, never re-requested. */
   saved: { recognition: string; evaluation?: string; selection?: string };
+  /** verify scenes: the executed action kinds this scene must produce, in order. */
+  expectActions?: string[];
+  /** verify scenes only: the stage whose saved reply is meant to be missing or unusable (an intended failure). Any other stage failing is an error. */
+  failureStage?: 'recognition' | 'evaluation' | 'selection';
   /** SHA-256 of JSON.stringify(messages) of the exact D request, per method. Required before any live call. */
   requestSha256?: Partial<Record<DMethod, string>>;
 };
@@ -56,20 +61,36 @@ export function isDRequest(messages: readonly RequestMessage[]): boolean {
   return messages[0]?.role === 'system' && messages[0].content === V41_PARTICIPANT_INSTRUCTIONS && images.length === 1;
 }
 
+const SCENE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
+/** The fixed output reserve: below it the run stops before sending. It is at least the transport's own bounding threshold, so no call is ever sent with a shrunken cap. */
+export const D_MIN_OUTPUT_RESERVE = 8192;
+
+/** Shape checks that both the loader and a direct caller must pass. */
+export function validateDPlan(plan: DPlan): void {
+  const limits = plan?.limits;
+  if (plan?.version !== 'v41_d_compare_v1' || plan.model !== D_MODEL || !Array.isArray(plan.scenes) || !plan.scenes.length ||
+      !Number.isSafeInteger(plan.seed) || !limits || [limits.calls, limits.input, limits.output, limits.timeoutMs, limits.outputReserve]
+        .some(n => !Number.isSafeInteger(n) || n < 1) || limits.outputReserve < D_MIN_OUTPUT_RESERVE || limits.output < limits.outputReserve) stop('plan_shape');
+  const ids = new Set<string>();
+  for (const s of plan.scenes) {
+    // The id keys the requests and the frozen hashes, so it must be a plain string and unique.
+    if (typeof s.id !== 'string' || !SCENE_ID.test(s.id)) stop('plan_scene_id');
+    const bad = ids.has(s.id) || !['p3', 'verify'].includes(s.group) || !Array.isArray(s.methods) || !s.methods.length ||
+      s.methods.some(m => !['H0', 'H1', 'H2'].includes(m)) || new Set(s.methods).size !== s.methods.length ||
+      !Number.isSafeInteger(s.repeats) || s.repeats < 1 ||
+      (s.group === 'verify' && (s.methods.length !== 1 || s.methods[0] !== 'H0' || !Array.isArray(s.expectActions) ||
+        !s.expectActions.every(a => typeof a === 'string'))) ||
+      (s.failureStage !== undefined && (s.group !== 'verify' || !['recognition', 'evaluation', 'selection'].includes(s.failureStage)));
+    if (bad) stop('plan_scene:' + s.id);
+    ids.add(s.id);
+  }
+}
+
 export function loadDPlan(path: string, planSha256: string): DPlan {
   const bytes = readFileSync(path);
   if (sha256(bytes) !== planSha256) stop('plan_hash');
   const plan = JSON.parse(bytes.toString('utf8')) as DPlan;
-  const { limits } = plan;
-  if (plan.version !== 'v41_d_compare_v1' || plan.model !== D_MODEL || !Array.isArray(plan.scenes) || !plan.scenes.length ||
-      !Number.isSafeInteger(plan.seed) || !limits || [limits.calls, limits.input, limits.output, limits.timeoutMs, limits.outputReserve]
-        .some(n => !Number.isSafeInteger(n) || n < 1)) stop('plan_shape');
-  const ids = new Set<string>();
-  for (const s of plan.scenes) {
-    if (ids.has(s.id) || !['p3', 'verify'].includes(s.group) || !s.methods?.length || s.methods.some(m => !['H0', 'H1', 'H2'].includes(m)) ||
-        !Number.isSafeInteger(s.repeats) || s.repeats < 1 || (s.group === 'verify' && (s.methods.length !== 1 || s.methods[0] !== 'H0'))) stop('plan_scene:' + s.id);
-    ids.add(s.id);
-  }
+  validateDPlan(plan);
   return plan;
 }
 
@@ -99,7 +120,21 @@ export async function buildDRequest(scene: DScene, method: DMethod) {
   if (!captured) stop('no_generation');
   visible('generation', captured, scene.id, url);
   if (!isDRequest(captured)) stop('stage_refused');
-  return { messages: captured, replayed, actions: projection.execution.issues.map(i => i.action.kind), root: projection.execution.root.kind };
+  const { execution } = projection;
+  const { trace } = visual;
+  // How each replayed stage ended, and what C chose and what was executed.
+  // Read from the trace, not from what was replayed: a stage whose saved reply is missing is requested but never replayed.
+  const stages = { recognition: trace.status, evaluation: trace.evaluation?.status ?? 'not_called', selection: trace.selection.status };
+  const selectionHold = trace.selection.status === 'ok' && trace.selection.handling.some(h => h.action === 'hold');
+  const context = prepared.generationContext;
+  const rows = directiveIssues(execution, context);
+  const holds = execution.issues.filter(i => i.action.kind === 'hold');
+  const arrival = execution.arrival?.kind === 'issue' ? execution.arrival : null;
+  return { messages: captured, replayed, actions: execution.issues.map(i => i.action.kind), root: execution.root.kind, stages, selectionHold,
+    executedAiHold: [...holds, ...(arrival?.issue.action.kind === 'hold' ? [arrival.issue] : [])].some(i => i.action.kind === 'hold' && i.action.origin.kind === 'ai'),
+    humanHold: [...holds, ...(arrival?.issue.action.kind === 'hold' ? [arrival.issue] : [])].some(i => i.action.kind === 'hold' && i.action.origin.kind === 'human'),
+    holdRows: rows.flatMap((issue, index) => issue.action.kind === 'hold' ? [index] : []),
+    arrivalHold: arrival?.issue.action.kind === 'hold' ? arrival.dependency : null };
 }
 
 /** The same request with every issue-instruction text blanked: methods may differ only there. */
@@ -112,8 +147,25 @@ export function withoutIssueInstructions(messages: readonly RequestMessage[]) {
   }));
 }
 
+/**
+ * The same request with only the hold rows' instruction text blanked. Methods may differ there and nowhere else: every other
+ * row, field and message must be identical.
+ */
+export function withoutHoldInstructions(messages: readonly RequestMessage[], hold: { holdRows: readonly number[]; arrivalHold: 'arrival' | 'independent' | null }) {
+  const blank = (row: object) => ({ ...row, 指示: '' });
+  return JSON.stringify(messages.map(m => {
+    if (typeof m.content !== 'string' || !m.content.startsWith('{')) return m;
+    const part = JSON.parse(m.content);
+    if (Array.isArray(part.論点への指示)) part.論点への指示 = part.論点への指示.map((row: object, i: number) => hold.holdRows.includes(i) ? blank(row) : row);
+    if (hold.arrivalHold === 'arrival' && Array.isArray(part.着地後に扱う論点への指示)) part.着地後に扱う論点への指示 = part.着地後に扱う論点への指示.map(blank);
+    if (hold.arrivalHold === 'independent' && Array.isArray(part.独立に扱う論点への指示)) part.独立に扱う論点への指示 = part.独立に扱う論点への指示.map(blank);
+    return { ...m, content: JSON.stringify(part) };
+  }));
+}
+
 type Job = { scene: DScene; method: DMethod; repeat: number };
 export async function prepareDPlan(plan: DPlan, frozen = false) {
+  validateDPlan(plan);
   const jobs: Job[] = [];
   for (let repeat = 1; repeat <= Math.max(...plan.scenes.map(s => s.repeats)); repeat++)
     for (const scene of plan.scenes) if (repeat <= scene.repeats) for (const method of scene.methods) jobs.push({ scene, method, repeat });
@@ -123,20 +175,31 @@ export async function prepareDPlan(plan: DPlan, frozen = false) {
     const built: Record<string, Awaited<ReturnType<typeof buildDRequest>>> = {};
     for (const method of scene.methods) {
       const row = built[method] = await buildDRequest(scene, method);
+      // Every replayed stage must have completed, unless the scene says that stage is meant to fail. A missing or unusable saved reply is not a normal scene.
+      for (const stage of ['recognition', 'evaluation', 'selection'] as const) {
+        const status = row.stages[stage];
+        if (stage === scene.failureStage ? status === 'ok' : status !== 'ok' && status !== 'not_called') stop('stage_' + (stage === scene.failureStage ? 'not_failed:' : 'failed:') + scene.id + ':' + stage);
+      }
       const sha = requestSha256(row.messages);
       const pinned = scene.requestSha256?.[method];
       if (pinned === undefined ? frozen : pinned !== sha) stop('request_hash:' + scene.id + ':' + method);
-      requests.set(scene.id + ':' + method, { messages: row.messages, sha256: sha, chars: JSON.stringify(row.messages).length,
+      requests.set(requestKey(scene.id, method), { messages: row.messages, sha256: sha, chars: JSON.stringify(row.messages).length,
         actions: row.actions, root: row.root });
     }
     const [first, ...rest] = scene.methods.map(m => built[m]);
-    // Same dialogue, same replayed A/B/C, same executed plan; only the issue-instruction text may differ.
-    if (rest.some(r => withoutIssueInstructions(r.messages) !== withoutIssueInstructions(first.messages) ||
+    // Same dialogue, same replayed A/B/C, same executed plan; only the hold rows' instruction text may differ.
+    if (rest.some(r => withoutHoldInstructions(r.messages, r) !== withoutHoldInstructions(first.messages, first) ||
         JSON.stringify(r.actions) !== JSON.stringify(first.actions))) stop('methods_differ:' + scene.id);
-    if (scene.group === 'p3' && !first.actions.includes('hold')) stop('not_hold:' + scene.id);
+    if (scene.group === 'p3') {
+      // A P3 comparison is about the AI's own hold that C chose and that was executed. A partner-requested hold is not one.
+      if (!first.actions.includes('hold') || !first.selectionHold || !first.executedAiHold) stop('not_hold:' + scene.id);
+      if (first.humanHold) stop('human_hold:' + scene.id);
+    } else if (JSON.stringify(first.actions) !== JSON.stringify(scene.expectActions)) stop('unexpected_action:' + scene.id);
   }
-  return { jobs, requests };
+  return { jobs, requests, frozen };
 }
+
+const requestKey = (id: string, method: DMethod) => JSON.stringify([id, method]);
 
 type Log = (file: string, row: unknown) => void;
 type Send = (messages: readonly RequestMessage[]) => Promise<{ text: string; model: string; finishReason: string | null;
@@ -152,31 +215,44 @@ function shuffle<T>(rows: readonly T[], seed: number) {
 }
 
 /** The researcher's table hides the method and the order. The key goes to a separate file. */
+/** The public speech of a raw reply, separated the way a real turn separates it (private lines removed). */
+export function publicSpeech(raw: string): string {
+  return readTrialGeneration(raw, [], [], true, true, true, true).text;
+}
+
 export function blindedTable(results: readonly { job: Job; text: string }[], seed: number) {
   const rows = shuffle(results.filter(r => r.job.scene.group === 'p3'), seed).map((r, i) => ({ label: 'R' + String(i + 1).padStart(2, '0'), ...r }));
   const context = (job: Job) => job.scene.publicTurns.slice(-3).map(t => `- ${t.speaker === 'human' ? '相手' : '自分'}：${t.text}`).join('\n');
   const table = '# 発話の比較（方式は伏せてあります）\n\n' + rows.map(r =>
-    `## ${r.label}\n\n${context(r.job)}\n\n発話：${r.text.trim()}\n`).join('\n');
+    `## ${r.label}\n\n${context(r.job)}\n\n発話：${publicSpeech(r.text).trim() || '（公開発話なし）'}\n`).join('\n');
   const key = rows.map(r => ({ label: r.label, scene: r.job.scene.id, method: r.job.method, repeat: r.job.repeat }));
   return { table, key };
 }
 
 export async function runDCompare(options: { plan: DPlan; prepared: Awaited<ReturnType<typeof prepareDPlan>>; send: Send; log: Log;
-  budget: { calls: () => number; output: () => number }; }) {
+  budget: { calls: () => number; input: () => number; output: () => number; unknown: () => number }; }) {
   const { plan, prepared, send, log, budget } = options;
   const { limits } = plan;
   const results: { job: Job; text: string }[] = [];
   for (const job of prepared.jobs) {
     if (budget.calls() >= limits.calls) stop('call_budget');
+    // The output reserve is one fixed value for the whole run. Below it nothing is sent, so no call ever gets a smaller cap.
     if (limits.output - budget.output() < limits.outputReserve) stop('output_budget_next');
-    const request = prepared.requests.get(job.scene.id + ':' + job.method)!;
+    const request = prepared.requests.get(requestKey(job.scene.id, job.method))!;
     // The request is exactly the frozen one. A failure ends the run: nothing is ever sent a second time.
     if (!isDRequest(request.messages)) stop('stage_refused');
+    // What is about to be sent must be the request that was frozen for this scene and method.
+    if (requestSha256(request.messages) !== request.sha256 ||
+        prepared.frozen && job.scene.requestSha256?.[job.method] !== request.sha256) stop('request_hash:' + job.scene.id + ':' + job.method);
     const started = Date.now();
     const reply = await send(request.messages);
     log('results.jsonl', { scene: job.scene.id, group: job.scene.group, method: job.method, repeat: job.repeat, requestSha256: request.sha256,
       elapsedMs: Date.now() - started, model: reply.model, finishReason: reply.finishReason, usage: reply.usage, text: reply.text,
-      actions: request.actions, root: request.root });
+      publicText: publicSpeech(reply.text), actions: request.actions, root: request.root });
+    // Check this response now, the last one included: an unknown usage, a cut-off reply or an overshoot ends the run as incomplete.
+    if (reply.usage.inputTokens === null || reply.usage.outputTokens === null || budget.unknown() > 0) stop('unknown_usage');
+    if (reply.finishReason === 'length') stop('finish_length');
+    if (budget.input() > limits.input || budget.output() > limits.output) stop('over_budget');
     results.push({ job, text: reply.text });
   }
   return results;
@@ -197,6 +273,9 @@ export function mockProxy(model = D_MODEL): ValidationProxy {
 export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan: DPlan; planPath: string; planSha256: string;
   privateRoot: string; directory: string; tree?: string; proxy?: ValidationProxy }) {
   const { mode, plan, privateRoot, directory } = options;
+  // The plan that runs is the file whose hash was approved, whoever calls this.
+  const approved = loadDPlan(options.planPath, options.planSha256);
+  if (JSON.stringify(approved) !== JSON.stringify(plan)) stop('plan_mismatch');
   if (mode === 'live') {
     if (!options.tree || execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim() !== options.tree ||
         execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) stop('tree');
@@ -209,9 +288,9 @@ export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan:
   for (const file of ['usage.jsonl', 'requests.jsonl', 'results.jsonl', 'summary.json'])
     writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
   const log: Log = (file, row) => appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
-  log('requests.jsonl', { mode, plan: { path: options.planPath, sha256: options.planSha256 }, limits: plan.limits, price: D_PRICE,
+  log('requests.jsonl', { mode, plan: { path: options.planPath, sha256: options.planSha256 }, limits: plan.limits, price: D_PRICE, fixedOutputReserve: plan.limits.outputReserve,
     jobs: prepared.jobs.map(j => ({ scene: j.scene.id, method: j.method, repeat: j.repeat,
-      requestSha256: prepared.requests.get(j.scene.id + ':' + j.method)!.sha256 })) });
+      requestSha256: prepared.requests.get(requestKey(j.scene.id, j.method))!.sha256 })) });
   const remote = mode === 'live' ? await openRemoteValidationProxy(root)
     : { proxy: options.proxy ?? mockProxy(), model: D_MODEL, dispose: async () => {} };
   let ledger: ReturnType<typeof createValidationTransport> | undefined;
@@ -231,7 +310,11 @@ export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan:
       if (reply.serviceTier.requested !== 'fast') stop('tier_mismatch');
       return reply;
     };
-    const results = await runDCompare({ plan, prepared, send, log, budget: { calls: () => api.calls, output: () => api.usage.outputTokens } });
+    const results = await runDCompare({ plan, prepared, send, log, budget: { calls: () => api.calls,
+      input: () => api.usage.inputTokens, output: () => api.usage.outputTokens, unknown: () => api.usage.unknownUsage } });
+    // A response that is missing from the books never ends as a complete run. (The transport's own stopped flag also marks an
+    // ordinary budget reached on the last call, so it is not used here; the per-response checks above cover the overshoot.)
+    if (api.usage.unknownUsage) stop('unknown_usage');
     const { table, key } = blindedTable(results, plan.seed);
     writeFileSync(join(root, 'researcher-table.md'), table, { flag: 'wx', mode: 0o600 });
     writeFileSync(join(root, 'key.json'), JSON.stringify(key, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
