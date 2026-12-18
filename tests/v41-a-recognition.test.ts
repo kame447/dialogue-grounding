@@ -14,6 +14,15 @@ type Row = Record<string, any>;
 const [a] = slots;
 const own = { ownAnchors: anchors, ownImage };
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// B/C now also receive the saved point of an existing issue in recognized.gaps (A sends point=null for it).
+// Removing exactly that field must give back the earlier bytes, so nothing else in B/C changed.
+const gapPoint = /,"point":"(?:[^"\\]|\\.)*"(?=,"quoteId")/gu;
+function withoutGapPoint(request: VisualDecisionRequest, point: string): VisualDecisionRequest {
+  const body = request.messages.map(m => typeof m.content === 'string' ? m.content : '').join('');
+  assert.ok(body.includes(`"existingIssueId":"beak","point":${JSON.stringify(point)},"quoteId"`));
+  return { ...request, messages: request.messages.map(m =>
+    typeof m.content === 'string' ? { ...m, content: m.content.replace(gapPoint, '') } : m) };
+}
 const texts = ['鳥に見えるけど、どう？', '鳥かあ、どうだろう。', 'あと、下の角が細くて、まだ続きがあるよ。'];
 const publicTurns = texts.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const, text }));
 const q1 = `q_1_0_${texts[0].length}` as const, q3 = `q_3_0_${texts[2].length}` as const;
@@ -25,7 +34,7 @@ const prior = applyTrialUpdates(applyTrialUpdates(createTrialMemory({ newIssues:
 const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
 const fixture = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [], replies: [],
   naming: [], proposeNamesFor: [], parentCoverage: [], movement: stay, close: 'continue',
-  gaps: [{ existingIssueId: 'beak', quoteId: q3, figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
+  gaps: [{ existingIssueId: 'beak', point: null, quoteId: q3, figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
     ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [q3],
     action: 'hold', origin: 'ai', originQuoteId: null, actual: 'unknown', continueHere: 'yes', benefitElsewhere: 'no' }] };
 const input = { task: '共同命名', publicTurns, own, observationMemo, prior, previousAttention: null };
@@ -73,11 +82,15 @@ test('B and C keep the full history in the original field order and stay byte-id
   }
   assert.deepEqual(stageRows<string>(B.messages, 'evaluate'), ['beak']);
   assert.deepEqual(stageRows<string>(C.messages, 'decide'), ['beak']);
-  // Request digests captured from ffed53b9 with this fixture. Only A changes.
-  assert.equal(sha(B), '4da82afe4b224052cf9156ba4d6ac5ddabb603963c2c06e11f995f1e77d10b67');
-  assert.equal(sha(C), 'b441e5ca0950b8e7b3f5cc9f34f3e25fd482873d0d6aa68d4ce064d170c96469');
+  // Request digests captured from ffed53b9 with this fixture. Apart from the saved point in recognized.gaps, only A changes.
+  assert.equal(sha(withoutGapPoint(B, '鳥の見立て')), '4da82afe4b224052cf9156ba4d6ac5ddabb603963c2c06e11f995f1e77d10b67');
+  assert.equal(sha(withoutGapPoint(C, '鳥の見立て')), 'b441e5ca0950b8e7b3f5cc9f34f3e25fd482873d0d6aa68d4ce064d170c96469');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
-  assert.equal(sha(A), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
+  // dea46729 sent f4f8ad76…; the point contract changes only A's instructions (messages[0]). The rest matches dea46729.
+  assert.notEqual(sha(A), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
+  assert.equal(sha({ ...A, messages: A.messages.slice(1) }), '8da26bdd89a5140aec8a33b29e65c59dfe8933b71d0c3c7288ef51edaa85b5cc');
+  assert.equal(A.messages[0]!.content, prompts.V41_RECOGNITION_INSTRUCTIONS);
+  assert.equal(sha(A), '113482f2a0168bc8d298aeaa96ba984337edd80abd0a62527243fc0646feebf7');
 });
 
 test('v40 recognition and selection requests are unchanged', () => {
@@ -164,8 +177,9 @@ test('requests within the old budget are byte-identical to 3839ea57', () => {
   const B = prepared.decode(JSON.stringify(stagedDecision(prepared.request, response))).evaluation!;
   const C = B.decode(JSON.stringify(stagedDecision(B.request, response))).request!;
   // Captured at 3839ea57 (and ffed53b9) for this scene, where it fit the 36,000-character budget.
-  assert.equal(sha(B.request), 'd80ee7bff156311179e025afe83009363f213ef425676b3cc8a56a43cd123142');
-  assert.equal(sha(C), 'f444db63f71620b852b81c7955150adf7c6e3cb9a0e740d26bc6ea030ad7cd81');
+  const point = memory.issues[0]!.point;
+  assert.equal(sha(withoutGapPoint(B.request, point)), 'd80ee7bff156311179e025afe83009363f213ef425676b3cc8a56a43cd123142');
+  assert.equal(sha(withoutGapPoint(C, point)), 'f444db63f71620b852b81c7955150adf7c6e3cb9a0e740d26bc6ea030ad7cd81');
 });
 
 test('F4: a quote A used from turn 3 of 91 resolves to its public text in A, B and C', () => {

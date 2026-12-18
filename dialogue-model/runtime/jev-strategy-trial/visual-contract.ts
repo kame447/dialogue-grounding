@@ -126,7 +126,8 @@ export type VisualDecision = Readonly<{
     status: 'ok' | 'unavailable';
     inputBudget: InputBudgetReport | null;
     /** These are observed claims and source references, never hidden model reasoning. */
-    gaps: readonly Readonly<{ issueId: string; quoteId: QuoteId; gap?: V41GapKind;
+    /** v41 also records `point`: the issue's normalized point (a new issue's own, or the saved one of an existing issue). */
+    gaps: readonly Readonly<{ issueId: string; quoteId: QuoteId; gap?: V41GapKind; point?: string;
       ownView: string; partnerView: string; discrepancy: string }>[];
     rejectedNaming: readonly Readonly<{ index: number; reason: string }>[];
     references: readonly Readonly<{ quoteId: QuoteId; role: 'target' | 'comparison' | 'other'; figures: readonly FigureId[] }>[];

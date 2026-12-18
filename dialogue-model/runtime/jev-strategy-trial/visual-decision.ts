@@ -18,7 +18,7 @@ import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage
 import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
   V41_TRANSPORT_LIMITS } from './visual-contract.ts';
 import type { V41Evaluation, V41EvaluationTrace, V41SelectionTrace } from './visual-contract.ts';
-import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
+import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_RECOGNITION_SHAPE, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
 import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput, VisualFailure,
   VisualDecisionRequest, VisualSelectionTrace, VisualSummary } from './visual-contract.ts';
 
@@ -95,6 +95,8 @@ const staleReplyQuote = 'invalid_v40_visual_decision:replies_quote_not_current_h
 const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending_proposal_requires_reuse';
 const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
 const conflictingHumanTarget = 'invalid_v40_visual_decision:human_destination_target_conflict';
+const newIssuePointRequired = 'invalid_v41_recognition:new_issue_point_required';
+const existingPointOverwrite = 'invalid_v41_recognition:existing_issue_point_must_be_null';
 const namingContractHints = new Map([
   ['rename_required', '指定した案の対象には別の合意名があります。公開対話でその名前を変える根拠があるなら rename を使ってください。未採用の案の対象訂正も必要なら correctReferent=true を併用し、humanSources の元の quoteId を priorQuoteId に保ちます。対象訂正済みの再確認でも同じ元の ID を使います。'],
   ['referent_correction_required', '指定した対象は元の案の記録と異なります。後の公開発話に対象訂正の根拠があるか確かめ、訂正する場合だけ correctReferent=true にしてください。訂正先の既存名も明示的に変える場合は rename を使います。'],
@@ -107,6 +109,8 @@ const repairHints = new Map([
   [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
   [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
   [conflictingMovementDestination, 'movement の移動先指定が重複しています。通常の新図形なら choose=ai のみ、相手が明示した図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
+  [newIssuePointRequired, 'existingIssueId=null の新規論点には、gaps[].point に判定対象を表す短い中立的な問いを文字列で書いてください（例：双方は同じ図形を指しているか）。状態や結論は point ではなく gap と discrepancy に記します。認定の内容は変えないでください。'],
+  [existingPointOverwrite, 'existingIssueId を指定した既存論点では gaps[].point=null にしてください。既存論点の point は保存済みのものを使い、書き換えません。判定対象が異なるなら、既存論点を使わず existingIssueId=null の新規論点として point を書いてください。認定の内容は変えないでください。'],
   [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
 ]);
 /** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
@@ -135,8 +139,23 @@ function fields(value: Row, shape: Row): Row {
   return Object.fromEntries(Object.keys(shape).map(key => [key, value[key]]));
 }
 
-function recognitionGap(item: unknown) {
-  const gap = fields(row(item), VISUAL_DECISION_SHAPE.gaps[0]);
+/**
+ * v41: the point of a new issue as saved and passed on. NFC, whitespace runs collapsed to one space, trimmed.
+ * A non-string or a point that is empty after normalization is not a point.
+ *
+ * Old and new formats: issues saved before A stated its own point keep the point they were saved with (v41: A's
+ * discrepancy text; older versions: the trigger quote's text). It is never rewritten and is offered to A, B and C as is.
+ * An A response in the old format (no point on a new issue, or any non-null point on an existing issue) no longer
+ * decodes in v41. v40 and earlier neither send nor read point.
+ */
+export function normalizeIssuePoint(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 8000) return null;
+  const point = value.normalize('NFC').replace(/\s+/gu, ' ').trim();
+  return point ? point : null;
+}
+
+function recognitionGap(item: unknown, v41: boolean) {
+  const gap = fields(row(item), v41 ? V41_RECOGNITION_SHAPE.gaps[0] : VISUAL_DECISION_SHAPE.gaps[0]);
   const status = one(gap.status, ['open', 'resolved']);
   const humanLed = one(gap.humanLed, ['none', 'hold', 'carry', 'practical']);
   return { ...gap, status, humanLed, humanLedQuoteId: gap.humanLedQuoteId };
@@ -496,18 +515,24 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       }
       const ownView = text(g.ownView), partnerView = text(g.partnerView), discrepancy = text(g.discrepancy);
       if (![ownView, partnerView, discrepancy].every(s => s.trim())) fail();
+      // v41: an existing issue keeps its saved point (the model sends null); a new issue must state its own point.
+      // This only checks the field. It cannot tell whether an existing ID is being used for a different question.
+      let newPoint: string | null = null;
+      if (v41 && existing && g.point !== null) throw new TypeError(existingPointOverwrite);
+      if (v41 && !existing && (newPoint = normalizeIssuePoint(g.point)) === null) throw new TypeError(newIssuePointRequired);
+      const point = existing?.point ?? newPoint ?? discrepancy;
       const localId: LocalIssueId = `local_${localIssues.length + 1}`;
       const ref = existing ? { kind: 'existing' as const, id: existing.id } : { kind: 'local' as const, id: localId };
       const id = issuePlanId(ref, evidence.throughTurn);
       if (seen.has(id)) fail();
       seen.add(id);
-      const subject: PlanSubject = { id, ref, figures: ids, point: existing?.point ?? discrepancy, evidence: sources,
+      const subject: PlanSubject = { id, ref, figures: ids, point, evidence: sources,
         gap: { origin: gap, quoteId: trigger, aspect, gapLabel },
         ...(!ids.length && { targetUncertain: true }) };
       if (!existing) {
         localIssues.push({ id: localId, quoteId: trigger, candidateKey: null });
         newIssues.push({ id: localId, gap, gapLabel, aspect,
-          quoteId: trigger, evidence: sources, figures: ids.length ? ids : null });
+          quoteId: trigger, evidence: sources, figures: ids.length ? ids : null, ...(v41 && { point }) });
       }
       const actionKind = one(g.action, ['repair_now', 'hold', 'carry', 'practical', 'in_progress', 'resolve']);
       const human = one(g.origin, ['ai', 'human']) === 'human';
@@ -532,7 +557,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       if (!v41) judgments.push({ issueId: id, actual: one(g.actual, ['shared', 'own_only', 'no_gain', 'unknown']),
         continueHere: one(g.continueHere, ['partner_detail', 'new_angle', 'both', 'low', 'unknown']),
         benefitElsewhere: one(g.benefitElsewhere, ['yes', 'no', 'unknown']) });
-      gapTrace.push({ issueId: id, quoteId: trigger, ownView, partnerView, discrepancy, ...(v41 && { gap: kind }) });
+      gapTrace.push({ issueId: id, quoteId: trigger, ...(v41 && { point }), ownView, partnerView, discrepancy, ...(v41 && { gap: kind }) });
     }
     if (root.kind === 'advance' && !subjects.some(s => s.action.kind === 'carry')) root = { kind: 'stay' };
     const carries = subjects.filter(s => s.action.kind === 'carry');
@@ -635,7 +660,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const value = parseResponse(raw);
     const movement = fields(row(value.movement), VISUAL_DECISION_SHAPE.movement);
     one(movement.kind, ['stay', 'human']);
-    const gaps = array(value.gaps).map(recognitionGap);
+    const gaps = array(value.gaps).map(item => recognitionGap(item, v41));
     const neutral = gaps.map(neutralGap);
     const first = decodeDecision({ ...value, movement, gaps: neutral }, v41 ? notSelected : notCalled, v41 ? notEvaluated : undefined);
     const { recognition } = first;
@@ -667,7 +692,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       naming: array(value.naming).flatMap((item, index) => first.trace.rejectedNaming.some(r => r.index === index)
         ? [] : [fields(row(item), VISUAL_DECISION_SHAPE.naming[0])]),
       proposeNamesFor: value.proposeNamesFor, parentCoverage, movement, close: value.close,
-      gaps: gaps.map((gap, index) => ({ ...gap, id: issues[index].subject.id })),
+      // v41: B/C see the same normalized point that is saved (an existing issue's saved point replaces A's null).
+      gaps: gaps.map((gap, index) => ({ ...gap, id: issues[index].subject.id, ...(v41 && { point: issues[index].subject.point }) })),
     };
     const scope = { reasons, decide, revisitCandidates: revisitCandidates.length };
     const evaluate = canRevisit ? revisitCandidates : decide;

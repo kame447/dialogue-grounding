@@ -19,7 +19,7 @@ export function recognize(focus: string, turn: { turn: number; text: string }, g
     references: [{ quoteId, role: 'target', figures: [focus] }],
     observations: [{ figureId: focus, shapeFacts: ['mock'], uncertain: [] }],
     replies: [{ quoteId, kind: 'answer' }], naming: [] as object[], proposeNamesFor: [] as string[],
-    gaps: gap ? [{ existingIssueId, quoteId, figures: [focus], aspect: 'whole', gap: 'explicit',
+    gaps: gap ? [{ existingIssueId, point: existingIssueId === null ? 'mock0' : null, quoteId, figures: [focus], aspect: 'whole', gap: 'explicit',
       ownView: 'mock1', partnerView: 'mock2', discrepancy: 'mock3', evidence: [quoteId],
       status: 'open', humanLed: 'none', humanLedQuoteId: null }] : [],
     movement: { ...stay, quoteId: null }, close: 'continue',
