@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, captureGeneration, readTrialGeneration } from "./generation.ts";
+import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -531,7 +531,7 @@ export function createTrialTurns(
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
         ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(visual && { participantV40: true, visualSummary: visual.summary }),
-        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true }),
+        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true, v41Input: buildV41GenerationInput(visual.trace, prior) }),
         ...(historyLimits && { historyLimits }) } };
   }
 

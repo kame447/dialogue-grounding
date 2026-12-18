@@ -252,13 +252,17 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
 });
 
 test('long material preserves D instructions and examples even when issue evidence is reduced', async () => {
-  const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(1600) + i }));
+  const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(800) + i }));
   const { generation, payload } = await run({ gaps });
-  assert.ok(generation.inputBudget && generation.inputBudget.sentChars <= 16_000);
+  // Evidence and the point are reduced and the reduction is recorded. A's recognition is retained in full: it is D's
+  // input and is restored after the reduction, so the sent size is reported and may exceed the 16,000-char target.
+  assert.ok(generation.inputBudget && generation.inputBudget.sentChars > 0 && generation.inputBudget.changedPathCount > 0);
+  assert.ok(generation.inputBudget.restoredKeys?.includes('論点への指示'));
   assert.equal(payload.論点への指示.length, gaps.length);
-  for (const { 指示 } of payload.論点への指示) {
+  for (const [index, { 指示, 今回の認定 }] of payload.論点への指示.entries()) {
     assert.ok(指示.endsWith(prompts.V41_GENERATION_LINES.hold));
     assert.equal(指示.match(/・人「/gu)?.length, 5);
+    assert.equal(今回の認定.違い, gaps[index].discrepancy);
   }
 });
 
@@ -307,7 +311,9 @@ test('AI carry is subject to intervention, human holds and moves are preserved, 
       assert.deepEqual(human.stages, ['recognition']);
       assert.equal(human.execution.issues[0].action.kind, action);
       assert.deepEqual(human.memory.issues[0].attempts, []);
-      assert.deepEqual(human.payload.論点への指示, []);
+      // v41 D keeps the instruction row for a human-led hold/carry (the v39 branch dropped it).
+      assert.equal(human.payload.論点への指示.length, 1);
+      assert.match(human.payload.論点への指示[0].指示, action === 'hold' ? /判断を置きたいという相手の求め/ : /相手の求めた範囲でこの点を未決のまま残して/);
     }
     // P5 needs a current mismatch, B's can_proceed and a shared target (here A's proposeNamesFor).
     const practical = await run({ gaps: [{ ...gap(), gap: 'explicit', action: 'practical' }], proposeNamesFor: [a] },

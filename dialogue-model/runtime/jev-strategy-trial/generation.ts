@@ -14,6 +14,8 @@ import { fitStructuredInput } from "./input-budget.ts";
 import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
+import type { TrialMemory } from "./memory.ts";
+import type { V41GapKind, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
 import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
@@ -92,17 +94,74 @@ export type GenerationContext = Readonly<{
   /** The visual decision prototype has its own common prompt; existing reception prompts stay pinned. */
   participantV40?: true;
   participantV41?: true;
+  /** v41 only: A's recognition of this turn and the saved earlier ones. Never B's evaluation or C's choice. */
+  v41Input?: V41GenerationInput;
   /** Selected visual findings from the same turn; full rotation/comparison archives are not resent. */
   visualSummary?: Readonly<Record<string, unknown>>;
   historyLimits?: TerraHistoryLimits;
 }>;
+
+/** What D reads of A for one issue at the current turn (A's own words, as observed claims and a source reference). */
+type V41CurrentRecognition = Readonly<{
+  gap: V41GapKind; quoteId: QuoteId; point?: string; ownView: string; partnerView: string; discrepancy: string;
+}>;
+export type V41GenerationInput = Readonly<{
+  /** Recognition of this turn by issue ID. */
+  current: Readonly<Record<string, V41CurrentRecognition>>;
+  /** The latest recognition saved before this turn by issue ID, kept apart from the current one. */
+  past: Readonly<Record<string, V41SavedRecognition>>;
+  initiative?: V41Initiative;
+}>;
+
+/** Take only A's recognition, A's initiative and the saved recognitions. Nothing of B or C is read. */
+export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: Pick<TrialMemory, "issues">): V41GenerationInput {
+  const current: Record<string, V41CurrentRecognition> = {};
+  for (const row of trace.gaps) {
+    if (!row.gap) continue;
+    const { point } = row as { point?: unknown };
+    current[row.issueId] = { gap: row.gap, quoteId: row.quoteId, ...(typeof point === "string" && point.trim() && { point }),
+      ownView: row.ownView, partnerView: row.partnerView, discrepancy: row.discrepancy };
+  }
+  const past: Record<string, V41SavedRecognition> = {};
+  for (const issue of prior.issues) if (issue.latestRecognition) past[issue.id] = issue.latestRecognition;
+  return { current, past, ...(trace.initiative && { initiative: trace.initiative }) };
+}
+
+const v41GapLabel = {
+  explicit: "ずれあり（食い違いを確認できている）",
+  suspected: "ずれの疑い（具体的な根拠から疑われている）",
+  undetermined: "判断未確定（一致か食い違いかをまだ判断できない。ずれの認定ではない）",
+} satisfies Record<V41GapKind, string>;
+const v41InitiativeLabel = {
+  ai: "AIが今の作業を進めている",
+  human: "相手が今の作業を進めている",
+  joint: "双方が提案し合って今の作業を進めている",
+} as const;
+
+function v41CurrentView(input: V41GenerationInput | undefined, id: string) {
+  const row = input?.current[id];
+  return row && { 状態: v41GapLabel[row.gap], 自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy, 根拠の引用: row.quoteId };
+}
+
+function v41PastView(input: V41GenerationInput | undefined, id: string, evidence: EvidenceTable) {
+  const row = input?.past[id];
+  return row && {
+    手番: row.turn, 状態: v41GapLabel[row.gap], 記録時点の扱い: row.status === "resolved" ? "解消済み" : "未解決", 対象: row.figures,
+    自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy,
+    根拠: row.evidence.map(quoteId => evidence.quotes[quoteId]).filter(quote => quote !== undefined),
+  };
+}
+
 export type TerraGenerationRequest = Readonly<{
   messages: readonly RequestMessage[];
   permittedNameFigures: readonly FigureId[];
   requiredNameFigures: readonly FigureId[];
   practicalNameFigures: readonly FigureId[];
   /** Request-only reduction of unusually large selected evidence; durable memory stays intact. */
-  inputBudget?: InputBudgetReport;
+  inputBudget?: InputBudgetReport & Readonly<{
+    /** v41 only: top-level material that was restored in full after the reduction (instructions, recognitions, duties). */
+    restoredKeys?: readonly string[];
+  }>;
   historyWindow?: Readonly<Omit<ReturnType<typeof windowTerraHistory>, "messages" | "restoredQuotes"> & {
     restoredQuoteIds: readonly QuoteId[];
   }>;
@@ -214,8 +273,9 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 }
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
-  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context) {
-  if (v38?.participantV39 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
+  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false) {
+  // v41 keeps the instruction row for these: D must still be told what the partner asked or what resolved.
+  if (v38?.participantV39 && !v41 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human")) return [];
   let instruction: string;
   let reason: string | undefined;
@@ -256,7 +316,9 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
       if (v38?.participantV39) instruction += "\n保留する点には追加の特徴や質問を足さないでください。";
       break;
     case "carry":
-      instruction = v38?.participantV39
+      instruction = v41 && action.origin.kind === "human"
+        ? "相手の求めた範囲でこの点を未決のまま残してください。"
+        : v38?.participantV39
         ? "この点の修復を続ける負担を避けて課題を進めるため、判断を確定しないまま別の図形や論点に取り組んでください。保留することや後で戻る予定を宣言する必要はありません。"
         : v38
         ? (action.requestedHold || action.origin.kind === "human" ? "相手の求めた範囲でこの点を未決のまま残してください。" :
@@ -337,6 +399,10 @@ export function captureGeneration(
   const adoptionFigures = hasHumanAdoption ? available.filter(id =>
     !context.v38 || adoptionChoices.some(choice => !choice.source?.figureId || id === choice.source.figureId)) : [];
   const participantV39 = context.v38?.participantV39 === true || context.participantV40 === true;
+  // v41 shares the v39 branches, which drop the partner's direct questions, the close and the task premise.
+  // Those inputs are restored only for v41 so that the v39/v40 request bytes stay unchanged.
+  const v41 = context.participantV41 === true;
+  const v41Input = v41 ? context.v41Input : undefined;
   const agreementInstruction = (mode: AgreementMode) => participantV39
     ? (mode === "practical" ? "細部の見え方の違いを残しても、" : "") +
       "同じ図形の呼び名として受け入れられるなら、会話に沿って自然に採用してください。採用を見送っても構いません。"
@@ -423,37 +489,64 @@ export function captureGeneration(
     execution.requestDirection.kind === "advance" && execution.requestDirection.requestedWork.kind === "human_selects_next"
       ? "次の作業は相手が自分で選ぶという求めを受け止めてください。"
       : "移るという相手の求めを受け止め、行き先を決めつけずに確認してください。";
-  const finishing = participantV39 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
+  const finishing = participantV39 && !v41 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
   const directive = (issue: ExecutedIssue) => {
-    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38);
-    if (!context.participantV41) return rows;
-    const { action } = issue;
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41);
+    if (!v41) return rows;
+    const { action, subject } = issue;
     const extra = action.kind === "repair_now" || action.kind === "practical" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "ai"
       ? V41_GENERATION_LINES[action.kind] : null;
-    return extra ? rows.map(row => ({ ...row, 指示: row.指示 + "\n" + extra })) : rows;
+    // The point and this turn's recognition travel in separate fields, so the recognition is not folded into the point.
+    const recognized = v41CurrentView(v41Input, subject.id);
+    const point = v41Input?.current[subject.id]?.point;
+    return rows.map(row => ({ ...row, ...(extra && { 指示: row.指示 + "\n" + extra }),
+      ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }) }));
   };
+  const v41Direction = (() => {
+    const direction = execution.requestDirection;
+    if (!v41 || direction.kind !== "advance" && direction.kind !== "close") return undefined;
+    const quote = evidence.quotes[direction.quoteId];
+    if (direction.kind === "close") return { 依頼者: "相手", 求め: "課題を終えたいという相手の意向", 公開根拠: quote };
+    const work = direction.requestedWork;
+    return { 依頼者: "相手", 公開根拠: quote,
+      求め: work.kind === "delegate_to_ai" ? "次の作業の選択をAIに任せる（任された後の作業はAIが主導する）"
+        : work.kind === "human_selects_next" ? "次の作業は相手が自分で選ぶ（相手が主導する）"
+        : work.kind === "specified" ? "相手が次の作業を指定した（行き先は「次の作業」を参照）"
+        : "相手が別の作業へ移るよう求めた（行き先は未指定）" };
+  })();
+  const v41Initiative = v41Input?.initiative && v41Input.initiative.lead !== "unknown" ? {
+    認定: v41InitiativeLabel[v41Input.initiative.lead],
+    公開根拠: v41Input.initiative.quoteIds.map(id => evidence.quotes[id]).filter(quote => quote !== undefined),
+  } : undefined;
+  // For a return to an earlier issue, the earlier recognition and this turn's recognition (if any) are separate fields.
+  const v41Destination = v41 && destination?.kind === "issue" && destinationSubject ? {
+    ...(v41PastView(v41Input, destinationSubject.id, evidence) && { 過去の認定: v41PastView(v41Input, destinationSubject.id, evidence) }),
+    ...(v41CurrentView(v41Input, destinationSubject.id) && { 今回の認定: v41CurrentView(v41Input, destinationSubject.id) }),
+  } : undefined;
   const makePayload = (history: readonly PublicTurn[] | undefined) => ({
-    課題: participantV39 ? undefined : context.task,
+    課題: participantV39 && !v41 ? undefined : context.task,
     公開履歴: history,
     自側の観察: context.participantV40 ? context.visualSummary : context.observationMemo.figures.map(({ id, holistic, analytic, unknowns, reobservations, rotation }) =>
       ({ id, holistic, analytic, unknowns, reobservations, rotation })),
     自側の比較: context.participantV40 ? undefined : comparison,
     合意済みの名前: availableNames,
-    直接の返答: participantV39 ? undefined : execution.replies.map(({ quoteId, kind }) => ({
+    直接の返答: participantV39 && !v41 ? undefined : execution.replies.map(({ quoteId, kind }) => ({
       公開の問い: evidence.quotes[quoteId],
       指示: kind === "answer" ? "先に分かる範囲で直接答える。" :
         kind === "clarify" ? "何を聞いているかを一つに絞って確認する。" : "実際の発話に沿って自然に応じる。",
     })),
+    作業の主導: v41Initiative,
+    移行の依頼: v41Direction,
     論点への指示: activeIssues.flatMap(directive),
     次の作業: approach || participantV39 && destination ? {
       指示: context.participantV41 && root.kind === "revisit" ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
-      行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
+      行き先: destination ? { ...targetView(destination, evidence, destinationSubject), ...v41Destination } : undefined,
       実際に着いた後の作業: !participantV39 && arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
     着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? directive(arrival.issue) : undefined,
     独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? directive(arrival.issue) : undefined,
-    進行の確認: !participantV39 && execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
+    進行の確認: (!participantV39 || v41) && execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
     名前への指示: namingActions,
     ...(adoptionFigures.length > 0 && { 相手の案の採用: {
       対象の候補: adoptionFigures,
@@ -481,6 +574,9 @@ export function captureGeneration(
     context.publicTurns.reduce((total, turn) => total + turn.text.length, 0) > limits.maxChars);
   const quoteIds = [
     ...(participantV39 && root.kind === "revisit" ? destinationSubject?.evidence ?? [] : []),
+    ...(v41 ? [...(destinationSubject ? v41Input?.past[destinationSubject.id]?.evidence ?? [] : []),
+      ...(v41Input?.initiative?.quoteIds ?? []),
+      ...(execution.requestDirection.kind === "advance" || execution.requestDirection.kind === "close" ? [execution.requestDirection.quoteId] : [])] : []),
     ...execution.replies.map(duty => duty.quoteId),
     ...activeIssues.flatMap(({ subject, action }) => [
       ...subject.evidence,
@@ -495,9 +591,14 @@ export function captureGeneration(
   const fixedPayload = makePayload(useWindow ? undefined : context.publicTurns);
   const directiveKeys = ["論点への指示", "着地後に扱う論点への指示", "独立に扱う論点への指示"] as const;
   const oversized = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000;
+  // v41 never loses these: what D must do, who it concerns and what A recognized, whom to answer, and how to end.
+  const v41Whole = ["課題", "直接の返答", "進行の確認", "終わり方", "作業の主導", "移行の依頼"] as const;
+  const directiveRows = (key: typeof directiveKeys[number]) => (fixedPayload[key] as readonly Record<string, unknown>[] | undefined)?.map(
+    ({ 対象, 指示, 今回の認定 }) => ({ 対象, 指示, 今回の認定 }));
+  const nextWork = { 指示: fixedPayload.次の作業?.指示, ...(v41Destination && { 行き先: v41Destination }) };
   const reserve = context.participantV41 && oversized ? JSON.stringify({
-    ...Object.fromEntries(directiveKeys.map(key => [key, fixedPayload[key]?.map(({ 対象, 指示 }) => ({ 対象, 指示 }))])),
-    次の作業: { 指示: fixedPayload.次の作業?.指示 },
+    ...Object.fromEntries(directiveKeys.map(key => [key, directiveRows(key)])),
+    次の作業: nextWork,
   }).length : 0;
   // Selected evidence can contain a very long old utterance even after the history window was bounded.
   // Bound this second path too, while retaining the current exchange and the externally selected actions.
@@ -509,16 +610,26 @@ export function captureGeneration(
         issues: activeIssues.map(({ subject, action }) => ({ figures: subject.figures, action })),
         naming: execution.naming },
     }, { maxChars: Math.max(1024, 16_000 - reserve), focusText: quoteIds.join(" "),
-      preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前"] }) : null;
+      preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前", ...(v41 ? v41Whole : [])] }) : null;
   const projected = materialBudget ? JSON.parse(materialBudget.state) : fixedPayload;
+  const restoredKeys: string[] = [];
   if (context.participantV41 && materialBudget?.report) {
-    // Evidence can be excerpted, but D must receive the complete instruction for each executed action.
+    // Evidence can be excerpted, but D must receive the complete instruction, recognition and duty for each executed action.
     for (const key of directiveKeys) {
-      const rows = fixedPayload[key];
-      if (rows?.length) projected[key] = rows.map(({ 対象, 指示 }, i) => ({ ...projected[key]?.[i], 対象, 指示 }));
+      const rows = fixedPayload[key] as readonly Record<string, unknown>[] | undefined;
+      if (!rows?.length) continue;
+      projected[key] = rows.map(({ 対象, 指示, 今回の認定 }, i) => ({ ...projected[key]?.[i], 対象, 指示, 今回の認定 }));
+      restoredKeys.push(key);
     }
     if (fixedPayload.次の作業?.指示) {
-      projected.次の作業 = { ...projected.次の作業, 指示: fixedPayload.次の作業.指示 };
+      projected.次の作業 = { ...projected.次の作業, 指示: fixedPayload.次の作業.指示, ...(v41Destination && {
+        行き先: { ...projected.次の作業?.行き先, ...v41Destination } }) };
+      restoredKeys.push("次の作業");
+    }
+    for (const key of v41Whole) {
+      if (fixedPayload[key] === undefined) continue;
+      projected[key] = fixedPayload[key];
+      restoredKeys.push(key);
     }
   }
   const material = splitTerraFixedMaterial(projected);
@@ -549,7 +660,7 @@ export function captureGeneration(
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
     ...(materialBudget?.report && { inputBudget: context.participantV41
-      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length } : materialBudget.report }),
+      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length, restoredKeys } : materialBudget.report }),
     ...(historyWindow && { historyWindow }),
     messages: [
       { role: "system", content: context.participantV41 ? V41_PARTICIPANT_INSTRUCTIONS :
