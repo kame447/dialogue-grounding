@@ -36,7 +36,8 @@ function gap(index: number, kind: string, existingIssueId: string | null = null,
     status: 'open', humanLed: 'none', humanLedQuoteId: null };
 }
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
-  replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay, close: 'continue' };
+  replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay,
+  initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue' };
 const material = (request: Pick<VisualDecisionRequest, 'messages'>) =>
   Object.assign({}, ...request.messages.filter(m => typeof m.content === 'string' && m.content.startsWith('{'))
     .map(m => JSON.parse(m.content as string)));
@@ -272,7 +273,8 @@ test('putting back the 1218996a B and C parts restores the 1218996a request byte
     gap: 'undetermined', ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [q3],
     action: 'hold', origin: 'ai', originQuoteId: null, actual: 'unknown', continueHere: 'yes', benefitElsewhere: 'no' }] };
   const A = prepareVisualDecision({ task: '共同命名', publicTurns, own, observationMemo, prior, previousAttention: null, participantV41: true });
-  assert.equal(sha(A.request), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
+  // A gained only the initiative line and field (tests/v41-a-recognition.test.ts proves the removal restores f4f8ad76…).
+  assert.equal(sha(A.request), 'afb43caebb4491234cbd0198fb874892676740a25147720e0b64541e4f46ad8d');
   const evaluated = A.decode(JSON.stringify(stagedDecision(A.request, fixture))).evaluation!;
   const B = structuredClone(evaluated.request) as Row;
   const C = structuredClone(evaluated.decode(JSON.stringify({ evaluations: [{ id: 'beak', ...evaluation, transition: 'unknown' }] })).request) as Row;

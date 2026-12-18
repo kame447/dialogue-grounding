@@ -83,7 +83,8 @@ function caseMaterial(c: RealCase, turns: ReturnType<typeof publicPrefix>) {
     gaps: [{ existingIssueId: issue.id, quoteId: q(c.cutoff), figures: now.figures, correctReferent: false, aspect: 'whole', gap: now.gap,
       ownView: now.ownView, partnerView: now.partnerView, discrepancy: now.discrepancy, evidence: now.evidenceTurns.map(q),
       status: now.status, humanLed: 'none', humanLedQuoteId: null }],
-    movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null }, close: 'continue',
+    movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null },
+    initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue',
   };
   return { prior, response };
 }

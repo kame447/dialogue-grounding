@@ -31,7 +31,8 @@ const quote = (turns: readonly Turn[], turn: number) => `q_${turn}_0_${turns[tur
 const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
 function response(gaps: Row[]): Row {
   return { target: { figures: [left], center: left, comparisonFigures: [] }, references: [], observations: [], replies: [],
-    naming: [], proposeNamesFor: [], parentCoverage: [], gaps, movement: stay, close: 'continue' };
+    naming: [], proposeNamesFor: [], parentCoverage: [], gaps, movement: stay,
+    initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue' };
 }
 function gap(turns: readonly Turn[], now: number, kind: V41GapKind, views: [string, string, string],
   { issue = 'tip' as string | null, figures = [left] as readonly string[], correctReferent = false, evidence = [] as number[] } = {}): Row {

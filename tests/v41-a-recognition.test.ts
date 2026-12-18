@@ -78,7 +78,36 @@ test('B and C keep the full history in the original field order; only the B six-
   assert.equal(sha(B), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
   assert.equal(sha(C), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
-  assert.equal(sha(A), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
+  // The C commit adds A's initiative line and shape field; removing exactly those restores the 71c6f32b A bytes.
+  assert.equal(sha(A), 'afb43caebb4491234cbd0198fb874892676740a25147720e0b64541e4f46ad8d');
+  assert.equal(sha(withoutInitiative(A)), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
+});
+
+/** The A request as 71c6f32b built it: without the initiative instruction line and the initiative shape field. */
+function withoutInitiative(request: Pick<VisualDecisionRequest, 'messages'>) {
+  const [system, ...rest] = request.messages;
+  const line = '\n' + prompts.V41_INITIATIVE_RECOGNITION;
+  const field = '"initiative":' + JSON.stringify(prompts.V41_RECOGNITION_SHAPE.initiative) + ',';
+  const content = system.content as string;
+  assert.equal(content.split(line).length, 2);
+  assert.equal(content.split(field).length, 2);
+  return { ...request, messages: [{ ...system, content: content.replace(line, '').replace(field, '') }, ...rest] };
+}
+
+test('A recognizes the current initiative with public evidence; only unknown may omit it', () => {
+  const A = prepareVisualDecision({ ...input, participantV41: true });
+  const answer = (initiative: unknown) => JSON.stringify({ ...stagedDecision(A.request, fixture), initiative });
+  const decoded = A.decode(answer({ lead: 'human', quoteIds: [q3, q3] }));
+  assert.deepEqual(decoded.decision.trace.initiative, { lead: 'human', quoteIds: [q3] });
+  assert.deepEqual(A.decode(answer({ lead: 'unknown', quoteIds: [] })).decision.trace.initiative, { lead: 'unknown', quoteIds: [] });
+  for (const bad of [undefined, { lead: 'ai', quoteIds: [] }, { lead: 'speaker', quoteIds: [q3] }, { lead: 'joint', quoteIds: ['q_9_0_1'] }]) {
+    assert.throws(() => A.decode(answer(bad)), TypeError);
+  }
+  const error = (() => { try { A.decode(answer({ lead: 'ai', quoteIds: [] })); } catch (e) { return e; } })();
+  assert.equal((error as Error).message, 'invalid_v41_recognition:initiative_evidence_required');
+  // The initiative is A's recognition only: B gets no initiative, and it is not a movement or a turn-taking field.
+  assert.doesNotMatch(JSON.stringify(decoded.evaluation!.request.messages.slice(1)), /initiative/u);
+  assert.equal(decoded.decision.selected.plan.root.kind, 'stay');
 });
 
 test('v40 recognition and selection requests are unchanged', () => {

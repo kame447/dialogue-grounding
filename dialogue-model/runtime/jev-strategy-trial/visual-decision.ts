@@ -17,7 +17,7 @@ import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
   V41_TRANSPORT_LIMITS } from './visual-contract.ts';
-import type { V41Evaluation, V41EvaluationTrace, V41GapKind, V41PriorBasis, V41PriorRecognition, V41SelectionTrace } from './visual-contract.ts';
+import type { V41Evaluation, V41EvaluationTrace, V41GapKind, V41Initiative, V41PriorBasis, V41PriorRecognition, V41SelectionTrace } from './visual-contract.ts';
 import type { SavedEvaluation, TrialMemory } from './memory.ts';
 import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
 import type { PreparedVisualDecision, PreparedVisualSelection, VisualDecision, VisualDecisionInput, VisualFailure,
@@ -97,6 +97,7 @@ const duplicatePendingProposal = 'invalid_v40_visual_decision:referenced_pending
 const conflictingMovementDestination = 'invalid_v40_visual_decision:movement_destination_not_exclusive';
 const conflictingHumanTarget = 'invalid_v40_visual_decision:human_destination_target_conflict';
 const evaluationOutsideAllowed = 'invalid_v41_evaluation:value_not_allowed';
+const initiativeEvidenceRequired = 'invalid_v41_recognition:initiative_evidence_required';
 const namingContractHints = new Map([
   ['rename_required', '指定した案の対象には別の合意名があります。公開対話でその名前を変える根拠があるなら rename を使ってください。未採用の案の対象訂正も必要なら correctReferent=true を併用し、humanSources の元の quoteId を priorQuoteId に保ちます。対象訂正済みの再確認でも同じ元の ID を使います。'],
   ['referent_correction_required', '指定した対象は元の案の記録と異なります。後の公開発話に対象訂正の根拠があるか確かめ、訂正する場合だけ correctReferent=true にしてください。訂正先の既存名も明示的に変える場合は rename を使います。'],
@@ -109,6 +110,7 @@ const repairHints = new Map([
   [staleReplyQuote, 'replies[].quoteId に過去の発話が指定されています。currentHuman にある今回の訂正・質問の引用IDを指定してください。元の命名提案のIDは naming[].priorQuoteId に入れます。対象や名称の正しい判断は保ってください。'],
   [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
   [conflictingMovementDestination, 'movement の移動先指定が重複しています。通常の新図形なら choose=ai のみ、相手が明示した図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
+  [initiativeEvidenceRequired, 'initiative の lead が ai・human・joint の場合は、その根拠となる公開引用IDを quoteIds に一つ以上挙げてください。根拠が足りなければ lead=unknown、quoteIds=[] にしてください。他の認定は変えないでください。'],
   [evaluationOutsideAllowed, 'progress と transition は、priorRecognitions の同じ論点 ID の行にある allowed の値だけから選んでください。allowed に値が一つしかなければ、その値を使ってください。'],
   [conflictingHumanTarget, '今回の人の発話のtarget参照と、人間主導の移動先が同じ一図形なのに、target.centerが一致していません。targetは今回の発話を理解した時点の対象です。人が今回選んだ新しい対象へ更新し、previousAttentionをそのままコピーしないでください。本当に複数対象を比較しているなら、その根拠に沿って今回のreferencesも複数対象として整合させてください。'],
 ]);
@@ -413,6 +415,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     if (source === 'replies') throw new TypeError(staleReplyQuote);
     return fail();
   }
+  /** v41 A: who leads the current work, with public evidence. Only lead=unknown may come without a quote. */
+  function readInitiative(value: unknown): V41Initiative {
+    const r = row(value);
+    const lead = one(r.lead, ['ai', 'human', 'joint', 'unknown']);
+    const quoteIds = unique(array(r.quoteIds).map(q => quote(q)));
+    if (lead !== 'unknown' && !quoteIds.length) throw new TypeError(initiativeEvidenceRequired);
+    return { lead, quoteIds };
+  }
   function empty(summary: VisualSummary, status: 'ok' | 'unavailable'): VisualDecision {
     const recognition: RecognizedPrestage = { status: 'ok', evidence, relations: { status: 'ok', assessed: [], quoteLinks: [] },
       attention: { mode: 'undetermined', figures: [], center: null }, referents: { status: 'recorded', throughTurn: evidence.throughTurn, values: {}, unknown: [] },
@@ -431,7 +441,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       assessmentStatus: 'unavailable', omittedEvidence: !!budget.report }, 'unavailable');
     return { ...decision, trace: { ...decision.trace, fallbackReason: reason } };
   }
-  function decodeDecision(value: Row, selection: VisualSelectionTrace | V41SelectionTrace, evaluation?: V41EvaluationTrace): VisualDecision {
+  function decodeDecision(value: Row, selection: VisualSelectionTrace | V41SelectionTrace, evaluation?: V41EvaluationTrace,
+    initiative?: V41Initiative): VisualDecision {
     const target = row(value.target);
     const targetFigures = figureList(target.figures), comparisonFigures = figureList(target.comparisonFigures);
     const center = target.center === null ? null : figure(target.center);
@@ -654,7 +665,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     return { targetCorrections, recognition, selected: { plan, frame: 'visual', branch: subjects.length ? 'gap' : 'ordinary', inactive: [] },
       summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
       trace: { version, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
-        rejectedNaming: decodedNaming.rejected, references, ...(evaluation && { evaluation }), selection } };
+        rejectedNaming: decodedNaming.rejected, references, ...(initiative && { initiative }), ...(evaluation && { evaluation }), selection } };
   }
   function textRequest(recognized: Row, targets: Row, evaluations?: readonly V41Evaluation[]): VisualDecisionRequest {
     const { task, currentHuman, latestAi, publicTurns, issues, naming, evidence } = downstream;
@@ -684,7 +695,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     one(movement.kind, ['stay', 'human']);
     const gaps = array(value.gaps).map(recognitionGap);
     const neutral = gaps.map(neutralGap);
-    const first = decodeDecision({ ...value, movement, gaps: neutral }, v41 ? notSelected : notCalled, v41 ? notEvaluated : undefined);
+    const initiative = v41 ? readInitiative(value.initiative) : undefined;
+    const first = decodeDecision({ ...value, movement, gaps: neutral }, v41 ? notSelected : notCalled, v41 ? notEvaluated : undefined,
+      initiative);
     const { recognition } = first;
     if (recognition.status !== 'ok') return fail();
     const { issues } = first.selected.plan;
@@ -748,7 +761,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
           return { ...gap, action: h.action, ...('actual' in h && { actual: h.actual, continueHere: h.continueHere,
             benefitElsewhere: h.benefitElsewhere }) };
         });
-        return decodeDecision({ ...value, movement: useSelected ? selected : movement, gaps: merged }, selection, evaluation);
+        return decodeDecision({ ...value, movement: useSelected ? selected : movement, gaps: merged }, selection, evaluation, initiative);
       }
       return { decision, request, decode: decodeSelection,
         unavailable: fallbackReason => ({ ...decision, trace: { ...decision.trace,

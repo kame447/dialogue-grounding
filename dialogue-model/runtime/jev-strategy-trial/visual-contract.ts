@@ -70,6 +70,11 @@ export type V41PriorRecognition = Readonly<{
   now: V41GapKind | 'not_recognized';
   allowed: Readonly<{ progress: readonly V41Evaluation['progress'][]; transition: readonly V41Evaluation['transition'][] }>;
 }>;
+/**
+ * A's recognition of who leads the current work, with its public evidence. It is not a fixed participant role, the last
+ * speaker or the turn order, and it is kept apart from a delegated or requested move (movement).
+ */
+export type V41Initiative = Readonly<{ lead: 'ai' | 'human' | 'joint' | 'unknown'; quoteIds: readonly QuoteId[] }>;
 export type V41EvaluationTrace = Readonly<{
   version: typeof V41_EVALUATION_VERSION;
   status: 'not_called' | 'ok' | 'unavailable';
@@ -158,6 +163,8 @@ export type VisualDecision = Readonly<{
       ownView: string; partnerView: string; discrepancy: string }>[];
     rejectedNaming: readonly Readonly<{ index: number; reason: string }>[];
     references: readonly Readonly<{ quoteId: QuoteId; role: 'target' | 'comparison' | 'other'; figures: readonly FigureId[] }>[];
+    /** v41 only: A's initiative recognition. */
+    initiative?: V41Initiative;
     evaluation?: V41EvaluationTrace;
     selection: VisualSelectionTrace | V41SelectionTrace;
     fallbackReason?: VisualFailure;

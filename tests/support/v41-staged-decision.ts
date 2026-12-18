@@ -37,6 +37,7 @@ export function stagedDecision(request: Pick<VisualDecisionRequest, 'stage' | 'm
       ({ id, ...(assess ? assess(id, i) : withinAllowed(evaluation, allowed.get(id))) })) };
   }
   const result = splitV40(request, fixture);
-  if (request.stage === 'recognition') return result;
+  // A's initiative recognition (v41 C commit): fixtures without one answer unknown with no quote.
+  if (request.stage === 'recognition') return { initiative: { lead: 'unknown', quoteIds: [] }, ...result } as Fixture;
   return { ...result, handling: (result.handling as Fixture[]).map(({ id, action }) => ({ id, action })) };
 }

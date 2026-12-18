@@ -144,7 +144,8 @@ async function setup(order = 0, explicit = true) {
           replies: proposal ? [] : [{ quoteId, kind: 'answer' }],
           naming: proposal ? [{ kind: 'propose', quoteId, name: named, figureId, priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false }] : [],
           proposeNamesFor: [], gaps: [],
-          movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null }, close: 'continue' });
+          movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null },
+          initiative: { lead: 'human', quoteIds: [quoteId] }, close: 'continue' });
       } else if (service?.phase === 'generation') text = reply;
       else if (service?.phase === 'final_submission') {
         const material = JSON.parse(payload.messages[1].content);

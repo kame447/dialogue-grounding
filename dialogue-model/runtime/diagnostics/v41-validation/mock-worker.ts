@@ -22,7 +22,7 @@ export function recognize(focus: string, turn: { turn: number; text: string }, g
     gaps: gap ? [{ existingIssueId, quoteId, figures: [focus], aspect: 'whole', gap: 'explicit',
       ownView: 'mock1', partnerView: 'mock2', discrepancy: 'mock3', evidence: [quoteId],
       status: 'open', humanLed: 'none', humanLedQuoteId: null }] : [],
-    movement: { ...stay, quoteId: null }, close: 'continue',
+    movement: { ...stay, quoteId: null }, initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue',
   };
 }
 

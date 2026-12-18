@@ -211,8 +211,12 @@ export const V41_RECOGNITION_SHAPE = {
     evidence: ['public quote ID'], status: 'open|resolved', humanLed: 'none|hold|carry|practical', humanLedQuoteId: null }],
   movement: { kind: 'stay|human', figureId: null, issueId: null,
     aspect: null, choose: 'none|ai|human', quoteId: null },
+  initiative: { lead: 'ai|human|joint|unknown', quoteIds: ['public quote ID'] },
   close: 'continue|consult|acknowledge_human',
 } as const;
+
+/** The one A line for the current work's initiative (C uses it as material for P2/P4). */
+export const V41_INITIATIVE_RECOGNITION = 'initiative は、今の作業（いま扱っている図形・論点のやり取り）を主に進めているのが誰かを公開対話から認定する。ai はAIが対象や話題を切り出して進めている、human は相手が進めている、joint は双方が提案し合って進めている、根拠が足りなければ unknown。固定的な参加者の役割、直前の話者、発話の順番では決めない。次の作業の選択を任されたことや移行を求められたことは movement に記し、initiative には今の作業の主導者だけを記す。quoteIds にはその根拠の公開引用IDを挙げ、unknown なら [] でよい。';
 
 export const V41_RECOGNITION_INSTRUCTIONS = [
   shared, incomplete, ordinary, rename, privateMaterial,
@@ -240,6 +244,7 @@ export const V41_RECOGNITION_INSTRUCTIONS = [
   '人が主導した保留・移行は humanLed とその公開引用で記す。',
   'movement の human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。',
   'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。stay は移動先なしでよい。',
+  V41_INITIATIVE_RECOGNITION,
   jsonOnly, JSON.stringify(V41_RECOGNITION_SHAPE),
 ].join('\n');
 
