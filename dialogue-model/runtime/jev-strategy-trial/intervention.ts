@@ -45,8 +45,9 @@ export const WAITS_FOR_PARTNER: ReadonlySet<string> = new Set(["repair_now", "re
 
 /**
  * Apply only the preselected condition-specific alternatives. The root is the common anchor for all carries.
- * v41 (`v41` set): an AI move whose AI carries were all refused is removed even when a human-led carry remains, and the
- * executed plan is checked so that no AI move survives next to work that waits for the partner.
+ * v41 (`v41` set): an AI-led move whose AI carries were all refused is removed. After a handover ("次お願い") the move to
+ * the next work is AI-led as well; only the move is removed, and the partner's request stays in `requestDirection`.
+ * The executed plan is checked so that no AI-led move survives next to work that waits for the partner.
  */
 export function projectExecution(plan: TrialPlan, strategy: Strategy, v41?: V41Projection): ProjectedExecution {
   const changes: InterventionChange[] = [];
@@ -80,9 +81,11 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy, v41?: V41P
   // A return with AI carries must not move after those carries have all been projected away.
   // A standalone return and a partner's requested move do not depend on an AI carry.
   const removedRevisitCarry = plan.root.kind === "revisit" && changes.some(change => change.from === "carry");
-  // v41: a human-led carry does not keep an AI move alive after every AI carry was refused.
-  const removedAiMove = !!v41 && (plan.root.kind === "advance" || plan.root.kind === "revisit") &&
-    changes.some(change => change.from === "carry") &&
+  // v41: a move that depended on refused AI carries is removed; the partner's explicit request is never a refused carry.
+  const { direction } = plan.requests;
+  const handedOver = direction.kind === "advance" && direction.requestedWork.kind === "delegate_to_ai";
+  const aiLedMove = (root: PlanRoot) => root.kind === "advance" || root.kind === "revisit" || root.kind === "human" && handedOver;
+  const removedAiMove = !!v41 && aiLedMove(plan.root) && changes.some(change => change.from === "carry") &&
     !issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
   const root: PlanRoot = (plan.root.kind === "advance" || removedRevisitCarry) && !carrySurvived || removedAiMove
     ? { kind: "stay" } : plan.root;
@@ -98,8 +101,11 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy, v41?: V41P
       changes.push({ issueId: subject.id, from: "hold", to: "without_arrival", dependency });
     }
   }
-  if (v41 && (root.kind === "advance" || root.kind === "revisit") && (root.kind === "advance" && !carrySurvived ||
-      [...issues, ...arrival?.kind === "issue" ? [arrival.issue] : []].some(({ action }) => WAITS_FOR_PARTNER.has(action.kind)))) {
+  const aiWaits = (action: ExecutedIssueAction) => WAITS_FOR_PARTNER.has(action.kind) &&
+    !(action.kind === "hold" && action.origin.kind === "human");
+  if (v41 && ((root.kind === "advance" || root.kind === "revisit") && (root.kind === "advance" && !carrySurvived ||
+      [...issues, ...arrival?.kind === "issue" ? [arrival.issue] : []].some(({ action }) => WAITS_FOR_PARTNER.has(action.kind))) ||
+      root.kind === "human" && handedOver && issues.some(({ action }) => aiWaits(action)))) {
     throw new TypeError("invalid_v41_execution");
   }
   return {

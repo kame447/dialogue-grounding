@@ -959,7 +959,8 @@ function issueRows(plan: TrialPlan, projection: ProjectedExecution): V39IssueRow
     executed: ProjectedExecution['execution']['issues'][number] | undefined): V39IssueRow {
     const actual = executed?.action;
     return { issueId: subject.id, dependency, selected: action.kind, origin: 'origin' in action ? action.origin.kind : null,
-      ifRefused: 'ifRefused' in action ? action.ifRefused : null,
+      // v39 never plans gather; v41/v40 discard these v39 research rows (onV39Turn is a no-op there).
+      ifRefused: 'ifRefused' in action && action.ifRefused !== 'gather' ? action.ifRefused : null,
       executed: actual?.kind ?? null, executedOrigin: actual && 'origin' in actual ? actual.origin.kind : null,
       replacement: changes.find(change => change.issueId === subject.id && change.dependency === dependency)?.to ?? null };
   }

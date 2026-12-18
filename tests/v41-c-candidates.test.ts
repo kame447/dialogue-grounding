@@ -44,8 +44,8 @@ const withLegs = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', 
   attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] }),
 { recognitions: [recognized('legs', [b]), recognized('tip', [a])] });
 
-function prepare(prior: TrialMemory, fixture: Row, index = 1) {
-  return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(index), own, observationMemo,
+function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index)) {
+  return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns, own, observationMemo,
     prior, previousAttention: null }).decode(JSON.stringify({ ...base, ...fixture }));
 }
 function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({})) {
@@ -228,4 +228,137 @@ test('the P3/P4/P5 setting is recorded and has a hook, but no runtime can execut
   assert.throws(() => createV41TurnRuntime({ strategy: 'repair-first', own, resolved: extended, timeouts: profileFor(own).timeouts,
     observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail(); } },
     client: { async complete() { assert.fail('no call'); } } } as never), /v41_p5_alternative_unapproved/u);
+});
+
+// Audit #31534 (BreezyKoch) reproductions.
+test('audit: an AI advance or revisit must carry exactly the move fields of its kind', () => {
+  const { C } = stages(withLegs, { gaps: [gap('explicit', 'tip')] });
+  for (const movement of [{ ...stay, kind: 'advance', choose: 'ai', issueId: 'legs' }, { ...stay, kind: 'advance', choose: 'none', figureId: b },
+    { ...stay, kind: 'advance', choose: 'none' }, { ...stay, kind: 'revisit', issueId: 'legs', choose: 'ai' },
+    { ...stay, kind: 'revisit', issueId: 'legs', figureId: b }]) {
+    assert.equal(rejection(() => C.decode(select([{ id: 'tip', action: 'carry' }], movement))).message,
+      'invalid_v41_selection:outside_candidates', JSON.stringify(movement));
+  }
+});
+
+test('audit: a figure named this turn, or a partner already on another unnamed figure, ends the P2 offer', () => {
+  const boundary = { movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } };
+  const alone = applyTrialUpdates(createTrialMemory({ newIssues: [issue('legs', [b])] }), { recognitions: [recognized('legs', [b])] });
+  const evaluated = (prior: TrialMemory, fixture: Row, turns = history(1)) => {
+    const B = prepare(prior, fixture, 1, turns).evaluation;
+    return B ? stageRows<string>(B.request.messages, 'evaluate') : [];
+  };
+  assert.deepEqual(evaluated(alone, boundary), ['legs']);
+  // The partner accepts the AI's earlier name for b now: the issue on b is no longer on an unnamed figure.
+  const aiText = '二つ目って呼ぼうか。';
+  const turns = history(1).map(t => t.turn === 2 ? { ...t, text: aiText } : t);
+  const aiQuote = `q_2_0_${aiText.length}` as const;
+  const offer = { figureId: b, name: '二つ目', quoteId: aiQuote, turn: 2, proposedBy: 'ai' as const };
+  const offered = { ...alone, naming: { ...alone.naming, proposals: [...alone.naming.proposals, offer] } };
+  assert.deepEqual(evaluated(offered, boundary, turns), ['legs']);
+  const accept = { kind: 'accept', quoteId: quote(1), figureId: b, name: null, priorQuoteId: aiQuote, handling: 'adopt', mode: 'full', correctReferent: false };
+  assert.deepEqual(evaluated(offered, { ...boundary, naming: [accept] }, turns), []);
+  // Right after an agreement (on c, at the last AI turn), a stay boundary offers P2 unless the partner already began on a.
+  const proposal = { figureId: c, name: '魚', quoteId: quote(0), turn: 2, proposedBy: 'human' as const };
+  const settled = { ...alone, naming: { ...alone.naming, proposals: [...alone.naming.proposals, proposal],
+    agreements: [...alone.naming.agreements, { proposal, evidenceQuoteId: quote(0), turn: 2, mode: 'full' as const }] } };
+  const on = (f: string) => ({ target: { figures: [f], center: f, comparisonFigures: [] } });
+  assert.deepEqual(evaluated(settled, on(a)), []);
+  assert.deepEqual(evaluated(settled, on(b)), ['legs']);
+  assert.deepEqual(evaluated(settled, on(c)), ['legs']);
+});
+
+test('audit: a revisit is offered only to targets B evaluated, also when the partner hands over the next step', () => {
+  const handover = { gaps: [gap('explicit')], proposeNamesFor: [a], movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } };
+  const { B, candidates } = stages(withLegs, handover, () => ({ namingImpact: 'can_proceed' }));
+  const evaluated = stageRows<string>(B.request.messages, 'evaluate');
+  assert.ok(evaluated.includes('legs'));
+  // 'tip' (on a, answered at turn 2) also counts as left: a new issue came up this turn.
+  assert.deepEqual(candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['tip', 'legs'] });
+  // Without a handover or a possible P4 the P2 target is neither evaluated nor offered.
+  const plain = stages(withLegs, { gaps: [gap('explicit')] });
+  assert.deepEqual(stageRows<string>(plain.B.request.messages, 'evaluate').includes('legs'), false);
+  assert.deepEqual(plain.candidates.movement.revisit, []);
+});
+
+test('audit: P5 needs every target figure shared; a repeated P3 needs progress and a partner not low/unknown to continue', () => {
+  const both = { gaps: [gap('explicit', null, [a, b])], target: { figures: [a, b], center: a, comparisonFigures: [] } };
+  const can = () => ({ namingImpact: 'can_proceed' as const });
+  assert.deepEqual(stages(createTrialMemory(), { ...both, proposeNamesFor: [a] }, can).candidates.handling[0].actions, ['repair_now']);
+  assert.deepEqual(stages(createTrialMemory(), { ...both, proposeNamesFor: [a, b] }, can).candidates.handling[0].actions, ['repair_now', 'practical']);
+  // 'tip' was held by the AI at the last AI turn.
+  const held = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a])],
+    attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'hold', origin: { kind: 'ai' }, evidence: [quote(0)] } }] }),
+  { recognitions: [recognized('tip', [a], 'undetermined')] });
+  const actions = (progress: string, partnerContinuation: string) => stages(held, { gaps: [gap('undetermined', 'tip')] },
+    () => ({ progress, partnerContinuation } as Partial<V41Evaluation>)).candidates.handling[0];
+  for (const [progress, partner, offered] of [['partial', 'high', true], ['advanced', 'medium', true], ['none', 'high', false],
+    ['unknown', 'high', false], ['partial', 'low', false], ['partial', 'unknown', false]] as const) {
+    const row = actions(progress, partner);
+    assert.equal(row.previousAiHold, true);
+    assert.equal(row.actions.includes('hold'), offered, progress + '/' + partner);
+    assert.ok(row.actions.includes('gather'));
+  }
+});
+
+// #31541: a handover ("次お願い") makes the next work AI-led; A's request and the partner's explicit moves stay.
+const handedOver = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
+const plainRepair = { manipulation: 'p3_p4' as const };
+const delegated = { kind: 'advance', quoteId: quote(1), initiator: 'human', requestedWork: { kind: 'delegate_to_ai' } };
+
+test('handover: an explicit leave keeps the partner move, its carries and the delegation in both conditions (audit F1)', () => {
+  const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
+  const { C, candidates, material } = stages(withLegs, { gaps: [leave, gap('undetermined', null, [c])], movement: handedOver });
+  assert.deepEqual(material.handover, { requestedBy: 'human', quoteId: quote(1), leadAfter: 'ai', destinationChooser: 'ai',
+    moveRequest: { by: 'human', quoteId: quote(1), leave: ['tip'] } });
+  assert.deepEqual(material.initiative, { lead: 'unknown', quoteIds: [] });
+  const [own] = candidates.handling;
+  assert.deepEqual(own.actions, ['carry']);
+  assert.deepEqual(candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['legs'] });
+  const decision = C.decode(select([{ id: own.id, action: 'carry' }], { ...stay, kind: 'revisit', issueId: 'legs' })) as VisualDecision;
+  const { plan } = decision.selected;
+  assert.deepEqual(plan.requests.direction, delegated);
+  assert.equal(decision.trace.handover?.moveRequest.leave[0], 'tip');
+  assert.deepEqual(plan.issues.map(i => [i.action.kind, 'origin' in i.action ? i.action.origin.kind : null]), [['carry', 'human'], ['carry', 'human']]);
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+    const { execution, changes } = projectExecution(plan, strategy, plainRepair);
+    assert.deepEqual([execution.root.kind, changes.length, execution.requestDirection], ['revisit', 0, delegated], strategy);
+  }
+});
+
+test('handover alone is not a leave: AI-led choices follow the condition and a refused P4 cancels only its move (audit F2)', () => {
+  const both = { gaps: [gap('explicit', 'tip'), gap('undetermined', null, [c])], movement: handedOver };
+  const { C, candidates, material } = stages(withLegs, both);
+  assert.deepEqual(material.handover.moveRequest.leave, []);
+  assert.deepEqual(candidates.handling.map(h => h.actions), [['repair_now', 'carry'], ['hold', 'gather']]);
+  const local = candidates.handling[1].id;
+  // Carrying one issue to the next work while gathering on another is contradictory in one turn.
+  for (const movement of [stay, { ...stay, kind: 'revisit', issueId: 'legs' }]) {
+    assert.equal(rejection(() => C.decode(select([{ id: 'tip', action: 'carry' }, { id: local, action: 'gather' }], movement))).message,
+      'invalid_v41_selection:move_while_waiting', movement.kind);
+  }
+  // Waiting on a current issue keeps the AI on the current work; the handover stays recorded.
+  const waiting = (C.decode(select([{ id: 'tip', action: 'repair_now' }, { id: local, action: 'gather' }])) as VisualDecision).selected.plan;
+  assert.deepEqual([waiting.root.kind, waiting.requests.direction], ['stay', delegated]);
+  // The AI's own P4 to the delegated next work: refused under repair-first, only the move it needed disappears.
+  const single = stages(withLegs, { gaps: [gap('explicit', 'tip')], movement: handedOver }).C;
+  for (const movement of [stay, { ...stay, kind: 'revisit', issueId: 'legs' }]) {
+    const carried = (single.decode(select([{ id: 'tip', action: 'carry' }], movement)) as VisualDecision).selected.plan;
+    const bypass = projectExecution(carried, 'bypass-enabled', plainRepair).execution;
+    const refused = projectExecution(carried, 'repair-first', plainRepair);
+    assert.deepEqual([bypass.root.kind, bypass.issues[0].action.kind], [movement.kind === 'stay' ? 'human' : 'revisit', 'carry']);
+    assert.deepEqual([refused.execution.root.kind, refused.execution.issues[0].action.kind, refused.execution.requestDirection],
+      ['stay', 'repair_now', delegated], movement.kind);
+  }
+});
+
+test('handover: a standalone P2 or the delegated new figure is AI-led work that no refusal removes', () => {
+  const { C, candidates } = stages(withLegs, { movement: handedOver });
+  assert.deepEqual(candidates, { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['legs'] } });
+  for (const movement of [stay, { ...stay, kind: 'revisit', issueId: 'legs' }]) {
+    const { plan } = (C.decode(select([], movement)) as VisualDecision).selected;
+    const { execution, changes } = projectExecution(plan, 'repair-first', plainRepair);
+    assert.deepEqual([execution.root.kind, changes.length, execution.requestDirection],
+      [movement.kind === 'stay' ? 'human' : 'revisit', 0, delegated], movement.kind);
+  }
 });

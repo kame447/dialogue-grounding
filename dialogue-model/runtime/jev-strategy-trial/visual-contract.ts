@@ -75,6 +75,16 @@ export type V41PriorRecognition = Readonly<{
  * speaker or the turn order, and it is kept apart from a delegated or requested move (movement).
  */
 export type V41Initiative = Readonly<{ lead: 'ai' | 'human' | 'joint' | 'unknown'; quoteIds: readonly QuoteId[] }>;
+/**
+ * v41: the partner handed the next step to the AI ("次お願い"). Kept apart from A's initiative (the current work's lead):
+ * who asked to hand over, who leads the next work and reply, who chooses the destination, and the partner's move
+ * request with its scope. `moveRequest.leave` lists the issues A recognized as partner-led carries; empty means only the
+ * lead was handed over, which is not a request to drop the current issues.
+ */
+export type V41Handover = Readonly<{
+  requestedBy: 'human'; quoteId: QuoteId; leadAfter: 'ai'; destinationChooser: 'ai';
+  moveRequest: Readonly<{ by: 'human'; quoteId: QuoteId; leave: readonly string[] }>;
+}>;
 export type V41EvaluationTrace = Readonly<{
   version: typeof V41_EVALUATION_VERSION;
   status: 'not_called' | 'ok' | 'unavailable';
@@ -178,6 +188,8 @@ export type VisualDecision = Readonly<{
     references: readonly Readonly<{ quoteId: QuoteId; role: 'target' | 'comparison' | 'other'; figures: readonly FigureId[] }>[];
     /** v41 only: A's initiative recognition. */
     initiative?: V41Initiative;
+    /** v41 only: the handover of the next step, derived from A's movement and partner-led carries. */
+    handover?: V41Handover;
     evaluation?: V41EvaluationTrace;
     selection: VisualSelectionTrace | V41SelectionTrace;
     fallbackReason?: VisualFailure;

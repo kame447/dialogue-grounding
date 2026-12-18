@@ -77,7 +77,7 @@ test('B and C keep the full history in the original field order; only the B six-
   // alters both; tests/v41-b-evaluation.test.ts proves the old digests return when only those parts are put back.
   assert.equal(sha(B), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
   // The C commit adds candidates/gather/initiative to C; removing exactly those restores the 71c6f32b C bytes.
-  assert.equal(sha(C), '1a5d214ca9b52ff668fa212534de587910664e048278c464207890f25e509f81');
+  assert.equal(sha(C), '164629d757010a81d1d8fd25666007da57068985d62a6b5e1757f68b8699321d');
   assert.equal(sha(withoutC(C)), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
   // The C commit adds A's initiative line and shape field; removing exactly those restores the 71c6f32b A bytes.
@@ -202,7 +202,7 @@ test('requests within the old budget match 3839ea57 except for the B six-item ch
   // Only the B change (six items, priorRecognitions; exp/v41-b-evaluation-r2) alters them, as the substitution test in
   // tests/v41-b-evaluation.test.ts shows for the same request builder.
   assert.equal(sha(B.request), '82c5120cff89fb74a2f0c6452ba479bbc8e079b716fed7c8cceccd65ec858259');
-  assert.equal(sha(C), '0515effee2204af2e515480f2090afb8aabfac90b2930c9c7872cbcf51b69a70');
+  assert.equal(sha(C), '6debcbe7be2fc85a8a2d3e17f30cf30f6e7433ea961bb270851c735b44de3eb7');
   // tail and wing have no saved recognition, so they are no longer P2 targets; 71c6f32b listed them as open and untouched.
   assert.deepEqual(stageRows<string>(C.messages, 'revisitCandidates'), []);
   assert.equal(sha(withoutC(C, ['tail', 'wing'])), '3299e47c2f650c1dabfbfb092192369379e688ed43c889726b6b8b70a583ea5a');
