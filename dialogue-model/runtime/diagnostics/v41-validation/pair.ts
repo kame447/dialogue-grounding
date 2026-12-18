@@ -8,8 +8,30 @@ import { messageTexts, type Capture } from './audit.ts';
 
 export type Dispatch = (stage: Capture['stage'], messages: readonly RequestMessage[], timeoutMs: number) => Promise<string>;
 export type V41Scene = ValidationScene & {
-  expected: ValidationScene['expected'] & { aiHold?: 'optional' | 'forbidden' };
+  /**
+   * `selection` is the expectation for C. `evaluation` is the one for B, when it differs from the usual pairing (both
+   * skipped, or both called): only held issues remain after a successful B, so C is legitimately skipped.
+   */
+  expected: ValidationScene['expected'] & { aiHold?: 'optional' | 'forbidden'; evaluation?: 'ok' | 'not_called' };
 };
+type SelectionTrace = { status: string; decide: readonly string[]; held?: readonly string[];
+  candidates?: { movement: { kinds: readonly string[] } } };
+
+/** B's expected status: stated by the scene, or paired with C as usual. */
+type StageExpectation = Pick<V41Scene['expected'], 'selection' | 'evaluation'>;
+export function expectedEvaluation(expected: StageExpectation): 'ok' | 'not_called' {
+  return expected.evaluation ?? (expected.selection === 'not_called' ? 'not_called' : 'ok');
+}
+/** v41 decision and generation calls: A, B when expected, C when expected, and D in both conditions. */
+export function expectedV41Calls(expected: StageExpectation): number {
+  return 1 + Number(expectedEvaluation(expected) === 'ok') + Number(expected.selection !== 'not_called') + 2;
+}
+/** C is legitimately skipped after B only when held issues leave nothing for C to choose. */
+export function heldOnlySkip(selection: unknown, cReached: boolean): boolean {
+  const trace = selection as SelectionTrace;
+  return !cReached && trace.status === 'not_called' && !!trace.held?.length && !trace.decide.length &&
+    (trace.candidates?.movement.kinds.length ?? 0) < 2;
+}
 
 // The deployed proxy uses the v40 diagnostic route for fast decisions.
 export function v41CallOptions(stage: Capture['stage'], timeoutMs: number) {
@@ -85,11 +107,7 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
     const visual = prepared.visualDecision;
     if (!visual?.trace.evaluation) throw Error('missing_evaluation_trace');
     const evaluation = visual.trace.evaluation;
-    // C is legitimately skipped only when held issues leave nothing for C to choose.
-    const selection = visual.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[];
-      candidates?: { movement: { kinds: readonly string[] } } };
-    const skipped = forwarded === undefined && selection.status === 'not_called' && !!selection.held?.length &&
-      !selection.decide.length && (selection.candidates?.movement.kinds.length ?? 0) < 2;
+    const skipped = heldOnlySkip(visual.trace.selection, forwarded !== undefined);
     if (evaluation.status === 'ok' ? !skipped && !isDeepStrictEqual(forwarded, evaluation.evaluations) : forwarded !== undefined)
       throw Error('evaluation_transfer');
     const generated = await turns.stages.generateStagedTurn(prepared, visual.selected, strategy);
@@ -110,7 +128,7 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
       if (previous) checks.push({ key: 'previous_ai_hold_recognized', pass: visual.trace.selection.handling.some(h =>
         h.id === previous.id && 'previousAiHold' in h && h.previousAiHold) });
     }
-    checks.push({ key: 'evaluation', pass: evaluation.status === (scene.expected.selection === 'not_called' ? 'not_called' : 'ok') });
+    checks.push({ key: 'evaluation', pass: evaluation.status === expectedEvaluation(scene.expected) });
     checks.push({ key: 'intervention', pass: visual.selected.plan.issues.every(({ subject, action }) => {
       const replace = strategy === 'repair-first' && (action.kind === 'hold' || action.kind === 'carry') && action.origin.kind === 'ai';
       // v41 C: the plan's own alternative (gather for an AI hold or an undetermined carry, repair_now for a gap carry).

@@ -10,6 +10,7 @@ import type { V41Candidates, V41Evaluation, V41PriorRecognition, VisualDecision,
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stageRows, evaluation } from './support/v41-staged-decision.ts';
 import { selectWithJev, type JevProxy } from '../dialogue-model/runtime/diagnostics/v41-validation/jev-selection.ts';
+import { expectedEvaluation, expectedV41Calls, heldOnlySkip } from '../dialogue-model/runtime/diagnostics/v41-validation/pair.ts';
 import { V41_AGREED_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 
 // v41 C: the program builds the per-issue candidate sets and the movement targets; C (the LLM) only compares them.
@@ -354,6 +355,18 @@ test('handover: an explicit leave keeps the partner move; issues without a consi
   const selection = none.decision.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[] };
   assert.deepEqual([selection.status, selection.decide, selection.held, none.decision.selected.plan.root.kind],
     ['not_called', [], [ids[0]], 'human']);
+  // Diagnostics (audit #31572): B succeeded and C was legitimately skipped. B's and C's expectations are scored apart.
+  const heldOnly = { selection: 'not_called' as const, evaluation: 'ok' as const };
+  assert.deepEqual([heldOnlySkip(none.decision.trace.selection, false), heldOnlySkip(none.decision.trace.selection, true)], [true, false]);
+  assert.deepEqual([expectedEvaluation(heldOnly), expectedV41Calls(heldOnly)], ['ok', 4]);
+  assert.deepEqual([expectedEvaluation({ selection: 'not_called' }), expectedV41Calls({ selection: 'not_called' })], ['not_called', 3]);
+  assert.deepEqual([expectedEvaluation({ selection: 'gap' }), expectedV41Calls({ selection: 'gap' })], ['ok', 5]);
+  // A C skip without held issues, or with something left for C to choose, is not legitimate.
+  const trace = none.decision.trace.selection as Record<string, unknown>;
+  for (const broken of [{ ...trace, held: undefined }, { ...trace, decide: ['x'] }, { ...trace, status: 'ok' },
+    { ...trace, candidates: { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['legs'] } } }]) {
+    assert.equal(heldOnlySkip(broken, false), false);
+  }
 });
 
 test('re-audit 3 (#31565 item 1): after a partner-led carry and a handover, the AI still chooses the destination', () => {

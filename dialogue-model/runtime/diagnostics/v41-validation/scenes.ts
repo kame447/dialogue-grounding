@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../../jev-strategy-trial/memory.ts';
 import { LONG_NAME, VALIDATION_SLOTS, validationScenes } from '../v40-vision-validation/cases.ts';
-import type { V41Scene } from './pair.ts';
+import { expectedV41Calls, type V41Scene } from './pair.ts';
 import { privateRoot } from './capture.ts';
 import type { Version } from './runtime.ts';
 import { capturePair } from './mock-worker.ts';
@@ -140,7 +140,7 @@ export async function runMockScenes(samples: Samples, version: Version = 'v40') 
     const changed = allowed.generationHash !== repair.generationHash;
     const matches = (i: number, action?: Action) => actions[i]?.length === (action ? 1 : 0) && actions[i]?.[0] === action;
     const equalDecisions = JSON.stringify(allowed.decisionRequests) === JSON.stringify(repair.decisionRequests);
-    const expectedCalls = scene.expected.selection === 'not_called' ? 3 : version === 'v41' ? 5 : 4;
+    const expectedCalls = version === 'v41' ? expectedV41Calls(scene.expected) : scene.expected.selection === 'not_called' ? 3 : 4;
     const handling = allowed.visual.trace.selection.handling[0];
     const repeated = version === 'v41' && (repeat || scene.id === 'p3-used');
     const priorHold = !repeated || !!handling && 'previousAiHold' in handling && handling.previousAiHold;

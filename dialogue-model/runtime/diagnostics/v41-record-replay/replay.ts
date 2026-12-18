@@ -2,7 +2,7 @@ import { harness, task, type Version } from '../v41-validation/runtime.ts';
 import type { TrialTurnState } from '../../jev-strategy-trial/turn.ts';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { material } from '../v41-validation/pair.ts';
+import { heldOnlySkip, material } from '../v41-validation/pair.ts';
 import type { RequestMessage, Strategy } from '../../v26/contract.ts';
 import type { ReplayInput, AuditOnly } from './record.ts';
 import type { Check, Stage } from './inspect.ts';
@@ -126,11 +126,7 @@ async function* replayTurns(input: ReplayInput, check: Check, model: string, com
           side === 'jev' && (replayed !== saved.length || attempted !== !!selection)) throw Error('decision_replay');
       if (side !== 'state' && version === 'v41') {
         const evaluation = visual.trace.evaluation;
-        // C is legitimately skipped only when held issues leave nothing for C to choose.
-        const chosen = visual.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[];
-          candidates?: { movement: { kinds: readonly string[] } } };
-        const skipped = !selection && chosen.status === 'not_called' && !!chosen.held?.length && !chosen.decide.length &&
-          (chosen.candidates?.movement.kinds.length ?? 0) < 2;
+        const skipped = heldOnlySkip(visual.trace.selection, !!selection);
         if (evaluation?.status === 'ok' ? !skipped && (!selection || !isDeepStrictEqual(material(selection, 'evaluations'), evaluation.evaluations))
           : selection !== undefined) throw Error('evaluation_transfer');
       }
