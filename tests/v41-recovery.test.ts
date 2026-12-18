@@ -97,3 +97,40 @@ test('v41 uses visual_decision for A/B/C, records timing and resumes after each 
     assert.throws(() => make().restorePrivateState(corrupted, published, memoHash), JSON.stringify(change));
   }
 });
+
+// F10 (audit B7-4). A saved move proposal is validated when the state is restored: kind and destination must exist.
+test('v41 restore accepts a valid move proposal and rejects a broken kind or a destination that does not exist', async () => {
+  const make = () => createV41TurnRuntime({
+    strategy: 'bypass-enabled', own, resolved, timeouts: profile.timeouts,
+    observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail(); } },
+    async onPersistInFlight() {}, onJevTurnTrace() {},
+    client: { async complete(messages) {
+      const stage = stages.get(String(messages[0].content));
+      if (!stage) throw Error('unexpected stage');
+      return { text: stage === 'generation' ? '鳥かあ、どうだろう。' : JSON.stringify(stagedDecision({ stage, messages }, fixture)) };
+    } },
+  });
+  const runtime = make();
+  const output = await runtime.runAiTurn({ events, lastEventId: 'event-2', requestSeq: 1, privateState: await runtime.initializePrivateState() });
+  const published = [...events, { seq: 3, id: 'event-3', speaker: 'ai', text: output.text }];
+  const memoHash = researchHash(observationMemo);
+  const snapshot = JSON.parse(JSON.stringify(runtime.snapshot(output.privateState as CandidateState)));
+  const withMove = (move: Record<string, unknown>) => {
+    const copy = JSON.parse(JSON.stringify(snapshot));
+    copy.state.trialState.memory.issues[0].proposedMoves = [{ id: 'proposal_2_1', turn: 2, evidence: [quoteId], kind: 'carry',
+      destination: { kind: 'figure', figureId: a }, ...move }];
+    return copy;
+  };
+  // Records without the field, and a valid proposal, restore.
+  make().restorePrivateState(snapshot, published, memoHash);
+  const restored = make().restorePrivateState(withMove({}), published, memoHash);
+  assert.equal(restored.trialState!.memory.issues[0].proposedMoves?.[0].kind, 'carry');
+  const issueId = snapshot.state.trialState.memory.issues[0].id;
+  make().restorePrivateState(withMove({ kind: 'revisit', destination: { kind: 'issue', issueId } }), published, memoHash);
+  // The audit's counterexample: a nonexistent kind, and a destination issue or figure that does not exist.
+  for (const bad of [{ kind: 'nonexistent' }, { destination: { kind: 'issue', issueId: 'no_such_issue' } },
+    { destination: { kind: 'figure', figureId: 'absent' } }, { destination: { kind: 'ai_choice', figures: ['absent'] } },
+    { kind: 'revisit', destination: { kind: 'figure', figureId: a } }, { turn: 9 }, { extra: true }]) {
+    assert.throws(() => make().restorePrivateState(withMove(bad), published, memoHash), JSON.stringify(bad));
+  }
+});

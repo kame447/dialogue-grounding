@@ -50,12 +50,13 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
 async function run(fixture: Row = {}, options: { index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
   respond?: (stage: VisualDecisionRequest['stage'], response: Row) => Row; assess?: Parameters<typeof stagedDecision>[2];
   /** Go through a saved checkpoint (JSON round trip) before generating. */
-  via?: 'checkpoint' } = {}) {
+  via?: 'checkpoint'; onRequest?: (request: VisualDecisionRequest) => void } = {}) {
   const sent: Pick<VisualDecisionRequest, 'messages'>[] = [];
   const runtime = createTrialTurns(trial, {
     participantV41: true,
     async jev() { assert.fail('unexpected JEV'); },
     async decideVisual(request) {
+      options.onRequest?.(request);
       const response = stagedDecision(request, { ...base, ...fixture }, options.assess);
       return JSON.stringify(options.respond ? options.respond(request.stage, response) : response);
     },
@@ -170,9 +171,11 @@ test('a human-led move is recorded as a proposal, not as a carry that took place
   const options = { prior: answered, index: 1 };
   const attemptsOf = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'ears')!.attempts;
   const led = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
-  const proposed = attemptsOf(led.memory).at(-1)!;
-  assert.equal(proposed.kind, 'in_progress');
-  assert.equal(proposed.kind === 'in_progress' && proposed.proposedMove?.kind, 'carry');
+  const ears = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'ears')!;
+  // The proposal is kept outside the attempts (the work C counts as done): no attempt is added for this turn.
+  assert.equal(ears(led.memory).proposedMoves?.at(-1)?.kind, 'carry');
+  assert.equal(ears(led.memory).proposedMoves?.at(-1)?.turn, 4);
+  assert.deepEqual(attemptsOf(led.memory), attemptsOf(answered));
   assert.equal(attemptsOf(led.memory).some(attempt => attempt.kind === 'carry'), false);
   // The proposal is neutral: the issue's last AI action is still the earlier repair, so no carry was counted.
   assert.deepEqual(lastAiAttempt(led.memory.issues.find(issue => issue.id === 'ears')!), { kind: 'repair_now', turn: 2 });
@@ -195,8 +198,8 @@ test('an AI-chosen return while the partner leads is a proposal and records no r
   assert.equal(led.execution.root.kind, 'revisit');
   assert.equal(led.payload.次の作業.指示, prompts.V41_MOVE_PROPOSAL_APPROACH);
   assert.equal(legsAttempts(led.memory).some(attempt => attempt.kind === 'revisit'), false);
-  const last = legsAttempts(led.memory).at(-1)!;
-  assert.equal(last.kind === 'in_progress' && last.proposedMove?.kind, 'revisit');
+  assert.equal(led.memory.issues.find(issue => issue.id === 'legs')!.proposedMoves?.at(-1)?.kind, 'revisit');
+  assert.deepEqual(legsAttempts(led.memory), legsAttempts(settled));
   // Without a human lead the same plan is carried out and recorded as a revisit.
   const executed = await run({ gaps: [], initiative: { lead: 'ai', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
   assert.equal(legsAttempts(executed.memory).at(-1)!.kind, 'revisit');
@@ -243,4 +246,61 @@ test('the same request and hand-over reach D after a saved checkpoint is restore
   const restored = await run(asked('ai'), { prior: waitingGap, index: 1, respond: returnToLegs, via: 'checkpoint' });
   assert.deepEqual(restored.request.messages, direct.request.messages);
   assert.equal(legsAttempts(restored.memory).at(-1)!.kind, 'revisit');
+});
+
+// F9 (audit B4-1). A proposal to move is not work that was done. It must not make another issue look "left for other work".
+const earlierWork = createTrialMemory({
+  newIssues: [
+    { id: 'legs', figures: [b], point: '足の本数', evidence: [quote(0)], gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } },
+    { id: 'ears', figures: [a], point: '耳の形', evidence: [quote(0)], gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } }],
+  attempts: [
+    { issueId: 'legs', attempt: { id: 'legs@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } },
+    { issueId: 'ears', attempt: { id: 'ears@3', turn: 3, kind: 'repair_now', evidence: [quote(0)] } }],
+  recognitions: [
+    { issueId: 'legs', turn: 1, gap: 'explicit', status: 'open', figures: [b], quoteId: quote(0), evidence: [quote(0)], ownView: '足が二本', partnerView: '足が三本', discrepancy: '足の本数' },
+    { issueId: 'ears', turn: 2, gap: 'explicit', status: 'open', figures: [a], quoteId: quote(0), evidence: [quote(0)], ownView: '耳が丸い', partnerView: '耳が四角い', discrepancy: '耳の形' }],
+});
+const proposalOnLegs = { id: 'proposal_4_1', turn: 4, evidence: [quote(0)], kind: 'carry' as const, destination: { kind: 'figure' as const, figureId: b } };
+async function revisitCandidatesOf(prior: typeof earlierWork) {
+  const seen: string[][] = [];
+  // The partner hands the next choice to the AI, which is when C may offer a return.
+  await run({ gaps: [], movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } }, { prior, index: 2, onRequest: request => {
+    for (const m of request.messages) {
+      if (typeof m.content !== 'string' || !m.content.startsWith('{')) continue;
+      const part = JSON.parse(m.content);
+      if (request.stage === 'selection' && part.revisitCandidates) seen.push(part.revisitCandidates);
+    }
+  } });
+  return JSON.stringify(seen);
+}
+
+test('F9: a recorded move proposal does not change which issues C may return to', async () => {
+  const without = await revisitCandidatesOf(earlierWork);
+  const withProposal = await revisitCandidatesOf(applyTrialUpdates(earlierWork, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] }));
+  assert.match(without, /legs/);
+  assert.doesNotMatch(without, /ears/);
+  assert.equal(withProposal, without, 'the candidates are the same with and without the proposal');
+  // The audit's counterexample: stored as an attempt, the same proposal makes C offer ears instead of legs.
+  const asAttempt = applyTrialUpdates(earlierWork, { attempts: [{ issueId: 'legs',
+    attempt: { id: 'legs@4', turn: 4, kind: 'in_progress', evidence: [quote(0)] } }] });
+  const swapped = await revisitCandidatesOf(asAttempt);
+  assert.match(swapped, /ears/);
+  assert.notEqual(swapped, without);
+});
+
+test('F9 control: the same turn recorded as a carry that took place does change the candidates', async () => {
+  const carried = applyTrialUpdates(earlierWork, { attempts: [{ issueId: 'legs',
+    attempt: { id: 'legs@4', turn: 4, kind: 'carry', origin: { kind: 'ai' }, evidence: [quote(0)], destination: proposalOnLegs.destination } }] });
+  assert.notEqual(await revisitCandidatesOf(carried), await revisitCandidatesOf(earlierWork));
+});
+
+test('F9: records written before the field existed (no proposedMoves) still work, and a proposal never enters lastAiAttempt', async () => {
+  const legs = (memory: typeof earlierWork) => memory.issues.find(issue => issue.id === 'legs')!;
+  assert.equal(legs(earlierWork).proposedMoves, undefined);
+  const withProposal = applyTrialUpdates(earlierWork, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] });
+  assert.deepEqual(legs(withProposal).attempts, legs(earlierWork).attempts);
+  assert.deepEqual(lastAiAttempt(legs(withProposal)), lastAiAttempt(legs(earlierWork)));
+  assert.equal(legs(withProposal).proposedMoves?.length, 1);
+  // The same proposal id is not recorded twice.
+  assert.equal(legs(applyTrialUpdates(withProposal, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] })).proposedMoves?.length, 1);
 });

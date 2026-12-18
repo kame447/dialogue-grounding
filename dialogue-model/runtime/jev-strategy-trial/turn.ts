@@ -287,6 +287,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   const raised = new Set<string>();
   const attempts: NonNullable<TrialUpdates["attempts"]>[number][] = [];
   const resolutions: NonNullable<TrialUpdates["resolutions"]>[number][] = [];
+  const proposedMoves: NonNullable<TrialUpdates["proposedMoves"]>[number][] = [];
   const evidenceUpdates = new Map<string, Set<QuoteId>>();
   const root = execution.root;
   const destination = root.kind === "stay" ? null : root.destination;
@@ -301,10 +302,15 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     evidenceUpdates.set(issueId, ids);
   }
 
+  // v41: a proposed move is kept apart from the attempts (the work C counts as done).
+  function addProposal(issueId: string, kind: "carry" | "revisit", destination: NonNullable<typeof memoryDestination>, quoteIds: readonly QuoteId[]): void {
+    proposedMoves.push({ issueId, move: { id: `proposal_${turn}_${proposedMoves.length + 1}`, turn, evidence: quoteIds, kind, destination } });
+  }
+
   function addAttempt(issueId: string, action: Omit<Extract<TrialAttempt, { kind: "hold" }>, "id" | "turn" | "evidence"> |
     Omit<Extract<TrialAttempt, { kind: "carry" }>, "id" | "turn" | "evidence"> |
     Readonly<{ kind: "practical"; origin: TrialOrigin }> |
-    Readonly<{ kind: "in_progress"; origin?: TrialOrigin; proposedMove?: Extract<TrialAttempt, { kind: "in_progress" }>["proposedMove"] }> |
+    Readonly<{ kind: "in_progress"; origin?: TrialOrigin }> |
     Readonly<{ kind: "repair_now" | "consult" | "revisit" | "observation" | "gather"; executedAs?: TrialAttempt["executedAs"] }>,
   quoteIds: readonly QuoteId[]): void {
     if (generationContext.v38?.participantV39 && (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human") {
@@ -330,7 +336,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       addEvidence(id, action.evidence);
     } else if (action.kind === "carry" && memoryDestination && action.origin.kind === "ai" && v41ProposesMove(generationContext, execution)) {
       // v41: the partner leads the work, so D only proposed the move. It is not recorded as a carry that took place.
-      addAttempt(id, { kind: "in_progress", proposedMove: { kind: "carry", destination: memoryDestination } }, sources);
+      addProposal(id, "carry", memoryDestination, sources);
     } else if (action.kind === "carry" && memoryDestination) {
       const citations = [...sources, ...(action.correctBefore ? [action.correctBefore] : []),
         ...(destination?.kind === "public_topic" ? [destination.quoteId] : [])];
@@ -371,7 +377,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     const sources = root.kind === "human" ? root.origin.evidence : [];
     if (root.kind === "revisit" && memoryDestination && v41ProposesMove(generationContext, execution)) {
       // v41: a proposed return is not a revisit that took place; A's next recognition settles it.
-      addAttempt(destinationId, { kind: "in_progress", proposedMove: { kind: "revisit", destination: memoryDestination } }, sources);
+      addProposal(destinationId, "revisit", memoryDestination, sources);
     } else addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
       ...(generationContext.v38 && root.kind === "human" && { origin: root.origin }) }, sources);
   }
@@ -431,7 +437,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       newIssues: [...newIssues.values()].map(issue => issue.gap?.origin === "suspected" && raised.has(issue.id)
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
-      attempts, resolutions, parentCoverage,
+      attempts, resolutions, parentCoverage, ...(proposedMoves.length && { proposedMoves }),
       ...(prepared.visualDecision?.trace.evaluation?.status === "ok" && {
         evaluations: prepared.visualDecision.trace.evaluation.evaluations.map(row => ({ ...row, turn: evidence.throughTurn })),
       }),
@@ -551,7 +557,7 @@ export function createTrialTurns(
     let prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
-      issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn ||
+      issue.attempts.some(attempt => attempt.turn > throughTurn) || issue.proposedMoves?.some(move => move.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn ||
       ports.participantV41 && (issue.evaluations?.some(row => row.turn > throughTurn) || (issue.latestRecognition?.turn ?? 0) > throughTurn)) ||
       [...prior.naming.proposals, ...prior.naming.agreements, ...prior.naming.withdrawals].some(entry => entry.turn > throughTurn)) {
       throw new TypeError("invalid_v34_trial_prior");

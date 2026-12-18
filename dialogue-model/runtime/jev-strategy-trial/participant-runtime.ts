@@ -192,6 +192,34 @@ function validateV41History(trial: TrialTurnState) {
   }
 }
 
+// A saved move proposal is read back as part of the issue it was recorded on. Accept only a known kind and a destination that
+// exists: a figure of this task, an issue (or public topic) of this state, or the two choices that name no figure.
+function validateProposedMoves(trial: TrialTurnState, slots: readonly string[]) {
+  const issueIds = new Set([...trial.memory.issues.map(issue => issue.id), ...trial.publicTopics.map(topic => topic.topicId)]);
+  const aspects = ['whole', 'contrast', 'orientation', 'naming'];
+  for (const issue of trial.memory.issues) {
+    const rows = issue.proposedMoves;
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows)) return invalid();
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (!exact(row, ['id', 'turn', 'evidence', 'kind', 'destination']) || typeof row.id !== 'string' || ids.has(row.id) ||
+          !positive(row.turn) || row.turn > trial.turn || !Array.isArray(row.evidence) || !(row.evidence as unknown[]).every(id => typeof id === 'string') ||
+          !['carry', 'revisit'].includes(row.kind)) return invalid();
+      ids.add(row.id);
+      const to = row.destination as Record<string, unknown> | null;
+      const ok = !!to && typeof to === 'object' && (
+        to.kind === 'figure' ? exact(to, ['kind', 'figureId']) && slots.includes(to.figureId as string) :
+        to.kind === 'issue' ? exact(to, ['kind', 'issueId']) && issueIds.has(to.issueId as string) :
+        to.kind === 'aspect' ? exact(to, ['kind', 'figureId', 'aspect']) && slots.includes(to.figureId as string) && aspects.includes(to.aspect as string) :
+        to.kind === 'ai_choice' ? exact(to, ['kind', 'figures']) && Array.isArray(to.figures) && (to.figures as unknown[]).every(id => slots.includes(id as string)) :
+        to.kind === 'partner_choice' ? exact(to, ['kind']) : false);
+      // A return is to an issue, and it is recorded on that issue.
+      if (!ok || row.kind === 'revisit' && (to!.kind !== 'issue' || to!.issueId !== issue.id)) return invalid();
+    }
+  }
+}
+
 function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin | V40Pin | V41Pin,
   expected: typeof V39_PIN_VERSION | typeof V40_PIN_VERSION | typeof V41_PIN_VERSION): void {
   const v41 = expected === V41_PIN_VERSION;
@@ -1231,7 +1259,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         !Array.isArray(trial.memory.naming?.proposals) || !Array.isArray(trial.memory.naming.agreements) ||
         !Array.isArray(trial.memory.naming.withdrawals)) invalid();
     if (trial) {
-      if (participantV41) validateV41History(trial);
+      if (participantV41) { validateV41History(trial); validateProposedMoves(trial, slots); }
       validateHumanProposals(trial, runtimeVersion, events, slots);
       const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
       const quote = (id: QuoteId) => typeof id === 'string' && (!publicTurns || Boolean(resolvePublicQuote(publicTurns, id)));

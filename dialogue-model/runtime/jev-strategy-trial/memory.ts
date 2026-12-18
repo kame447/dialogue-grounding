@@ -17,12 +17,7 @@ type AttemptRecord = Readonly<{
 }>;
 export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
-  /**
-   * v41: `proposedMove` records that the AI only proposed or consulted about moving to other work (the partner leads the
-   * current work). It is neutral like any in_progress entry: not a carry, not a revisit, and not a move that took place.
-   * Whether it was accepted, refused or started is settled by the next public reply and A's next recognition.
-   */
-  | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin; proposedMove?: Readonly<{ kind: 'carry' | 'revisit'; destination: WorkTarget }> }>
+  | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
   // v41: information gathering on an undetermined issue (not a repair; it never discloses a gap).
   | Readonly<{ kind: 'gather' }>
@@ -31,6 +26,14 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'hold'; origin: TrialOrigin }>
   | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
 );
+/**
+ * v41: the AI only proposed or consulted about moving to other work (the partner leads the current work). This is not an
+ * attempt: it is not a carry, not a revisit, and not a move that took place, so it stays outside `attempts`, which C reads
+ * as the work done. Whether it was accepted, refused or started is settled by the next public reply and A's next recognition.
+ */
+export type ProposedMove = Readonly<{
+  id: string; turn: number; evidence: readonly QuoteId[]; kind: 'carry' | 'revisit'; destination: WorkTarget;
+}>;
 export type IssueResolution = Readonly<{ turn: number; evidence: readonly [QuoteId, ...QuoteId[]] }>;
 export type ParentAgreementRef = Readonly<{ figureId: FigureId; name: string; agreementTurn: number }>;
 export type ParentCoverage = Readonly<{
@@ -61,6 +64,8 @@ export type TrialIssue = EvidenceIssue & Readonly<{
   latestRecognition?: V41SavedRecognition;
   targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
+  /** v41: proposals to move away from or back to this issue. Absent on records that predate the field. */
+  proposedMoves?: readonly ProposedMove[];
   adjustments?: readonly V38Judgment[];
   resolution: IssueResolution | null;
   parentCoverage: readonly ParentCoverage[];
@@ -82,6 +87,7 @@ export type TrialUpdates = Readonly<{
   disclosures?: readonly Readonly<{ issueId: string; turn: number }>[];
   evidence?: readonly Readonly<{ issueId: string; quoteIds: readonly QuoteId[] }>[];
   attempts?: readonly Readonly<{ issueId: string; attempt: TrialAttempt }>[];
+  proposedMoves?: readonly Readonly<{ issueId: string; move: ProposedMove }>[];
   resolutions?: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
   parentCoverage?: readonly Readonly<{ issueId: string; coverage: ParentCoverage }>[];
   qa?: readonly VerifiedQa[];
@@ -105,12 +111,6 @@ function copyAttempt(attempt: TrialAttempt): TrialAttempt {
     return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin), destination: Object.freeze({ ...attempt.destination, ...(attempt.destination.kind === 'ai_choice' && { figures: Object.freeze([...attempt.destination.figures]) }) }) });
   }
   if (attempt.kind === 'hold') return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
-  if (attempt.kind === 'in_progress' && attempt.proposedMove) {
-    const { kind, destination } = attempt.proposedMove;
-    return Object.freeze({ ...base, kind: attempt.kind, ...(attempt.origin && { origin: copyOrigin(attempt.origin) }),
-      proposedMove: Object.freeze({ kind, destination: Object.freeze({ ...destination,
-        ...(destination.kind === 'ai_choice' && { figures: Object.freeze([...destination.figures]) }) }) }) });
-  }
   if ((attempt.kind === 'practical' || attempt.kind === 'in_progress') && attempt.origin) {
     return Object.freeze({ ...base, kind: attempt.kind, origin: copyOrigin(attempt.origin) });
   }
@@ -182,6 +182,12 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
   for (const { issueId, attempt } of updates.attempts ?? []) {
     update(issueId, issue => issue.attempts.some(item => item.id === attempt.id)
       ? {} : { attempts: Object.freeze([...issue.attempts, copyAttempt(attempt)]) });
+  }
+  for (const { issueId, move } of updates.proposedMoves ?? []) {
+    update(issueId, issue => (issue.proposedMoves ?? []).some(item => item.id === move.id) ? {} : { proposedMoves: Object.freeze([
+      ...(issue.proposedMoves ?? []), Object.freeze({ ...move, evidence: Object.freeze([...move.evidence]),
+        destination: Object.freeze({ ...move.destination,
+          ...(move.destination.kind === 'ai_choice' && { figures: Object.freeze([...move.destination.figures]) }) }) })]) });
   }
   for (const { issueId, resolution } of updates.resolutions ?? []) {
     update(issueId, () => ({
