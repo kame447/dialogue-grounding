@@ -133,7 +133,9 @@ test('only a boundary evaluates untouched work, with no mandatory handling for a
   assert.deepEqual(result.trace.selection.decide, []);
   assert.equal(result.plan.root.kind, 'revisit');
   assert.ok(result.payload.次の作業.指示.endsWith(prompts.V41_GENERATION_LINES.revisit));
-  assert.match(result.payload.次の作業.指示, /戻ること自体の宣言は不要/);
+  // The v39 approach ("戻ること自体の宣言は不要です") is replaced for v41 by one that separates the earlier recognition.
+  assert.match(result.payload.次の作業.指示, /宣言や決まった言い回しは必要ありません/);
+  assert.match(result.payload.次の作業.指示, /過去の認定/);
   assert.deepEqual((await run({ gaps: [], movement: { ...movement, choose: 'none', figureId: b } },
     { prior: waitingGap, index: 1 })).stages, ['recognition']);
   // Without an open mismatch in its latest recognition the untouched issue is not a P2 target, and no B/C is called.

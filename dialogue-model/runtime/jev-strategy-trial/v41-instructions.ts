@@ -185,8 +185,33 @@ export const V41_GENERATION_LINES = {
   practical: lines(V41_P5, 6), // L115
 } as const;
 
-/** D's directive for a gather (information gathering on an undetermined issue). It is not a repair instruction. */
-export const V41_GATHER_DIRECTIVE = 'この点は、相手の見え方と自分の見え方が一致するか食い違うかをまだ判断できていません。通常の対話として、相手の見え方を尋ねたり自分の見え方を伝えたりして、判断に必要な情報を集めてください。相手が説明の途中なら、普通の相槌で続きを促すだけでも構いません。食い違いがあると決めつけたり、修復として扱ったりしないでください。';
+/**
+ * D's directive for a gather (information gathering on an undetermined issue). It is not a repair instruction.
+ * It is the same bytes whether C chose gather or a refused P3 became gather. Acknowledgment alone does not realize it.
+ */
+export const V41_GATHER_DIRECTIVE = 'この点は、相手の見え方と自分の見え方が一致するか食い違うかをまだ判断できていません。通常の対話として、判断に必要な情報を集めてください。相手の見え方を尋ねるか、関連する自分の見え方を伝えるか、いずれかを実際に行い、相づちだけ、または判断を曖昧に保留するだけで終えないでください。食い違いがあると決めつけたり、修復として扱ったりしないでください。';
+
+/** D's directive for P1/P2 repair of a recognized gap. It states the function; the agreed P1 lines follow it. */
+export const V41_REPAIR_DIRECTIVE = '認定されたこのずれの具体的な点（今回の認定の違い）を扱ってください。聞かれたことには先に答え、自分の見え方、説明し直し、訂正、必要な一点の確認から、状況に合うものを選んでください。質問だけに偏らないでください。自分の側にそれらしい図形が見当たらないことは認識差の候補として扱えますが、特徴の一部の差だけで別の図形と断定しないでください。';
+
+/** D's approach to a return to an earlier issue. The earlier recognition is a record, not the present state. */
+export const V41_REVISIT_APPROACH = '以前に認識のずれが生じ、いったん離れていた問題に、今のやり取りの区切りで戻ってください。行き先の「過去の認定」は以前の時点の記録で、今も同じとは限りません。以前の見え方を手掛かりに対象を相手に伝え、今回の公開対話を踏まえて、必要な自分の見え方・説明し直し・訂正・確認を選んでください。戻ることが相手に伝わる自然な橋渡しは構いませんが、宣言や決まった言い回しは必要ありません。';
+export const V41_REVISIT_AFTER_CARRY_APPROACH = '今扱っている点は未解決のまま残したうえで、' + V41_REVISIT_APPROACH;
+
+/**
+ * When the partner leads the current work, the AI's move to other work is a proposal or consultation, not a move. A later
+ * public reply and A's next recognition decide whether it was accepted, refused or actually started.
+ */
+export const V41_CARRY_PROPOSAL = 'この点は未解決のまま残し、別の作業へ移ることを相手に提案または相談してください。相手が応じるまでは実際に移らず、相手が進めている今の作業を尊重してください。';
+export const V41_MOVE_PROPOSAL_APPROACH = '別の作業へ移ることは、相手への提案・相談として示してください。この発話では実際に始めません。移る先を一つ具体的に示して構いません。';
+
+// Functions D's common instruction adds in v41 stage 2. Removing exactly these lines restores the ffed53b9 bytes.
+export const V41_D_FUNCTION_LINES = [
+  'ずれが認定されていなくても、共同命名に必要な情報は、自分から質問したり説明したりして構いません。普通の情報収集を、ずれの修復として扱わないでください。',
+  '相づちだけで応答してよいのは、相手がまだ明確に説明を続けようとしていて、こちらは回答や判断を求められておらず、必要な情報収集・修復・判断の回避にもならない場合に限ります。相づちの語自体は使って構いません。話す番を譲ることと、作業を誰が進めるかは別です。',
+  '入力の「今回の認定」は、この手番で相手の発話から認定された状態と、自分の見え方・相手の見え方・その違いです。論点を扱うときはその具体的な点を使ってください。行き先の「過去の認定」は以前の時点の記録で、今も同じとは限らないため、今回の認定や公開対話と区別してください。「作業の主導」は今の作業を誰が進めているかの認定です。「移行の依頼」の依頼者と、任された後に作業を進める人は別です。',
+  '複数の論点には、それぞれの指示に応じて構いません。ただし互いに矛盾する作業を同じ発話で行わず、別の作業へ移る行動は一つだけにしてください。',
+] as const;
 
 export const V41_PARTICIPANT_INSTRUCTIONS = [
   shared, incomplete,
@@ -194,6 +219,7 @@ export const V41_PARTICIPANT_INSTRUCTIONS = [
   ordinary, rename,
   "判断が未評価であることや命名操作が未指定・見送りであることだけを、対象が共有できていない、見え方が食い違うという根拠にしないでください。確認や見送りの理由を説明する必要はありません。説明する場合は画像と公開対話に沿ってください。",
   "今回指定された方略に従い、命名は対象共有の情報とこれまでの会話を踏まえて行ってください。相手の明示的な求めに応じる場合を除き、指定されていない保留や進行優先の方略を追加しないでください。",
+  ...V41_D_FUNCTION_LINES,
   '論点への指示で今の疑問や食い違いを解消するよう指示された図形は、相手から名前を求められた場合を除き、同じ発話で名前を提案せず、その図形の命名は見送ってください。',
   privateMaterial,
 ].join('\n');

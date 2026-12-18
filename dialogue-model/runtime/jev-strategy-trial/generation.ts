@@ -16,7 +16,8 @@ import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
 import type { TrialMemory } from "./memory.ts";
 import type { V41GapKind, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
-import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS } from "./v41-instructions.ts";
+import { V41_CARRY_PROPOSAL, V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_MOVE_PROPOSAL_APPROACH, V41_PARTICIPANT_INSTRUCTIONS,
+  V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -273,7 +274,7 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 }
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
-  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false) {
+  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false, proposeMove = false) {
   // v41 keeps the instruction row for these: D must still be told what the partner asked or what resolved.
   if (v38?.participantV39 && !v41 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human")) return [];
@@ -318,6 +319,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     case "carry":
       instruction = v41 && action.origin.kind === "human"
         ? "相手の求めた範囲でこの点を未決のまま残してください。"
+        : v41 && proposeMove ? V41_CARRY_PROPOSAL
         : v38?.participantV39
         ? "この点の修復を続ける負担を避けて課題を進めるため、判断を確定しないまま別の図形や論点に取り組んでください。保留することや後で戻る予定を宣言する必要はありません。"
         : v38
@@ -334,7 +336,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     case "repair_now":
     case "repair_before_revisit":
       if (v38) {
-        instruction = v38.participantV39
+        instruction = v41 ? V41_REPAIR_DIRECTIVE : v38.participantV39
           ? "今の疑問や食い違いを解消するため、聞かれたことへの回答、自分の見え方や違いの表明、説明・訂正・確認を必要に応じて使い分けてください。質問だけで修復しようとせず、必要のない確認や通じなかった聞き方を繰り返さないでください。"
           : "同じ点を解くため、すでに分かっている違いと自分の側で言える範囲を示し、必要な回答・説明・訂正・確認を使い分けてください。一致の確認を求められたら答え、説明のたびに確認を足さず、前に通じなかった聞き方をそのまま繰り返さないでください。";
         const severity = execution.severity?.[subject.id];
@@ -471,8 +473,13 @@ export function captureGeneration(
     workFigures: [...destinationFigures, ...activeIssues.flatMap(({ subject }) => subject.figures),
       ...(arrival?.kind === "issue" ? arrival.issue.subject.figures : [])],
   });
+  // The partner leads the current work: the AI's move to other work is a proposal or consultation, not a move.
+  // Unknown, joint or AI-led work is executed. The omitted initiative field is not read as AI-led.
+  const v41ProposeMove = v41 && (root.kind === "advance" || root.kind === "revisit") && v41Input?.initiative?.lead === "human";
+  const v41AiCarry = execution.issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
   const approach = root.kind === "stay" ? undefined :
-    root.kind === "revisit" ? participantV39
+    v41ProposeMove ? V41_MOVE_PROPOSAL_APPROACH :
+    root.kind === "revisit" ? v41 ? (v41AiCarry ? V41_REVISIT_AFTER_CARRY_APPROACH : V41_REVISIT_APPROACH) : participantV39
       ? "いったん離れたこの問題が今の対象共有や命名を妨げているため、今のやり取りの区切りで再び扱ってください。同じ図形の別の点を話す流れや、次の図形を選ぶ流れに沿って、以前の見立てや説明を手掛かりに対象を伝え、残っている疑問や食い違いに必要な自分の見え方・説明・訂正・確認を選んでください。戻ること自体の宣言は不要です。"
       : "前に途中になった点へ独立に戻り、その点を扱ってください。" :
     selfChoice ? (root.kind === "advance"
@@ -492,7 +499,7 @@ export function captureGeneration(
   const finishing = participantV39 && !v41 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
   const directive = (issue: ExecutedIssue) => {
-    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41);
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41, v41ProposeMove);
     if (!v41) return rows;
     const { action, subject } = issue;
     const extra = action.kind === "repair_now" || action.kind === "practical" ||
@@ -541,7 +548,7 @@ export function captureGeneration(
     移行の依頼: v41Direction,
     論点への指示: activeIssues.flatMap(directive),
     次の作業: approach || participantV39 && destination ? {
-      指示: context.participantV41 && root.kind === "revisit" ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
+      指示: context.participantV41 && root.kind === "revisit" && !v41ProposeMove ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
       行き先: destination ? { ...targetView(destination, evidence, destinationSubject), ...v41Destination } : undefined,
       実際に着いた後の作業: !participantV39 && arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
     着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? directive(arrival.issue) : undefined,
