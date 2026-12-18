@@ -92,11 +92,12 @@
 
 ## 試験（Node 24.22.1）
 
-- 新規：`v41-d-input`（5）、`v41-d-behavior`（12）、`v41-d-naming`（3）、`v41-d-compare`（6）。
-- 更新：`v41-staged-decision`（長文材料・人主導 hold/carry の行・revisit の文言）、`v41-instructions`（D digest と置換証明）。
-- 広域（v38〜v41・participant・memory・jev・parity、fixture 再取得後の最終）：1987 件中 pass 1980、fail 0、skip 7。
-- Node 22.23.4（CI 相当）：D の新規試験・instructions・staged-decision・parity の 48 件が全件 pass。
-- 型検査：`tsc -p tsconfig.runtime.json` はエラーなし。
+- 新規：`v41-d-input`、`v41-d-behavior`、`v41-d-naming`、`v41-d-compare`（13件）。修正第1回で F1〜F19 の反例の試験と正例の対照を追加した（旧版でも反例が再現することを確認）。
+- 更新：`v41-staged-decision`（元サイズの長文・F4・F5）、`v41-recovery`（F10・F12）、`v41-instructions`（D digest `5b9f1790…` は不変）、`parity-failure-fixture`（`failure-path-v41d-cddc6f40`）。
+- 広域（v38〜v41・participant・memory・jev・parity）：修正後 2013 件中 pass 2005、fail 1、skip 7。失敗の 1 件は失敗経路 fixture の再取得が必要な古さの検査で、再取得後の `parity-failure-fixture` は 8 件全件 pass。
+- Node 22（CI 相当）：D の試験・instructions・staged-decision・recovery の 67 件が全件 pass。
+- 型検査：`tsc -p tsconfig.runtime.json` と `tsc -p workers/tangram-experiment/tsconfig.json` はエラーなし。
+- 全体の広域を fixture 再取得後にもう一度通してはいない（fixture 以外のコードは変更していない）。
 
 ## 未確認
 
