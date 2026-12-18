@@ -108,6 +108,11 @@ export type V41SelectionTrace = Omit<VisualSelectionTrace, 'handling'> & Readonl
   version: typeof V41_SELECTION_VERSION;
   /** The offered candidates, recorded apart from the choice, its execution and any intervention. */
   candidates?: V41Candidates;
+  /**
+   * Issues without a candidate consistent with a kept partner move. They stay neutral and are not sent to C until the
+   * researcher decides how such issues coexist with the move (recorded apart from model failures).
+   */
+  held?: readonly string[];
   handling: readonly Readonly<{
     id: string;
     action: V41HandlingAction;

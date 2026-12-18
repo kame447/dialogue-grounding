@@ -306,40 +306,63 @@ const handedOver = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
 const plainRepair = { manipulation: 'p3_p4' as const };
 const delegated = { kind: 'advance', quoteId: quote(1), initiator: 'human', requestedWork: { kind: 'delegate_to_ai' } };
 
-test('handover: an explicit leave keeps the partner move; other issues stay AI-led minus contradicting choices (re-audit 1)', () => {
+test('handover: an explicit leave keeps the partner move; issues without a consistent candidate are held, not sent to C (re-audits)', () => {
   const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
-  // A new undetermined issue outside the leave: every normal candidate (hold, gather) would contradict the kept move,
-  // and practical is not a candidate for an undetermined issue. No candidate remains (the held case in report.md).
-  const held = stages(withLegs, { gaps: [leave, gap('undetermined', null, [c])], movement: handedOver });
-  assert.deepEqual(held.material.handover, { requestedBy: 'human', quoteId: quote(1), leadAfter: 'ai', destinationChooser: 'ai',
+  // A new undetermined issue outside the leave has no candidate consistent with the kept move (hold/gather wait, P5 is
+  // not for undetermined issues). It is held; an ordinary gap with can_proceed on a shared target keeps P5, and the
+  // eligible P2 stays selectable.
+  const mixed = stages(withLegs, { gaps: [leave, gap('explicit', null, [c]), gap('undetermined', null, [b])], proposeNamesFor: [c],
+    movement: handedOver }, () => ({ namingImpact: 'can_proceed' }));
+  assert.deepEqual(mixed.material.handover, { requestedBy: 'human', quoteId: quote(1), leadAfter: 'ai', destinationChooser: 'ai',
     moveRequest: { by: 'human', quoteId: quote(1), leave: ['tip'] } });
-  assert.deepEqual(held.material.initiative, { lead: 'unknown', quoteIds: [] });
-  assert.deepEqual(held.candidates.handling.map(h => h.actions), [[]]);
-  const local = held.candidates.handling[0].id;
-  for (const action of ['carry', 'gather', 'practical']) {
-    assert.equal(rejection(() => held.C.decode(select([{ id: local, action }]))).message, 'invalid_v41_selection:outside_candidates', action);
-  }
-  // C unavailable: the partner's move, its carry and the delegation stay; the AI-led issue stays undecided, never partner-led.
-  const neutral = held.C.unavailable('invalid_response').selected.plan;
-  assert.deepEqual([neutral.root.kind, neutral.requests.direction, neutral.handover?.moveRequest.leave],
-    ['human', delegated, ['tip']]);
-  assert.deepEqual(neutral.issues.map(i => [i.action.kind, 'origin' in i.action ? i.action.origin.kind : null]), [['carry', 'human'], ['in_progress', null]]);
-  // An ordinary gap outside the leave with can_proceed on a shared target can take P5; a partner hold does not block the move.
+  assert.deepEqual(mixed.material.initiative, { lead: 'unknown', quoteIds: [] });
+  const [practicalId, heldId] = stageRows<string>(mixed.B.request.messages, 'evaluate').filter(id => id.includes('local'));
+  assert.deepEqual(mixed.material.decide, [practicalId]);
+  assert.deepEqual(mixed.candidates, { handling: [{ id: practicalId, gap: 'explicit', actions: ['practical'], previousAiHold: false }],
+    movement: { kinds: ['stay', 'revisit'], revisit: ['legs'] } });
+  // A row for the held issue is not part of the answer.
+  assert.equal(rejection(() => mixed.C.decode(select([{ id: practicalId, action: 'practical' }, { id: heldId, action: 'gather' }]))).message,
+    'invalid_v40_visual_decision');
   const partnerHold = { ...gap('explicit', null, [b]), humanLed: 'hold', humanLedQuoteId: quote(1) };
-  const ok = stages(withLegs, { gaps: [leave, partnerHold, gap('explicit', null, [c])], proposeNamesFor: [c], movement: handedOver },
-    () => ({ namingImpact: 'can_proceed' }));
-  const [row] = ok.candidates.handling;
-  assert.deepEqual(row.actions, ['practical']);
   for (const movement of [stay, { ...stay, kind: 'revisit', issueId: 'legs' }]) {
-    const { plan } = (ok.C.decode(select([{ id: row.id, action: 'practical' }], movement)) as VisualDecision).selected;
+    const decision = mixed.C.decode(select([{ id: practicalId, action: 'practical' }], movement)) as VisualDecision;
+    assert.deepEqual((decision.trace.selection as { held?: readonly string[] }).held, [heldId]);
+    const { plan } = decision.selected;
     assert.deepEqual(plan.issues.map(i => [i.action.kind, 'origin' in i.action ? i.action.origin.kind : null]),
-      [['carry', 'human'], ['hold', 'human'], ['practical', 'ai']]);
+      [['carry', 'human'], ['practical', 'ai'], ['in_progress', null]]);
     for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
       const { execution, changes } = projectExecution(plan, strategy, plainRepair);
       assert.deepEqual([execution.root.kind, changes.length, execution.requestDirection, execution.handover?.leadAfter],
         [movement.kind === 'stay' ? 'human' : 'revisit', 0, delegated, 'ai'], strategy + movement.kind);
     }
+    // A partner-led hold with P5 is a valid plan in both conditions as well.
+    const withHold = stages(withLegs, { gaps: [leave, partnerHold, gap('explicit', null, [c])], proposeNamesFor: [c], movement: handedOver },
+      () => ({ namingImpact: 'can_proceed' }));
+    const row = withHold.candidates.handling[0];
+    const held = (withHold.C.decode(select([{ id: row.id, action: 'practical' }], movement)) as VisualDecision).selected.plan;
+    for (const strategy of ['bypass-enabled', 'repair-first'] as const) assert.equal(projectExecution(held, strategy, plainRepair).changes.length, 0);
   }
+  // Only held issues and nothing to choose: C is not called and the held issue is recorded as held.
+  const only = prepare(answered, { gaps: [leave, gap('undetermined', null, [c])], movement: handedOver }).evaluation!;
+  const ids = stageRows<string>(only.request.messages, 'evaluate');
+  const allowed = new Map(stageRows<V41PriorRecognition>(only.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
+  const none = only.decode(JSON.stringify({ evaluations: ids.map(id => ({ id, ...evaluation,
+    progress: allowed.get(id)!.progress[0], transition: allowed.get(id)!.transition[0] })) }));
+  assert.equal(none.request, null);
+  const selection = none.decision.trace.selection as { status: string; held?: readonly string[] };
+  assert.deepEqual([selection.status, selection.held, none.decision.selected.plan.root.kind], ['not_called', [ids[0]], 'human']);
+});
+
+test('re-audit 3 (#31565 item 1): after a partner-led carry and a handover, the AI still chooses the destination', () => {
+  const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
+  const { B, C, candidates } = stages(withLegs, { gaps: [leave], movement: handedOver });
+  assert.deepEqual(stageRows<string>(B.request.messages, 'evaluate'), ['legs']);
+  assert.deepEqual(candidates, { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['legs'] } });
+  const { plan } = (C.decode(select([], { ...stay, kind: 'revisit', issueId: 'legs' })) as VisualDecision).selected;
+  assert.deepEqual([plan.root.kind, plan.requests.direction, plan.issues[0].action.kind], ['revisit', delegated, 'carry']);
+  // A destination the partner named directly leaves nothing for the AI to choose.
+  const named = { ...stay, kind: 'human', figureId: c, quoteId: quote(1) };
+  assert.equal(prepare(withLegs, { gaps: [leave], movement: named }).evaluation, undefined);
 });
 
 test('handover alone is not a leave: AI-led choices follow the condition and a refused P4 cancels only its move (audit F2)', () => {

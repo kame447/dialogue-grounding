@@ -782,7 +782,10 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const partnerOn = v41 ? currentTarget.filter(f => unnamed.includes(f)) : [];
     const boundaryRevisit = eligibleRevisit.filter(id => !partnerOn.length ||
       prior.issues.some(i => i.id === id && i.figures.some(f => partnerOn.includes(f))));
-    const canRevisit = issues.every(i => i.action.kind === 'resolve') && (requestedNext ? eligibleRevisit.length > 0
+    // After a handover the partner-led rows are already settled by the partner; the AI still chooses where to go.
+    const settled = issues.every(i => i.action.kind === 'resolve' ||
+      !!handover && 'origin' in i.action && i.action.origin.kind === 'human');
+    const canRevisit = settled && (requestedNext ? eligibleRevisit.length > 0
       : movement.kind === 'stay' && (settledNow || settledJustBefore) && boundaryRevisit.length > 0);
     const revisitTargets = canRevisit && !requestedNext ? boundaryRevisit : eligibleRevisit;
     const reasons: VisualSelectionTrace['reasons'] = decide.length ? ['gap'] : canRevisit ? ['revisit'] : [];
@@ -862,13 +865,19 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     }
 
     function prepareSelection(evaluation?: V41EvaluationTrace): PreparedVisualSelection {
-      const candidates = v41 && evaluation?.status === 'ok' ? candidatesFor(evaluation.evaluations) : null;
-      const request = reasons.length && (!v41 || evaluation?.status === 'ok')
+      const built = v41 && evaluation?.status === 'ok' ? candidatesFor(evaluation.evaluations) : null;
+      // An issue with no candidate consistent with a kept partner move is held until the researcher decides how the two
+      // coexist: it stays neutral, is recorded as held (not a model failure), and C is not asked about it.
+      const held = built ? built.handling.filter(h => !h.actions.length).map(h => h.id) : [];
+      const candidates = built && { ...built, handling: built.handling.filter(h => h.actions.length) };
+      const chosen = decide.filter(id => !held.includes(id));
+      const needed = !candidates || chosen.length > 0 || candidates.movement.kinds.length > 1;
+      const request = reasons.length && needed && (!v41 || evaluation?.status === 'ok')
         ? textRequest(recognized, candidates
-          ? { evaluate, decide, revisitCandidates: revisitTargets, candidates, initiative, ...(handover && { handover }) }
+          ? { evaluate, decide: chosen, revisitCandidates: revisitTargets, candidates, initiative, ...(handover && { handover }) }
           : { decide, revisitCandidates }, evaluation?.evaluations) : null;
       const trace = { ...(v41 ? notSelected : notCalled), ...scope, ...(candidates && { candidates }),
-        inputBudget: request?.inputBudget ?? null };
+        ...(held.length && { held }), inputBudget: request?.inputBudget ?? null };
       const decision = { ...fallback, trace: { ...fallback.trace, ...(evaluation && { evaluation }), selection: trace } };
 
       function decodeSelection(raw: string): VisualDecision {
@@ -880,7 +889,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit';
         const result = { ...scope, status: 'ok' as const, inputBudget: trace.inputBudget, movement: kind };
         const selection: V41SelectionTrace | VisualSelectionTrace = v41
-          ? { ...notSelected, ...result, ...(candidates && { candidates }), handling: readRows(response.handling, decide, (h, id) => {
+          ? { ...notSelected, ...result, ...(candidates && { candidates }), ...(held.length && { held }),
+            handling: readRows(response.handling, chosen, (h, id) => {
             const offered = candidates?.handling.find(c => c.id === id);
             return { id, action: one(h.action, ['repair_now', 'gather', 'hold', 'carry', 'practical']),
               previousAiHold: offered?.previousAiHold ?? false };
