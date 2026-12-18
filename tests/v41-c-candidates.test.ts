@@ -9,6 +9,8 @@ import { prepareVisualDecision, visualDecisionRepairHint } from '../dialogue-mod
 import type { V41Candidates, V41Evaluation, V41PriorRecognition, VisualDecision, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stageRows, evaluation } from './support/v41-staged-decision.ts';
+import { selectWithJev, type JevProxy } from '../dialogue-model/runtime/diagnostics/v41-validation/jev-selection.ts';
+import { V41_AGREED_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 
 // v41 C: the program builds the per-issue candidate sets and the movement targets; C (the LLM) only compares them.
 type Row = Record<string, any>;
@@ -349,8 +351,9 @@ test('handover: an explicit leave keeps the partner move; issues without a consi
   const none = only.decode(JSON.stringify({ evaluations: ids.map(id => ({ id, ...evaluation,
     progress: allowed.get(id)!.progress[0], transition: allowed.get(id)!.transition[0] })) }));
   assert.equal(none.request, null);
-  const selection = none.decision.trace.selection as { status: string; held?: readonly string[] };
-  assert.deepEqual([selection.status, selection.held, none.decision.selected.plan.root.kind], ['not_called', [ids[0]], 'human']);
+  const selection = none.decision.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[] };
+  assert.deepEqual([selection.status, selection.decide, selection.held, none.decision.selected.plan.root.kind],
+    ['not_called', [], [ids[0]], 'human']);
 });
 
 test('re-audit 3 (#31565 item 1): after a partner-led carry and a handover, the AI still chooses the destination', () => {
@@ -453,4 +456,40 @@ test('re-audit 4: a neutral turn after an AI hold does not reset the repeated-P3
   const { candidates } = stages(prior, { gaps: [repeat] }, () => ({ progress: 'none', partnerContinuation: 'low' } as Partial<V41Evaluation>),
     history(2));
   assert.deepEqual(candidates.handling.map(h => [h.previousAiHold, h.actions]), [[true, ['gather', 'carry']]]);
+});
+
+test('audit #31569: the selection trace records the issues C answers; the Jev arm accepts C requests with held issues', async () => {
+  const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
+  const can = () => ({ namingImpact: 'can_proceed' as const });
+  const cases = [
+    { gaps: [leave, gap('explicit', null, [c]), gap('undetermined', null, [b])], proposeNamesFor: [c], movement: handedOver },
+    { gaps: [leave, gap('undetermined', null, [b]), gap('explicit', null, [c])], proposeNamesFor: [c], movement: handedOver },
+    { gaps: [leave, gap('undetermined', null, [c])], movement: handedOver },
+  ];
+  // CI has only the model-facing agreed sections (as in tests/v41-jev-selection.test.ts).
+  const lines = V41_AGREED_INSTRUCTIONS.split('\n').concat(Array.from({ length: 62 }, (_, i) => 'excluded_line_' + (129 + i)));
+  const model = 'typesafe/jev-1.14-20261014';
+  for (const fixture of cases) {
+    const { B, C, material } = stages(withLegs, fixture, can);
+    const evaluated = stageRows<string>(B.request.messages, 'evaluate');
+    const held = evaluated.filter(id => id !== 'legs' && !material.decide.includes(id));
+    assert.equal(held.length, 1);
+    let sent = 0;
+    const proxy: JevProxy = { async participantUsageChoices(payload: { questions: Record<string, { criteria: Record<string, string> }> }) {
+      sent++;
+      const answers = Object.fromEntries(Object.entries(payload.questions).map(([key, q]) => {
+        const labels = Object.keys(q.criteria);
+        return [key, { type: 'choice', choice: labels.at(-1), probabilities: Object.fromEntries(labels.map(l => [l, 1 / labels.length])), confidence: 0.5 }];
+      }));
+      return { status: 200, data: { id: 'gen-test', model, answers } };
+    } } as JevProxy;
+    const result = await selectWithJev(proxy, model, C.request!.messages, { lines, check() {}, write() {} });
+    assert.equal(sent, 1);
+    assert.ok('text' in result);
+    const decision = C.decode(result.text) as VisualDecision;
+    const trace = decision.trace.selection as { decide: readonly string[]; held?: readonly string[] };
+    assert.deepEqual([trace.decide, trace.held], [material.decide, held]);
+    const failed = C.unavailable('invalid_response').trace.selection as { decide: readonly string[]; held?: readonly string[] };
+    assert.deepEqual([failed.decide, failed.held], [material.decide, held]);
+  }
 });

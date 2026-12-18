@@ -876,7 +876,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         ? textRequest(recognized, candidates
           ? { evaluate, decide: chosen, revisitCandidates: revisitTargets, candidates, initiative, ...(handover && { handover }) }
           : { decide, revisitCandidates }, evaluation?.evaluations) : null;
-      const trace = { ...(v41 ? notSelected : notCalled), ...scope, ...(candidates && { candidates }),
+      // decide records the issues C actually answers; held issues are recorded apart in held.
+      const trace = { ...(v41 ? notSelected : notCalled), ...scope, decide: chosen, ...(candidates && { candidates }),
         ...(held.length && { held }), inputBudget: request?.inputBudget ?? null };
       const decision = { ...fallback, trace: { ...fallback.trace, ...(evaluation && { evaluation }), selection: trace } };
 
@@ -887,7 +888,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         const kind = one(selected.kind, ['stay', 'advance', 'revisit']);
         one(selected.choose, ['none', 'ai', 'human']);
         const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit';
-        const result = { ...scope, status: 'ok' as const, inputBudget: trace.inputBudget, movement: kind };
+        const result = { ...scope, decide: chosen, status: 'ok' as const, inputBudget: trace.inputBudget, movement: kind };
         const selection: V41SelectionTrace | VisualSelectionTrace = v41
           ? { ...notSelected, ...result, ...(candidates && { candidates }), ...(held.length && { held }),
             handling: readRows(response.handling, chosen, (h, id) => {

@@ -85,7 +85,12 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
     const visual = prepared.visualDecision;
     if (!visual?.trace.evaluation) throw Error('missing_evaluation_trace');
     const evaluation = visual.trace.evaluation;
-    if (evaluation.status === 'ok' ? !isDeepStrictEqual(forwarded, evaluation.evaluations) : forwarded !== undefined)
+    // C is legitimately skipped only when held issues leave nothing for C to choose.
+    const selection = visual.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[];
+      candidates?: { movement: { kinds: readonly string[] } } };
+    const skipped = forwarded === undefined && selection.status === 'not_called' && !!selection.held?.length &&
+      !selection.decide.length && (selection.candidates?.movement.kinds.length ?? 0) < 2;
+    if (evaluation.status === 'ok' ? !skipped && !isDeepStrictEqual(forwarded, evaluation.evaluations) : forwarded !== undefined)
       throw Error('evaluation_transfer');
     const generated = await turns.stages.generateStagedTurn(prepared, visual.selected, strategy);
     const { projection } = generated;

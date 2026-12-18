@@ -91,8 +91,15 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
     object(offered.movement) && Array.isArray(offered.movement.revisit));
   const candidates = ids(offered.movement.revisit);
   verify(isDeepStrictEqual(ids(state.revisitCandidates), candidates.length ? candidates : ids(state.revisitCandidates)));
-  verify(evaluate.length && isDeepStrictEqual(evaluate.slice(0, decide.length), decide) &&
-    evaluate.slice(decide.length).every(id => ids(state.revisitCandidates).includes(id)));
+  // B evaluates this turn's issues, then P2 targets. C answers only the issues it is asked about: issues held for the
+  // researcher's decision are this turn's recognized gaps that B evaluated and C does not answer.
+  const revisitIds = ids(state.revisitCandidates), split = evaluate.findIndex(id => revisitIds.includes(id));
+  const current = split < 0 ? evaluate : evaluate.slice(0, split), later = split < 0 ? [] : evaluate.slice(split);
+  const gapIds = object(state.recognized) && Array.isArray(state.recognized.gaps)
+    ? state.recognized.gaps.map(g => object(g) ? g.id : null) : [];
+  verify(evaluate.length && later.every(id => revisitIds.includes(id)) &&
+    isDeepStrictEqual(current.filter(id => decide.includes(id)), decide) &&
+    current.filter(id => !decide.includes(id)).every(id => gapIds.includes(id)));
   readV41Evaluations(state.evaluations, evaluate);
   const questions: Record<string, JevQuestion> = {};
   decide.forEach((id, i) => {

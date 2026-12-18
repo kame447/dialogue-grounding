@@ -126,7 +126,12 @@ async function* replayTurns(input: ReplayInput, check: Check, model: string, com
           side === 'jev' && (replayed !== saved.length || attempted !== !!selection)) throw Error('decision_replay');
       if (side !== 'state' && version === 'v41') {
         const evaluation = visual.trace.evaluation;
-        if (evaluation?.status === 'ok' ? !selection || !isDeepStrictEqual(material(selection, 'evaluations'), evaluation.evaluations)
+        // C is legitimately skipped only when held issues leave nothing for C to choose.
+        const chosen = visual.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[];
+          candidates?: { movement: { kinds: readonly string[] } } };
+        const skipped = !selection && chosen.status === 'not_called' && !!chosen.held?.length && !chosen.decide.length &&
+          (chosen.candidates?.movement.kinds.length ?? 0) < 2;
+        if (evaluation?.status === 'ok' ? !skipped && (!selection || !isDeepStrictEqual(material(selection, 'evaluations'), evaluation.evaluations))
           : selection !== undefined) throw Error('evaluation_transfer');
       }
       const { selected } = visual;
