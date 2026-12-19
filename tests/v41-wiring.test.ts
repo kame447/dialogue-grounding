@@ -62,7 +62,7 @@ test('v41 recognizes a gap, selects a strategy and reuses all three decisions af
     const message = result.data.choices[0].message;
     const recognition = JSON.parse(message.content);
     const { quoteId, figures } = recognition.references[0];
-    recognition.gaps = [{ existingIssueId: null, quoteId, figures, aspect: 'whole', gap: 'explicit',
+    recognition.gaps = [{ existingIssueId: null, point: '先端の向きの捉え方は同じか', quoteId, figures, aspect: 'whole', gap: 'explicit',
       ownView: '先端が下向き', partnerView: '先端が上向き', discrepancy: '先端の向きが違う',
       evidence: [quoteId], status: 'open', humanLed: 'none', humanLedQuoteId: null }];
     message.content = JSON.stringify(recognition);

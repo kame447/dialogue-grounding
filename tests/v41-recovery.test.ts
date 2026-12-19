@@ -22,7 +22,7 @@ const quoteId = 'q_2_0_' + events[1].text.length;
 const [a] = slots;
 const fixture = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
   replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], close: 'continue',
-  gaps: [{ existingIssueId: null, quoteId, figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
+  gaps: [{ existingIssueId: null, point: '双方は同じ見立てで図形を見ているか', quoteId, figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
     ownView: '先端が二つ', partnerView: '鳥に見える', discrepancy: 'まだ判断できない', evidence: [quoteId],
     origin: 'ai', originQuoteId: null, action: 'hold' }],
   movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null } };

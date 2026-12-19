@@ -28,13 +28,18 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
     instructions.V41_P4, instructions.V41_P5, instructions.V41_QUESTIONS].flatMap(s => s.split('\n').slice(1)).filter(Boolean);
   for (const line of strategyLines) assert.ok(!A.includes(line), line);
   assert.doesNotMatch(A, /後の段階で対応を選ぶ場面|背景のずれを理由に介入|今すぐ返答が必要かどうか|応答を求められていて判断が未確定/u);
-  for (const text of ['ずれなし：現在の相互理解に問題が認められない。まだ共同作業に必要な情報を得ていない通常の情報交換も含む。',
-    '判断未確定：相手が提示した対象・特徴・見立てと自分の認識が一致するか食い違うか、現時点では判断できない。',
-    'の食い違いが確認できる、または具体的な根拠から疑われる。', '食い違いを確認できないことだけを理由にずれなしとしない。通常の情報不足と判断未確定を区別する。',
+  // Revised definitions (#31521): per point, a concrete cue and whether a gap is more likely are judged separately.
+  for (const text of ['ずれなし：問題を疑う具体的なきっかけのない通常の情報交換。一致の証明は要らない。',
+    '判断未確定（undetermined）：具体的な手がかりはあるが、ずれがある方が有力とまでは判断できず、結論が未確定。',
+    'ずれの疑い（suspected）：確定ではないが、根拠からずれがある方が有力と判断できる。',
+    '明示的なずれ（explicit）：その食い違い自体を根拠から確認できる。原因の解明は要らない。', '通常の情報不足と判断未確定を区別する。',
     'gap の種類は公開対話の根拠から今回の時点の状態に更新する。', '修復が必要か、いつ扱うか、相手が補足しそうかも判断せず',
     '人が主導した保留・移行は humanLed']) assert.ok(A.includes(text), text);
-  // The JSON contract is unchanged: explicit/suspected are both gaps, undetermined is separate, no issue means no row.
+  for (const text of ['ずれなし：現在の相互理解に問題が認められない。', '食い違いを確認できないことだけを理由にずれなしとしない。',
+    'ずれの可能性として扱えます。']) assert.ok(!A.includes(text), text);
+  // explicit/suspected are both gaps, undetermined is separate, no issue means no row. Each row now names its point.
   assert.equal(instructions.V41_RECOGNITION_SHAPE.gaps[0].gap, 'explicit|suspected|undetermined');
+  assert.equal(instructions.V41_RECOGNITION_SHAPE.gaps[0].point, 'short neutral question for a new issue; null for an existing issue');
   assert.ok(A.includes(JSON.stringify(instructions.V41_RECOGNITION_SHAPE)));
   assert.ok(A.includes(instructions.V41_SAME_LIKE));
   // D and its generation lines are byte-identical to ffed53b9. B and C change only by the B six-item revision,

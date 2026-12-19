@@ -36,7 +36,7 @@ function quote(index: number) {
 }
 type Row = Record<string, unknown>;
 function gap(index = 0, existingIssueId: string | null = null) {
-  return { existingIssueId, quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
+  return { existingIssueId, point: existingIssueId === null ? '双方は同じ見立てで図形を見ているか' : null, quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: 'undetermined',
     ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [quote(index)],
     action: 'hold', origin: 'ai', originQuoteId: null };
 }
@@ -281,7 +281,8 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
 });
 
 test('long material preserves D instructions and examples even when issue evidence is reduced', async () => {
-  const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(1600) + i }));
+  // D receives each issue's point (要点); v41 points are A's own, so the long text is placed there.
+  const gaps = [1, 2, 3].map(i => ({ ...gap(), point: '判断材料'.repeat(1600) + i, discrepancy: '判断材料'.repeat(1600) + i }));
   const { generation, payload } = await run({ gaps });
   assert.ok(generation.inputBudget && generation.inputBudget.sentChars <= 16_000);
   assert.equal(payload.論点への指示.length, gaps.length);

@@ -360,7 +360,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     const local = recognition.newIssues.find(candidate => issuePlanId({ kind: "local", id: candidate.id }, evidence.throughTurn) === destinationId);
     if (local && !newIssues.has(destinationId)) {
       newIssues.set(destinationId, {
-        id: destinationId, point: evidence.quotes[local.quoteId]!.text, figures: local.figures ?? [], evidence: local.evidence,
+        id: destinationId, point: local.point ?? evidence.quotes[local.quoteId]!.text, figures: local.figures ?? [], evidence: local.evidence,
         gap: { origin: local.gap, quoteId: local.quoteId, aspect: local.aspect,
           ...(generationContext.v38 && local.gapLabel && { gapLabel: local.gapLabel }),
           ...(generationContext.v38 && local.figures === null && { targetUncertain: true }) },
