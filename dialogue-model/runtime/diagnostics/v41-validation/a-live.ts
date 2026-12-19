@@ -4,7 +4,9 @@
 // From the repository root, on a clean reviewed tree:
 // node dialogue-model/runtime/diagnostics/v41-validation/a-live.ts --plan
 // node dialogue-model/runtime/diagnostics/v41-validation/a-live.ts --execute-live a-live-YYYYMMDD-HHMMSS --tree <tree>
-// Limits: #31666 sets no budget cap; these guards only stop a runaway run (11 cases × 3, each with at most one repair).
+// Limits: #31666 sets no budget cap; these guards only stop a runaway run (12 cases × 3, each with at most one repair).
+// Scoring (audit #31690): format acceptance and the semantic score are kept apart. The decoder still accepts an answer
+// without a usable work field (older format), but only an explicit work field ({figureId, quoteId}) can meet the oracle.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +23,7 @@ import type { BLimits, Send } from './b-live.ts';
 import { cPrivateRoot } from './c-live.ts';
 import { v41CallOptions } from './pair.ts';
 
-export const A_LIMITS: BLimits = Object.freeze({ calls: 66, input: 2_000_000, output: 240_000, timeoutMs: 180_000, outputReserve: 8192 });
+export const A_LIMITS: BLimits = Object.freeze({ calls: 72, input: 2_000_000, output: 240_000, timeoutMs: 180_000, outputReserve: 8192 });
 export const A_REPEATS = 3;
 export const A_PRICE = 'unknown';
 const [left, middle, right] = VALIDATION_SLOTS;
@@ -30,6 +32,8 @@ type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
 /** `expected` is the figure the partner's last utterance actually works on, null for none, 'open' for a qualitative case. */
 export type ACase = Readonly<{ id: string; repeats: number; publicTurns: readonly Turn[]; prior: TrialMemory; focus: Focus;
   history: readonly V41WorkEntry[]; expected: string | null | 'open'; note: string }>;
+/** The raw work field of A's answer, apart from what the decoder makes of it. */
+export type RawWork = 'explicit' | 'absent' | 'null' | 'empty' | 'other';
 type Messages = VisualDecisionRequest['messages'];
 type Log = (file: string, row: unknown) => void;
 function stop(code: string): never { throw new ValidationTransportError(code); }
@@ -58,9 +62,9 @@ export function aCases(): ACase[] {
   const history: V41WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: left }];
   const cases: ACase[] = [];
   const add = (id: string, lines: readonly string[], expected: ACase['expected'], note: string,
-    prior = (t: Turn[]) => memory(t, legsTip)) => {
+    prior = (t: Turn[]) => memory(t, legsTip), focus: Focus = onLeft, before: readonly V41WorkEntry[] = history) => {
     const t = dialogue(lines);
-    cases.push({ id: 'acase-' + id, repeats: A_REPEATS, publicTurns: t, prior: prior(t), focus: onLeft, history, expected, note });
+    cases.push({ id: 'acase-' + id, repeats: A_REPEATS, publicTurns: t, prior: prior(t), focus, history: before, expected, note });
   };
   const base = [legs, legsReply, tip, tipReply];
   add('same-figure', [...base, 'うーん、こっちではやっぱり右に尖ってるよ。'], left, '今の図形の作業を続ける。');
@@ -72,13 +76,18 @@ export function aCases(): ACase[] {
     'AI の移行の提案を先送りしただけ。');
   add('comparison', [...base, '左の図形と真ん中の図形を比べると、左のほうが縦長かな？'], left, '今の図形の作業で別の図形を比較に使う。');
   add('acknowledgement', [...base, 'うん。'], null, '相槌だけ。');
-  add('boundary', [legs, legsReply, '右の図形はハサミって呼ぼうか。', 'いいですね、右の図形はハサミにしましょう。',
-    '次は一つ目。一つ目と二つ目を比べると、一つ目のほうが横長かな？'], left, '監査 #31665 項目3：命名の区切りで相手が左の図形を始め、真ん中を比較に使う。',
-  t => memory(t, [['legs', middle, 1]], [[right, 'ハサミ', 3]]));
+  // The ordinals are defined in the public dialogue; the work before this turn was on the right figure (named at turn 4).
+  add('boundary', ['左から順に一つ目、二つ目、三つ目って呼ぶね。二つ目、下が二本の脚みたいに分かれてるよね？',
+    'こちらでは二つ目の下は一つにまとまって見えます。', '三つ目はハサミって呼ぼうか。', 'いいですね、三つ目はハサミにしましょう。',
+    '次は一つ目。一つ目と二つ目を比べると、一つ目のほうが横長かな？'], left,
+  '監査 #31665 項目3：三つ目の命名の区切りで相手が一つ目（公開対話で左と定義）を始め、二つ目を比較に使う。',
+  t => memory(t, [['legs', middle, 1]], [[right, 'ハサミ', 3]]), { mode: 'single', figures: [right], center: right },
+  [{ turn: 2, figureId: middle }, { turn: 4, figureId: right }]);
   add('new-start', [...base, 'じゃあ右の図形。右の図形は道具みたいに見えるよ。'], right, '相手が別の図形の作業を始めた。');
   add('answer-other', [legs, legsReply, tip, 'こちらでは、その先は左に尖って見えます。ところで、真ん中の図形の脚は何本に見えますか？',
     '真ん中の図形の脚は二本だよ。'], middle, 'AI の質問に答えて別の図形の通常の質問回答（#31649）。');
-  add('question-other', [...base, 'ところで右の図形はどう見える？'], 'open', '別の図形の見え方を尋ねる：提案か作業の開始かは定めない（定性）。');
+  add('question-other', [...base, 'ところで右の図形はどう見える？'], right, '対象が明確な別の図形の見え方の通常の質問（#31649、監査 #31690）。');
+  add('question-unclear', [...base, 'ところで、ほかのはどう見える？'], null, '対象を特定できない質問（監査 #31690）。');
   return cases;
 }
 
@@ -103,16 +112,31 @@ export function prepareACases(cases: readonly ACase[] = aCases()) {
   });
 }
 
-/** A's work recognition and the fields it is read with; `met` compares only the work figure with the oracle. */
-export function aOutcome(c: ACase, decoded: ReturnType<PreparedVisualDecision['decode']>) {
+export function rawWorkOf(text: string): RawWork {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return 'other'; }
+  if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'work')) return 'absent';
+  const work = (value as { work: unknown }).work;
+  if (work === null) return 'null';
+  if (!work || typeof work !== 'object' || Array.isArray(work)) return 'other';
+  const keys = Object.keys(work);
+  return !keys.length ? 'empty' : keys.length === 2 && keys.includes('figureId') && keys.includes('quoteId') ? 'explicit' : 'other';
+}
+/**
+ * A's work recognition and the fields it is read with. `met` compares the work figure with the oracle only when the raw
+ * answer stated the work field explicitly; an omitted or empty field is format-accepted but never a semantic success.
+ */
+export function aOutcome(c: ACase, decoded: ReturnType<PreparedVisualDecision['decode']>, text: string) {
   const { trace, summary } = decoded.decision;
-  const work = trace.work ?? null;
-  return { work, target: summary.target, met: c.expected === 'open' ? null : (work?.figureId ?? null) === c.expected };
+  const work = trace.work ?? null, rawWork = rawWorkOf(text);
+  return { work, rawWork, target: summary.target,
+    met: c.expected === 'open' ? null : rawWork === 'explicit' && (work?.figureId ?? null) === c.expected };
 }
 
 export async function runACases(prepared: ReturnType<typeof prepareACases>, send: Send, log: Log,
   budget: { calls: () => number; output: () => number }, limits: BLimits = A_LIMITS) {
-  const summary = { calls: 0, accepted: 0, repaired: 0, failed: 0, met: 0, unmet: 0, open: 0, works: {} as Record<string, Record<string, number>> };
+  const summary = { calls: 0, accepted: 0, repaired: 0, failed: 0, met: 0, unmet: 0, open: 0,
+    rawWork: {} as Record<string, number>, works: {} as Record<string, Record<string, number>> };
   const repeats = Math.max(...prepared.map(p => p.c.repeats));
   for (let repeat = 1; repeat <= repeats; repeat++) for (const p of prepared) {
     if (repeat > p.c.repeats) continue;
@@ -126,7 +150,7 @@ export async function runACases(prepared: ReturnType<typeof prepareACases>, send
       const reply = await send(sent.messages);
       summary.calls++;
       let error: string | null = null;
-      try { result = aOutcome(p.c, p.recognition.decode(reply.text)); }
+      try { result = aOutcome(p.c, p.recognition.decode(reply.text), reply.text); }
       catch (thrown) { cause = thrown; error = thrown instanceof Error ? thrown.message : 'invalid'; }
       attempts.push({ attempt: attempt + 1, elapsedMs: Date.now() - started, usage: reply.usage, raw: reply.text, error });
       if (!result && !attempt) sent = visualStageRepair(p.request, cause);
@@ -135,9 +159,10 @@ export async function runACases(prepared: ReturnType<typeof prepareACases>, send
       summary.accepted++;
       if (attempts.length > 1) summary.repaired++;
       if (result.met === null) summary.open++; else if (result.met) summary.met++; else summary.unmet++;
+      summary.rawWork[result.rawWork] = (summary.rawWork[result.rawWork] ?? 0) + 1;
     } else summary.failed++;
     const tally = summary.works[p.c.id] ??= {};
-    const key = result ? String(result.work?.figureId ?? null) : 'failed';
+    const key = !result ? 'failed' : result.rawWork === 'explicit' ? String(result.work?.figureId ?? null) : 'work_' + result.rawWork;
     tally[key] = (tally[key] ?? 0) + 1;
     log('results.jsonl', { case: p.c.id, repeat, attempts, ...result, expected: p.c.expected, note: p.c.note });
   }

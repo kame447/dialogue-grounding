@@ -21,7 +21,7 @@ const answer = (messages: Messages, figureId: string | null, center = 's-1001') 
 
 test('the fixed A cases are checked before any call: A only, no oracle, within the budget', () => {
   const prepared = prepareACases();
-  assert.equal(prepared.length, 11);
+  assert.equal(prepared.length, 12);
   assert.ok(prepared.reduce((n, p) => n + p.c.repeats * 2, 0) <= A_LIMITS.calls);
   for (const p of prepared) {
     assert.ok(isARequest(p.request.messages), p.c.id);
@@ -29,7 +29,12 @@ test('the fixed A cases are checked before any call: A only, no oracle, within t
     assert.ok(wire.includes(JSON.stringify(p.c.publicTurns.at(-1)!.text)), p.c.id);
     assert.doesNotMatch(wire, /acase-|"expected"|"note"/u);
   }
-  assert.deepEqual(aCases().map(c => c.expected), ['s-1001', null, null, null, null, 's-1001', null, 's-1001', 's-1003', 's-1002', 'open']);
+  assert.deepEqual(aCases().map(c => c.expected), ['s-1001', null, null, null, null, 's-1001', null, 's-1001', 's-1003', 's-1002', 's-1003', null]);
+  // The boundary case: the attention and work before this turn are on the right figure, not on the expected one.
+  const boundary = prepared.find(p => p.c.id === 'acase-boundary')!;
+  const material = JSON.parse(boundary.request.messages.at(-1)!.content as string);
+  assert.deepEqual([material.previousAttention.center, boundary.c.history.at(-1)], ['s-1003', { turn: 4, figureId: 's-1003' }]);
+  assert.match(boundary.c.publicTurns[0].text, /左から順に一つ目、二つ目、三つ目/u);
   // C (and so B) requests are refused.
   assert.equal(isARequest(cSelection(cCases()[0]).request!.messages), false);
 });
@@ -45,15 +50,23 @@ test('a rejected A answer gets the one production repair; the work figure is sco
   const rows: any[] = [];
   const summary = await runACases(prepared, send, (_, row) => rows.push(row), counters(calls), { ...A_LIMITS, calls: 18 });
   assert.deepEqual([summary.calls, summary.accepted, summary.repaired, summary.failed, summary.met, summary.unmet, summary.open],
-    [18, 9, 9, 0, 0, 6, 3]);
+    [18, 9, 9, 0, 0, 9, 0]);
   assert.ok(sent.every(isARequest));
   assert.deepEqual(rows.slice(0, 3).map(r => [r.case, r.work.figureId, r.met]),
-    [['acase-proposal', 's-1001', false], ['acase-new-start', 's-1001', false], ['acase-question-other', 's-1001', null]]);
+    [['acase-proposal', 's-1001', false], ['acase-new-start', 's-1001', false], ['acase-question-other', 's-1001', false]]);
   // A null work on the proposal case meets the oracle.
   const proposal = prepareACases().find(p => p.c.id === 'acase-proposal')!;
   const ok = await runACases([proposal], async m => ({ text: answer(m, null), usage: { inputTokens: 1, outputTokens: 1 } }), () => {},
     counters({ n: 0 }), { ...A_LIMITS, calls: 3 });
-  assert.deepEqual([ok.met, ok.unmet], [3, 0]);
+  assert.deepEqual([ok.met, ok.unmet, ok.rawWork], [3, 0, { explicit: 3 }]);
+  // Audit #31690: an omitted or empty work field is accepted as a format but never scored as a correct null.
+  for (const [shape, edit] of [['absent', (o: any) => { delete o.work; }], ['empty', (o: any) => { o.work = {}; }]] as const) {
+    const run = await runACases([proposal], async m => {
+      const o = JSON.parse(answer(m, null)); edit(o);
+      return { text: JSON.stringify(o), usage: { inputTokens: 1, outputTokens: 1 } };
+    }, () => {}, counters({ n: 0 }), { ...A_LIMITS, calls: 3 });
+    assert.deepEqual([run.accepted, run.met, run.unmet, run.rawWork, run.works['acase-proposal']], [3, 0, 3, { [shape]: 3 }, { ['work_' + shape]: 3 }], shape);
+  }
   await assert.rejects(runACases(prepared, send, () => {}, counters({ n: A_LIMITS.calls })), /call_budget/);
   assert.equal(typeof aRecognition, 'function');
 });

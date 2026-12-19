@@ -199,11 +199,11 @@ function scenes31666(add: Add) {
   }
   add('last-figure', [...naming, '左の図形、上の先が右に尖ってるよね？鳥の頭みたい。', 'こちらでは、その先は左に尖って見えます。向きが違うかもしれません。',
     'うーん、こっちではやっぱり右に尖ってるよ。'],
-  t => memory(t, [{ id: 'tip', figures: [left], turn: 5, point: '左の図形の上の先端の向き', views: tipViews }], named),
-  t => ({ gaps: [gap(t, 7, 'explicit', tipViews, { issue: 'tip' })], work: work(t, 7) }),
+  t => memory(t, [{ id: 'tip', figures: [left], turn: 5, point: '左の図形の上の先端の向き', views: tipViews, aspect: 'orientation' }], named),
+  t => ({ gaps: [gap(t, 7, 'explicit', tipViews, { issue: 'tip', aspect: 'orientation' })], work: work(t, 7) }),
   { actions: [['repair_now', 'carry']], kinds: ['stay', 'advance'], revisit: [],
-    aspects: [{ issueId: 'tip', figureId: left, aspects: ['contrast', 'orientation', 'naming'] }] },
-  '監査 #31665 項目2：最後の未命名図形で再訪先なし。P4 の行き先は同じ図形の別の側面だけ。',
+    aspects: [{ issueId: 'tip', figureId: left, aspects: ['whole', 'contrast', 'naming'] }] },
+  '監査 #31665 項目2：最後の未命名図形で再訪先なし。先端の向き（orientation）の P4 の行き先は同じ図形の別の側面だけ。',
   () => stuck, [...namedWork, { turn: 6, figureId: left }]);
   add('p4-without-p1', ['右の図形、何かの道具っぽくない？', 'どんな道具に見えますか？持ち手のような部分はありますか？',
     'うーん、なんとなく道具っぽいだけで、よく分からないな。'],
@@ -215,7 +215,7 @@ function scenes31666(add: Add) {
   { actions: [['hold', 'gather', 'carry']], kinds: ['stay', 'advance'], revisit: [],
     newFigure: [{ issueId: 'tool', figureIds: [left, middle] }],
     aspects: [{ issueId: 'tool', figureId: right, aspects: ['contrast', 'orientation', 'naming'] }] },
-  '研究者決定 #31653：過去に P1 のない（情報収集だけの）停滞した論点の P4。', () => stuck, [{ turn: 2, figureId: right }],
+  '研究者決定 #31653：過去に P1 のない停滞した論点の P4。AI の情報収集（gather）の記録はある（方略の記録が全くない場合とは別）。', () => stuck, [{ turn: 2, figureId: right }],
   { mode: 'single', figures: [right], center: right });
   add('boundary-p2', ['真ん中の図形、下が二本の脚みたいに分かれてるよね？', 'こちらでは真ん中の図形の下は一つにまとまって見えます。',
     '左の図形は鳥って呼ぼうか。', 'いいですね、左は鳥にしましょう。', 'うん、鳥で決まりだね。'],
