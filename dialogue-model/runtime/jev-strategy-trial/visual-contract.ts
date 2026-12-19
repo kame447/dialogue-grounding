@@ -109,8 +109,11 @@ export type V41HandlingAction = 'repair_now' | 'gather' | 'hold' | 'carry' | 'pr
 export type V41Candidates = Readonly<{
   handling: readonly Readonly<{ id: string; gap: V41GapKind; actions: readonly V41HandlingAction[]; previousAiHold: boolean }>[];
   movement: Readonly<{ kinds: readonly ('stay' | 'advance' | 'revisit')[]; revisit: readonly string[];
-    /** Issues whose P4 can go to another unnamed figure (advance with choose=ai); present only when offered. */
-    newFigure?: readonly string[];
+    /**
+     * Per issue whose P4 can go to another unnamed figure (advance with choose=ai): the unnamed figures left when that issue's
+     * figures are excluded. Carrying several issues there needs a figure common to all their rows. Present only when offered.
+     */
+    newFigure?: readonly Readonly<{ issueId: string; figureIds: readonly FigureId[] }>[];
     /**
      * P4 to an independent aspect of the issue's own figure (researcher #31653), one row per issue that may be carried;
      * present only when offered.

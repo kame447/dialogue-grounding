@@ -51,7 +51,8 @@ const gapRow = (id: string) => ({ id, gap: 'explicit', actions: ['repair_now', '
 const undeterminedRow = (id: string) => ({ id, gap: 'undetermined', actions: ['hold', 'gather', 'carry'], previousAiHold: true });
 const offer = (handling: { id: string; actions: string[] }[], revisit: string[], aspects?: object[]) => ({ handling,
   movement: { kinds: ['stay', 'advance', ...revisit.length ? ['revisit'] : []], revisit,
-    newFigure: handling.filter(h => h.actions.includes('carry')).map(h => h.id), ...aspects && { aspects } } });
+    newFigure: handling.filter(h => h.actions.includes('carry')).map(h => ({ issueId: h.id, figureIds: ['s-0002', 's-0003'] })),
+    ...aspects && { aspects } } });
 const base = { evaluate: ['a'], decide: ['a'], revisitCandidates: ['b', 'c'], evaluations: [evaluation('a')],
   candidates: offer([gapRow('a')], ['b', 'c']) };
 const messages = (state: object): Capture['messages'] => [
@@ -142,11 +143,10 @@ test('a P4 move to another aspect of the carried issue\'s figure is one movement
       'candidates.movement.aspects にある、carry する論点と同じ図形の独立した別の側面への移行をするかどうかを選んでください。');
     assert.deepEqual(Object.keys(q.criteria), ['stay', ...revisit.map((_, i) => 'revisit_' + (i + 1)), 'aspect_1', 'aspect_2']);
     assert.equal(q.criteria.aspect_2, section(95, 108) + '持ち越す論点：a、移る先：同じ図形 s-0001 の側面 naming');
-    // Negative control: a carry with no move chosen and no other unnamed figure offered stays (C then rejects it).
+    // Negative control: a carry with no move chosen and no other unnamed figure offered is an inconsistent answer.
     const stayed = mock({ handling_1: 'carry', movement: 'stay' });
-    const kept = await selectWithJev(stayed.proxy, model, messages(state), stayed.record);
-    assert.ok('text' in kept);
-    assert.equal(JSON.parse(kept.text).movement.kind, 'stay');
+    assert.deepEqual(await selectWithJev(stayed.proxy, model, messages(state), stayed.record), { unusable: 'jev_inconsistent_answer' });
+    assert.equal(stayed.rows[0].unusable, 'jev_inconsistent_answer');
   }
   // Rows that do not belong to a decided issue stop before dispatch.
   const { proxy, record, bodies } = mock();

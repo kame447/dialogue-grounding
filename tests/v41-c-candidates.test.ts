@@ -90,7 +90,7 @@ test('candidate sets follow the current recognition, P4 needs an issue raised be
     ['undetermined', ['hold', 'gather', 'carry']]] as const) {
     const { candidates } = stages(answered, { gaps: [gap(kind, 'tip')] });
     assert.deepEqual(candidates.handling, [{ id: 'tip', gap: kind, actions, previousAiHold: false }], kind);
-    assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance'], revisit: [], newFigure: ['tip'], aspects: ofA });
+    assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance'], revisit: [], newFigure: [{ issueId: 'tip', figureIds: [b, c] }], aspects: ofA });
   }
   // Researcher #31653: a past P1 is one sign, not a condition. An issue recognized before but never handled by a recorded
   // AI strategy (a failed B or C left it in_progress) is offered P4 as well; C weighs the public dialogue and B.
@@ -155,7 +155,7 @@ test('with P4 possible and P2 targets, B evaluates both in the same call and C m
   const legs = stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').find(r => r.id === 'legs')!;
   assert.deepEqual([legs.now, legs.allowed], ['not_recognized', { progress: ['not_applicable'], transition: ['not_applicable'] }]);
   assert.deepEqual(evaluations.map(e => e.id), ['tip', 'legs']);
-  assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'], newFigure: ['tip'],
+  assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'], newFigure: [{ issueId: 'tip', figureIds: [b, c] }],
     aspects: [{ issueId: 'tip', figureId: a, aspects: ['contrast', 'orientation', 'naming'] }] });
   const decision = C.decode(select([{ id: 'tip', action: 'carry' }], { ...stay, kind: 'revisit', issueId: 'legs' }));
   assert.equal(decision.selected.plan.root.kind, 'revisit');
@@ -268,18 +268,93 @@ test('#31665 item 4: the Jev selection diagnostic can choose a P4 move to anothe
       }));
       return { status: 200, data: { id: 'gen-test', model, answers } };
     } } as unknown as JevProxy;
-    const result = await selectWithJev(proxy, model, C.request!.messages, { lines, check() {}, write() {} });
-    assert.ok('text' in result);
+    const written: { unusable?: string }[] = [];
+    const result = await selectWithJev(proxy, model, C.request!.messages, { lines, check() {}, write(row) { written.push(row); } });
     if (!expected) {
-      // Carry with no move chosen: no other unnamed figure is offered, so it stays and C rejects the inconsistent answer.
-      assert.deepEqual(JSON.parse(result.text).movement, { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none' });
-      assert.equal(rejection(() => C.decode(result.text)).message, 'invalid_v41_selection:carry_and_move_mismatch');
+      // Carry with no move chosen and no other unnamed figure offered: an inconsistent answer, recorded as a failure.
+      assert.deepEqual([result, written.map(r => r.unusable)], [{ unusable: 'jev_inconsistent_answer' }, ['jev_inconsistent_answer']]);
       continue;
     }
+    assert.ok('text' in result);
     const { plan } = (C.decode(result.text) as VisualDecision).selected;
     assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'aspect', figureId: a, aspect: expected }, movementChoice);
     assert.deepEqual(['bypass-enabled', 'repair-first'].map(strategy =>
       projectExecution(plan, strategy as 'bypass-enabled', plainRepair).execution.root.kind), ['advance', 'stay'], movementChoice);
+  }
+});
+
+// BreezyKoch #31673 (16th audit of #31665/#31666).
+const jevAnswering = (choices: Record<string, string>) => {
+  const model = 'typesafe/jev-1.14-20261014', rows: { unusable?: string }[] = [];
+  const lines = V41_AGREED_INSTRUCTIONS.split('\n').concat(Array.from({ length: 62 }, (_, i) => 'excluded_line_' + (129 + i)));
+  const proxy = { async participantUsageChoices(payload: { questions: Record<string, { criteria: Record<string, string> }> }) {
+    const answers = Object.fromEntries(Object.entries(payload.questions).map(([key, q]) => {
+      const labels = Object.keys(q.criteria);
+      return [key, { type: 'choice', choice: choices[key] ?? labels[0], probabilities: Object.fromEntries(labels.map(l => [l, 1 / labels.length])), confidence: 0.5 }];
+    }));
+    return { status: 200, data: { id: 'gen-test', model, answers } };
+  } } as unknown as JevProxy;
+  return { rows, run: (messages: VisualDecisionRequest['messages']) => selectWithJev(proxy, model, messages, { lines, check() {}, write(row) { rows.push(row); } }) };
+};
+test('#31673 item 1: a Jev aspect label keeps its own source issue, which must be the one carried', async () => {
+  for (const order of [['shape', 'axis'], ['axis', 'shape']]) {
+    const prior = applyTrialUpdates(createTrialMemory({ newIssues: order.map(id => sub(id, id === 'shape' ? 'contrast' : 'orientation')) }),
+      { recognitions: order.map(id => recognized(id, [a])) });
+    const run = stages(prior, { gaps: order.map(id => ({ ...gap('explicit', id), aspect: id === 'shape' ? 'contrast' : 'orientation' })),
+      proposeNamesFor: [a] }, id => id === 'shape' ? { namingImpact: 'can_proceed' } : {});
+    const labels = run.candidates.movement.aspects!.flatMap(r => r.aspects.map(aspect => `${r.issueId}:${aspect}`));
+    const label = (row: string) => 'aspect_' + (labels.indexOf(row) + 1);
+    const handling = Object.fromEntries(order.map((id, i) => ['handling_' + (i + 1), id === 'shape' ? 'practical' : 'carry']));
+    // Both rows offer naming: the carried axis's label is accepted, the practical shape's label is a failed answer.
+    const right = jevAnswering({ ...handling, movement: label('axis:naming') });
+    const accepted = await right.run(run.C.request!.messages);
+    assert.ok('text' in accepted, order.join());
+    const { plan } = (run.C.decode(accepted.text) as VisualDecision).selected;
+    assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'aspect', figureId: a, aspect: 'naming' }, order.join());
+    for (const row of ['shape:naming', 'shape:orientation']) {
+      const wrong = jevAnswering({ ...handling, movement: label(row) });
+      assert.deepEqual(await wrong.run(run.C.request!.messages), { unusable: 'jev_inconsistent_answer' }, order.join() + row);
+      assert.equal(wrong.rows[0].unusable, 'jev_inconsistent_answer');
+    }
+  }
+});
+
+test('#31673 item 2: carrying several issues to another unnamed figure needs one left after all of their figures', async () => {
+  // a and b are unnamed (c is named); tip on a and legs on b are both offered P4 to the other figure.
+  for (const order of [['tip', 'legs'], ['legs', 'tip']]) {
+    const gaps = order.map(id => id === 'tip' ? gap('explicit', 'tip') : gap('explicit', 'legs', [b]));
+    const run = stages(agreedOn(withLegs, c), { gaps });
+    assert.deepEqual(run.candidates.movement.newFigure, order.map(id => ({ issueId: id, figureIds: id === 'tip' ? [b] : [a] })), order.join());
+    const both = order.map(id => ({ id, action: 'carry' })), toNew = { ...stay, kind: 'advance', choose: 'ai' };
+    const none = rejection(() => run.C.decode(select(both, toNew)));
+    assert.equal(none.message, 'invalid_v41_selection:no_remaining_figure', order.join());
+    assert.match(none.hint!, /carry を共通の図形が残る論点に絞り/u);
+    assert.deepEqual(await jevAnswering({ handling_1: 'carry', handling_2: 'carry', movement: 'stay' }).run(run.C.request!.messages),
+      { unusable: 'jev_inconsistent_answer' }, order.join());
+    // Controls: carrying one issue (each in turn, the other not current) goes to the other figure, in C and through Jev.
+    for (const id of order) {
+      const single = stages(agreedOn(withLegs, c), { gaps: gaps.filter((_, i) => order[i] === id) });
+      const { plan } = (single.C.decode(select([{ id, action: 'carry' }], toNew)) as VisualDecision).selected;
+      assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'ai_choice', figures: [id === 'tip' ? b : a] }, id);
+      const viaJev = await jevAnswering({ handling_1: 'carry' }).run(single.C.request!.messages);
+      assert.ok('text' in viaJev && (single.C.decode(viaJev.text) as VisualDecision).selected.plan.root.kind === 'advance', id);
+    }
+    // A carried issue on both a and b has no other unnamed figure: with tip carried too, no figure remains for choose=ai.
+    const pairMemory = applyTrialUpdates(agreedOn(withLegs, c), { newIssues: [issue('pair', [a, b])], recognitions: [recognized('pair', [a, b])] });
+    const pairGaps = order.map(id => id === 'tip' ? gap('explicit', 'tip') : gap('explicit', 'pair', [a, b]));
+    const pair = stages(pairMemory, { gaps: pairGaps });
+    assert.deepEqual([pair.candidates.movement.newFigure, pair.candidates.movement.revisit], [[{ issueId: 'tip', figureIds: [b] }], ['legs']], order.join());
+    const pairCarried = order.map(id => ({ id: id === 'tip' ? 'tip' : 'pair', action: 'carry' }));
+    assert.equal(rejection(() => pair.C.decode(select(pairCarried, toNew))).message, 'invalid_v41_selection:no_remaining_figure', order.join());
+    assert.equal((pair.C.decode(select(pairCarried, { ...stay, kind: 'revisit', issueId: 'legs' })) as VisualDecision).selected.plan.root.kind, 'revisit');
+    assert.deepEqual(await jevAnswering({ handling_1: 'carry', handling_2: 'carry', movement: 'stay' }).run(pair.C.request!.messages),
+      { unusable: 'jev_inconsistent_answer' }, order.join());
+    // With c also unnamed, both carries go to c.
+    const open = stages(withLegs, { gaps });
+    const shared = (open.C.decode(select(both, toNew)) as VisualDecision).selected.plan;
+    assert.deepEqual(shared.root.kind !== 'stay' && shared.root.destination, { kind: 'ai_choice', figures: [c] }, order.join());
+    const jevShared = await jevAnswering({ handling_1: 'carry', handling_2: 'carry' }).run(open.C.request!.messages);
+    assert.ok('text' in jevShared && (open.C.decode(jevShared.text) as VisualDecision).selected.plan.root.kind === 'advance');
   }
 });
 

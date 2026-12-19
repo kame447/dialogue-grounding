@@ -41,7 +41,7 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   // proven against the ffed53b9/1218996a digests in the next test.
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   assert.equal(digest(B), '3cdc021ed6f1c22dac38c2fa807391b774537bd8fcc613885674abef2b8eb6e8');
-  assert.equal(digest(C), '05968184fd2c53a6a9f2b738852ea9e85e9e5b834f885e6d6808ab45d985f100');
+  assert.equal(digest(C), '75412e33dd4b81e2deaa29907483dd180181a262ea55d933c229a91b7b91008e');
   assert.equal(digest(previousC(C)), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
   assert.equal(digest(D), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');

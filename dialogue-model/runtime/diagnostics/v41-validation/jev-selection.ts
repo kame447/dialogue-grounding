@@ -98,8 +98,13 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   verify(Array.isArray(offered.handling) && isDeepStrictEqual(offered.handling.map(h => h.id), decide) &&
     object(offered.movement) && Array.isArray(offered.movement.revisit));
   const candidates = ids(offered.movement.revisit);
-  const newFigure = offered.movement.newFigure === undefined ? [] : ids(offered.movement.newFigure);
-  verify(newFigure.every(id => decide.includes(id)));
+  const newFigureRows: unknown = offered.movement.newFigure ?? [];
+  verify(Array.isArray(newFigureRows));
+  const newFigure = new Map(newFigureRows.map((r: unknown) => {
+    verify(object(r) && typeof r.issueId === 'string' && decide.includes(r.issueId));
+    return [r.issueId, ids(r.figureIds)] as const;
+  }));
+  verify(newFigure.size === newFigureRows.length);
   const rows: unknown = offered.movement.aspects ?? [];
   verify(Array.isArray(rows));
   const aspects: AspectMove[] = rows.flatMap((r: unknown) => {
@@ -202,12 +207,20 @@ export async function selectWithJev(proxy: JevProxy, expectedModel: string, mess
     return { unusable };
   }
   const answers = data.answers;
-  await record.write({ ...row, answers });
   const selected = decide.map((id, i) => ({ id, action: answers[handlingKey(i)].choice }));
+  const carried = selected.filter(h => h.action === 'carry').map(h => h.id);
   const issueId = candidates.find((_, i) => answers.movement?.choice === revisitKey(i)) ?? null;
   const toAspect = aspects.find((_, i) => answers.movement?.choice === aspectKey(i)) ?? null;
-  // A carry without a chosen move goes to another unnamed figure only where Terra's candidates offer it for that issue.
-  const advance = !issueId && !toAspect && selected.some(h => h.action === 'carry' && newFigure.includes(h.id));
+  // A carry without a chosen move goes to another unnamed figure (choose=ai) only where a figure common to the newFigure
+  // rows of all the carried issues remains. An aspect label belongs to its own source issue, which must be carried. Any
+  // other combination is an inconsistent answer: recorded as a diagnostic failure, never converted into a C answer.
+  const rows = carried.map(id => newFigure.get(id) ?? []);
+  const advance = !issueId && !toAspect && carried.length > 0 && rows[0].some(f => rows.every(r => r.includes(f)));
+  if (toAspect && !carried.includes(toAspect.issueId) || !issueId && !toAspect && carried.length && !advance) {
+    await record.write({ ...row, answers, unusable: 'jev_inconsistent_answer' });
+    return { unusable: 'jev_inconsistent_answer' };
+  }
+  await record.write({ ...row, answers });
   const movement = issueId ? { kind: 'revisit', figureId: null, issueId, aspect: null, choose: 'none' }
     : toAspect ? { kind: 'advance', figureId: toAspect.figureId, issueId: null, aspect: toAspect.aspect, choose: 'none' }
     : { kind: advance ? 'advance' : 'stay', figureId: null, issueId: null, aspect: null, choose: advance ? 'ai' : 'none' };
