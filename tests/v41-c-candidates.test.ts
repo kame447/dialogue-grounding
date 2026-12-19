@@ -505,6 +505,15 @@ test('an ordinary exchange on another figure leaves the issue for P2; a figure p
   for (const entries of [[{ turn: 4, figures: [a, b] }], [{ turn: 2, figures: [b] }], []]) {
     assert.equal(later(entries), undefined, JSON.stringify(entries));
   }
+  // Audit #31644: after a failed A the previous attention (b) is only carried over. With a history, only its recorded
+  // turns count: no work elsewhere after the AI's revisit at 4 offers no P2, later recorded work on b does.
+  const revisited = applyTrialUpdates(prior, { attempts: [{ issueId: 'tip',
+    attempt: { id: 'tip@4', turn: 4, kind: 'revisit', evidence: [quote(0)] } }] });
+  const afterFailure = (entries: { turn: number; figures: string[] }[]) => prepare(revisited,
+    { ...noTarget, movement: { ...handedOver, quoteId: quote(3) } }, 3, history(3), onB, entries).evaluation;
+  assert.equal(afterFailure([{ turn: 2, figures: [a] }, { turn: 4, figures: [b] }]), undefined);
+  assert.deepEqual(stageRows<string>(afterFailure([{ turn: 4, figures: [b] }, { turn: 6, figures: [b] }])!.request.messages,
+    'evaluate'), ['tip']);
   // §3: centre a, b compared; "aは置いてcに移ろう。比較したbは向きが違っても同じ図形だね". A passes a only.
   const compared: Focus = { mode: 'compare', figures: [a, b], center: a };
   const toC = { ...stay, kind: 'human', figureId: c, quoteId: quote(1) };

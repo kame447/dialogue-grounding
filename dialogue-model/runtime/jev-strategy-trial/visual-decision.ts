@@ -804,8 +804,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const lastWork = issue.attempts.filter(a => a.kind !== 'observation').at(-1);
       // v41: an ordinary exchange on other figures after the issue's last handling also counts, however many turns
       // without a target followed it. A turn counts when A's recognized target was on other figures only; a comparison
-      // that includes this issue's figure does not. A saved state without the history falls back to the previous turn.
-      const attended = [...input.attentionHistory ?? [], { turn: latestAiTurn, figures: input.previousAttention?.figures ?? [] }];
+      // that includes this issue's figure does not. Only a saved state without the history (even an empty one) falls back
+      // to the previous turn's attention; a carried-over attention after a failed A is never counted as a later turn.
+      const attended = input.attentionHistory ?? [{ turn: latestAiTurn, figures: input.previousAttention?.figures ?? [] }];
       const elsewhere = v41 && attended.some(({ turn, figures }) => turn > last && figures.length > 0 &&
         !figures.some(f => issue.figures.includes(f)));
       return lastWork?.kind === 'carry' || elsewhere ||
