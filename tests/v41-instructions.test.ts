@@ -44,8 +44,8 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   assert.equal(digest(C), '3dae3ffb31e3ba952504367898414155e9a5c849cdab76d3ac5cdc4996931b21');
   assert.equal(digest(previousC(C)), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
   // D differs from ffed53b9 by the stage-2 function lines and the replaced naming lock line only (proof below).
-  // The ffed53b9 general naming lock line ("修復を指示された図形は…命名は見送って") is replaced by the per-figure conditional
-  // state in the naming permission (generation.ts); putting it back before the last line completes the proof.
+  // The ffed53b9 general naming lock line ("修復を指示された図形は…命名は見送って", introduced by 6f2564dd) was removed in the
+  // stage-3 change and is not replaced (D-2, researcher policy #31614); putting it back before the last line completes the proof.
   const oldLock = '論点への指示で今の疑問や食い違いを解消するよう指示された図形は、相手から名前を求められた場合を除き、同じ発話で名前を提案せず、その図形の命名は見送ってください。';
   const withoutFunctions = instructions.V41_D_FUNCTION_LINES.reduce((text, line) => {
     assert.equal(text.split(line + '\n').length, 2, line);

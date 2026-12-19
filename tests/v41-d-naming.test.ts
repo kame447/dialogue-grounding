@@ -10,8 +10,7 @@ import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instr
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stagedDecision } from './support/v41-staged-decision.ts';
 
-// v41 D stage 3: one source for this turn's naming permission. A repaired figure gets one conditional state, never a
-// permission plus a separate prohibition, and nothing spreads to other figures, adoptions or agreements.
+// v41 D: one source for this turn's naming permission (A's permittedNameFigures). D adds no condition of its own (D-2).
 const [a, b] = slots;
 const own = { ownAnchors: anchors, ownImage };
 const { pin, manifest, binding } = resolveV39({ profile: profileFor(own), rotationMode: 'relative_0',
@@ -47,25 +46,28 @@ async function run(fixture: Row, publicTurns: readonly { turn: number; speaker: 
   return { request, system: contents.at(-1)!, all: contents.join('\n'), result };
 }
 
-test('a permitted figure under repair gets one conditional state and no separate prohibition', async () => {
+// D-2 (researcher policy #31614): a figure whose repair is being handled is not locked out of a new naming proposal for that
+// reason alone. Whether a name may be proposed is A's shared-target permission (permittedNameFigures) only; D does not
+// re-decide it, and there is no condition about the partner asking for a name.
+test('D-2: a permitted figure under repair gets the same open permission as any other permitted figure', async () => {
   const { request, system, all } = await run({ gaps: [gap(a, 'explicit', 'repair_now')], proposeNamesFor: [a] });
   assert.deepEqual(request.permittedNameFigures, [a]);
-  assert.match(system, new RegExp(`新規提案：不可（${a} に限り、相手から名前を求められた場合だけ可）`));
-  // The permission row and the sentence for the permitted figures state the same condition for the same figures.
-  assert.equal([...system.matchAll(/相手から名前を求められた場合だけ/gu)].length, 2);
-  assert.match(system, new RegExp(`このうち ${a} は今回の食い違いを扱っているため、相手から名前を求められた場合だけ提案できます`));
-  assert.doesNotMatch(system, /一つ提案するか、見送って構いません/);
-  // The general prohibition line no longer travels beside the permission.
-  assert.doesNotMatch(all, /命名は見送ってください/);
-  assert.ok(!prompts.V41_PARTICIPANT_INSTRUCTIONS.includes('命名は見送ってください'));
+  assert.match(system, /新規提案：可（指定された対象のみ）/);
+  assert.match(system, /会話の流れに沿って一つ提案するか、見送って構いません/);
+  assert.doesNotMatch(all, /相手から名前を求められた場合|今回の食い違いを扱っている|命名は見送ってください/);
+  // The permission is the same one a figure without a repair gets.
+  const control = await run({ gaps: [gap(a, 'undetermined', 'hold')], proposeNamesFor: [a] });
+  assert.equal(control.system, system);
 });
 
-test('only the repaired figure is conditional; another permitted figure stays open', async () => {
-  const { system } = await run({ gaps: [gap(a, 'explicit', 'repair_now'), gap(b, 'undetermined', 'hold')], proposeNamesFor: [a, b] });
-  assert.match(system, new RegExp(`新規提案：可（${b}）。${a} は相手から名前を求められた場合だけ可`));
-  assert.match(system, new RegExp(`このうち ${a} は今回の食い違いを扱っているため、相手から名前を求められた場合だけ提案できます`));
-  assert.doesNotMatch(system, new RegExp(`このうち[^。]*${b}`));
-  assert.match(system, /会話の流れに沿って一つ提案するか、見送って構いません/);
+test('D-2: the permission still comes only from A: a repaired figure A did not permit gets no proposal permission', async () => {
+  const { request, system } = await run({ gaps: [gap(a, 'explicit', 'repair_now'), gap(b, 'explicit', 'repair_now')], proposeNamesFor: [b] });
+  assert.deepEqual(request.permittedNameFigures, [b]);
+  assert.match(system, new RegExp(`共同命名に十分な対象共有が成立した図形は ${b} です`));
+  assert.doesNotMatch(system, new RegExp(`図形は[^。]*${a}`));
+  const none = await run({ gaps: [gap(a, 'explicit', 'repair_now')], proposeNamesFor: [] });
+  assert.deepEqual(none.request.permittedNameFigures, []);
+  assert.match(none.system, /新規提案：不可（今回は新規提案の指定なし）/);
 });
 
 test('without a repair the request is unchanged: gather, hold and a repair on another figure add no lock', async () => {
@@ -82,7 +84,7 @@ test('F1: a long request does not carry the raw naming plan beside the settled p
   const long = (figure: string, action: string) => ({ ...gap(figure, 'explicit', action), discrepancy: '判断材料'.repeat(1600) + figure });
   const { request, system, all } = await run({ gaps: [long(a, 'repair_now'), long(b, 'repair_now'), long(slots[2], 'repair_now')], proposeNamesFor: [a] });
   assert.equal(request.inputBudget, undefined, 'v41 reduces nothing');
-  assert.match(system, new RegExp(`新規提案：不可（${a} に限り、相手から名前を求められた場合だけ可）`));
+  assert.match(system, /新規提案：可（指定された対象のみ）/);
   assert.ok(!/may_propose|propose_now/.test(all), 'raw naming plan travels beside the permission');
   // Control: the same input at ordinary length never carried it.
   const short = await run({ gaps: [gap(a, 'explicit', 'repair_now')], proposeNamesFor: [a] });
