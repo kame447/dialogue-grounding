@@ -4,10 +4,11 @@ import { mkdtempSync, readFileSync, realpathSync, readdirSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildDRequest, blindedTable, executeDCompare, isDRequest, loadDPlan, mockProxy, prepareDPlan, requestSha256, runDCompare, withoutHoldInstructions,
-  withoutIssueInstructions, D_MODEL, type DMethod, type DPlan, type DScene } from '../dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts';
+import { buildDRequest, blindedTable, estimateInput, executeDCompare, isDRequest, leakFindings, loadDPlan, loadDSources, mockProxy, prepareDPlan, requestSha256, runDCompare,
+  sceneMaterial, withoutHoldInstructions, withoutIssueInstructions, D_MODEL, type DMethod, type DPlan, type DScene } from '../dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts';
 import { evaluate, recognize, select } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
 import { harness } from '../dialogue-model/runtime/diagnostics/v41-validation/runtime.ts';
+import { createTrialV2, modelView, trialStimulusV2 } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { mechanismBoard, validationScenes, VALIDATION_SLOTS } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
 import { V41_HOLD_H1, V41_HOLD_H2, V41_GENERATION_LINES } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 
@@ -20,7 +21,7 @@ async function record(id: string, action: string, source = 'ordinary-question'):
   const scene: DScene = { id, group: 'p3', methods: ['H0', 'H1', 'H2'], strategy: 'bypass-enabled', repeats: 2,
     publicTurns: structuredClone([...base.publicTurns]), previousAttention: base.previousAttention, prior: structuredClone(base.prior), saved: { recognition: '' } };
   const saved: DScene['saved'] = { recognition: '' };
-  const turn = scene.publicTurns.at(-1)!;
+  const turn = scene.publicTurns!.at(-1)!;
   const recognition = recognize(focus, turn, true);
   recognition.gaps[0].gap = 'undetermined';
   const turns = harness('v41', D_MODEL, mechanismBoard())({
@@ -33,7 +34,7 @@ async function record(id: string, action: string, source = 'ordinary-question'):
     },
     async generate() { return 'mock'; },
   });
-  await turns.prepareTurn({ task: '', publicTurns: scene.publicTurns, prior: structuredClone(scene.prior), previousAttention: scene.previousAttention });
+  await turns.prepareTurn({ task: '', publicTurns: scene.publicTurns!, prior: structuredClone(scene.prior), previousAttention: scene.previousAttention });
   return { ...scene, saved };
 }
 const planOf = (scenes: DScene[], extra: Partial<DPlan['limits']> = {}): DPlan => ({ version: 'v41_d_compare_v1', model: D_MODEL, seed: 7, scenes,
@@ -340,3 +341,138 @@ function loadPlan(scene: DScene, limits: Partial<DPlan['limits']> = {}) {
   writeFileSync(path, text);
   return loadDPlan(path, createHash('sha256').update(text).digest('hex'));
 }
+
+
+// ---- Live preparation: scenes cut from a record, with the AI-side board restored from it ------------------------------------
+// Synthetic record only (as in the B real-case tests): real dialogue never enters the repository. The restore_v41 board path is the
+// existing restoreBoard (record.ts) and needs a full v41 record; here the scatter_v2 path, which shares the loader, is exercised.
+const recOptions = { rotationMode: 'relative_pm90', figureSelection: { bankVersion: 'tangram-bank-v1', mode: 'preset', setId: 'pilot-four-v1',
+  selectionSeed: null, figureIds: ['F1', 'F2', 'F3', 'F4'] } };
+const recTrial = createTrialV2({ seed: 7, ...recOptions });
+const recAnchors = modelView(recTrial).anchors as { id: string }[];
+const recTexts = ['どれから話しますか？', '左の図形、先が右に尖ってるよ。', 'こちらでは先が左に尖って見えます。', '回したら同じだった。違うのは向きだけ。',
+  'それなら同じ形かもしれませんね。', 'うん、同じだと思う。うん、同じだと思う。'];
+const recEvents = recTexts.map((text, i) => ({ id: `event-${i + 1}`, seq: i + 1, turn: i + 1, speaker: i % 2 ? 'human' : 'ai', text, at: '2026-12-18T00:00:00.000Z' }));
+const recRecord = { recordId: 'rec-synthetic', seed: 7, options: recOptions, stimulus: trialStimulusV2(recTrial), startedAt: '2026-12-18T00:00:00.000Z', events: recEvents };
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+/** A plan whose scene is cut from the synthetic record at its fourth turn (a human turn). */
+async function sourceScene(dir: string, over: Partial<DScene> = {}, boardPinned = true) {
+  const recordPath = join(dir, 'record.json');
+  const recordText = JSON.stringify(recRecord);
+  writeFileSync(recordPath, recordText);
+  const sources = { X: { path: recordPath, sha256: sha(recordText), trialIndex: null, recordId: 'rec-synthetic', board: 'scatter_v2' as const } };
+  const probe = loadDSources({ sources } as unknown as DPlan);
+  const board = probe.get('X')!.board;
+  const focus = recAnchors[0].id;
+  const turns = recEvents.slice(0, 4).map(e => ({ turn: e.turn, speaker: e.speaker as 'ai' | 'human', text: e.text }));
+  const recognition = recognize(focus, turns[3], true);
+  recognition.gaps[0].gap = 'undetermined';
+  const saved: DScene['saved'] = { recognition: '' };
+  const runtime = harness('v41', D_MODEL, board)({
+    async decideVisual(request) {
+      const raw = request.stage === 'recognition' ? JSON.stringify(recognition) : request.stage === 'evaluation' ? JSON.stringify(evaluate(request.messages))
+        : JSON.stringify(select(request.messages, 'hold', undefined, 'v41'));
+      saved[request.stage as 'recognition'] = raw;
+      return raw;
+    },
+    async generate() { return 'mock'; },
+  });
+  await runtime.prepareTurn({ task: '', publicTurns: turns, prior: structuredClone(createTrialMemoryEmpty()), previousAttention: null });
+  const scene: DScene = { id: 'from-record', group: 'p3', methods: ['H0', 'H1', 'H2'], strategy: 'bypass-enabled', repeats: 1, source: 'X', cutoff: 4,
+    previousAttention: null, prior: createTrialMemoryEmpty(), saved, ...over };
+  const boardSha256 = probe.get('X')!.boardSha256;
+  const plan: DPlan = { ...planOf([scene]), sources: { X: { ...sources.X, ...(boardPinned && { boardSha256 }) } } };
+  return { plan, scene, boardSha256, recordPath };
+}
+function createTrialMemoryEmpty() {
+  return JSON.parse(JSON.stringify({ version: 'v34_memory_v1', issues: [], qa: [], naming: { proposals: [], agreements: [], withdrawals: [] } }));
+}
+
+test('a scene cut from a record reads only the turns through its human cutoff, and the restored board is hashed and pinned', async () => {
+  const dir = privateRoot();
+  const { plan, scene, boardSha256 } = await sourceScene(dir);
+  const material = sceneMaterial(scene, loadDSources(plan, true));
+  assert.deepEqual(material.publicTurns.map(x => x.text), recTexts.slice(0, 4));
+  assert.deepEqual(material.later, recTexts.slice(4));
+  assert.equal(material.boardSha256, boardSha256);
+  const prepared = await prepareDPlan(plan);
+  const [row] = prepared.requests.values();
+  assert.equal(row.boardSha256, boardSha256);
+  const wire = JSON.stringify(row.messages);
+  assert.ok(wire.includes(recTexts[3]));
+  assert.ok(!wire.includes(recTexts[4]) && !wire.includes('うん、同じだと思う'), 'nothing after the cutoff');
+  assert.doesNotMatch(wire, /from-record|rec-synthetic|record\.json/u);
+  // The frozen run needs the pinned request hashes as before; the board pin is checked when present and required when frozen.
+  const pinned = { ...plan, scenes: [{ ...scene, requestSha256: Object.fromEntries([...prepared.requests].map(([k, v]) => [JSON.parse(k)[1], v.sha256])) }] };
+  assert.equal((await prepareDPlan(pinned, true)).jobs.length, 3);
+  const unpinned = await sourceScene(privateRoot(), {}, false);
+  assert.throws(() => loadDSources(unpinned.plan, true), /board_hash/);
+  assert.equal(loadDSources(unpinned.plan, false).size, 1);
+  assert.throws(() => loadDSources({ ...plan, sources: { X: { ...plan.sources!.X, boardSha256: '0'.repeat(64) } } }), /board_hash/);
+});
+
+test('a record that changed, a wrong record ID, an AI-turn cutoff and a scene that carries both kinds of turns are all refused', async () => {
+  const dir = privateRoot();
+  const { plan, scene } = await sourceScene(dir);
+  assert.throws(() => loadDSources({ ...plan, sources: { X: { ...plan.sources!.X, sha256: '1'.repeat(64) } } }), /source_hash/);
+  assert.throws(() => loadDSources({ ...plan, sources: { X: { ...plan.sources!.X, recordId: 'other' } } }), /record_id/);
+  const aiTurn = { ...plan, scenes: [{ ...scene, cutoff: 5 }] };
+  await assert.rejects(prepareDPlan(aiTurn), /cutoff/);
+  for (const bad of [{ ...scene, publicTurns: [{ turn: 1, speaker: 'human' as const, text: 'x' }] }, { ...scene, source: 'Missing' }, { ...scene, cutoff: undefined }])
+    await assert.rejects(prepareDPlan({ ...plan, scenes: [bad] }), /plan_scene/);
+  assert.equal(await prepareDPlan({ ...plan, scenes: [scene] }).then(p => p.jobs.length), 3);
+});
+
+test('the leak check finds later utterances, names, expectations and record references, and ignores a repeated phrase', async () => {
+  const { plan, scene } = await sourceScene(privateRoot());
+  const sources = loadDSources(plan);
+  const material = sceneMaterial(scene, sources);
+  const prefix = material.publicTurns.map(x => x.text);
+  const text = (content: string) => [{ role: 'system' as const, content }];
+  const check = (content: string, s = scene) => leakFindings(text(content), s, plan, material.later, prefix);
+  assert.deepEqual(check('ふつうの要求。' + prefix[3]), []);
+  assert.deepEqual(check('x ' + recTexts[4]), ['later_utterance']);
+  assert.ok(check('名前 from-record').includes('scene_id'));
+  assert.ok(check('方式 H1 の指示').includes('method_name'));
+  assert.deepEqual(check('H10は別の語'), [], 'a longer token is not a method name');
+  assert.ok(check('rec-synthetic').includes('record_reference'));
+  assert.ok(check('{"expectActions":["hold"]}').includes('expectation_or_scoring'));
+  assert.ok(check('採点').includes('expectation_or_scoring'));
+  // A phrase that is also said before the cutoff is not a leak even if it is said again later.
+  const repeated = { ...scene, cutoff: 4 };
+  assert.deepEqual(leakFindings(text(prefix[1]), repeated, plan, [prefix[1]], prefix), []);
+  // Image data is not text: the base64 body is never searched for names.
+  const image = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'ok' }, { type: 'image_url' as const, image_url: { url: 'data:image/png;base64,AH1H0H2' } }] }];
+  assert.deepEqual(leakFindings(image, scene, plan, material.later, prefix), []);
+});
+
+test('the request is refused before any call when a later utterance of the record would reach D', async () => {
+  // The later phrase is put into the scene's saved A reply, so it travels into D as the recognized view.
+  const { plan, scene } = await sourceScene(privateRoot());
+  const recognition = JSON.parse(scene.saved.recognition);
+  recognition.gaps[0].partnerView = recTexts[4];
+  await assert.rejects(prepareDPlan({ ...plan, scenes: [{ ...scene, saved: { ...scene.saved, recognition: JSON.stringify(recognition) } }] }), /leak:from-record:H0:later_utterance/);
+  assert.equal((await prepareDPlan(plan)).jobs.length, 3);
+});
+
+test('the input estimate and the per-request board hash are reported, and a source scene runs through the dry run with a blinded table', async () => {
+  const dir = privateRoot();
+  const { plan, boardSha256 } = await sourceScene(dir);
+  const prepared = await prepareDPlan(plan);
+  const estimate = estimateInput(prepared);
+  assert.equal(estimate.calls, 3);
+  assert.ok(estimate.tokensLow > 0 && estimate.tokensHigh >= estimate.tokensLow && estimate.longestTextChars > 0);
+  assert.ok([...prepared.requests.values()].every(r => r.boardSha256 === boardSha256 && r.imageChars > 0 && r.textChars < r.chars));
+  const text = JSON.stringify(plan);
+  const planPath = join(dir, 'plan.json');
+  writeFileSync(planPath, text);
+  const outcome = await quiet(() => executeDCompare({ mode: 'dry-run', plan, planPath, planSha256: sha(text), privateRoot: privateRoot(), directory: 'd-dry-20261219-200000' }));
+  assert.equal(outcome.status, 'complete');
+  const table = readFileSync(join(outcome.root, 'researcher-table.md'), 'utf8');
+  assert.match(table, /回したら同じだった/);
+  assert.doesNotMatch(table, /from-record|H0|H1|H2/u);
+  const requests = JSON.parse(readFileSync(join(outcome.root, 'requests.jsonl'), 'utf8').trim());
+  assert.ok(requests.jobs.every((j: { boardSha256: string }) => j.boardSha256 === boardSha256));
+  assert.equal(requests.estimate.calls, 3);
+});
