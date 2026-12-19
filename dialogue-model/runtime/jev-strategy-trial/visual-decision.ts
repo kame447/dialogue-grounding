@@ -516,6 +516,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const moveLedger = v41 ? applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1) : prior.naming;
     // A figure the partner passed is not the next work the AI chooses.
     const pass = v41 ? readFigurePass(value.figurePass) : null;
+    /** A stated figurePass (even an empty one) decides which figures the partner leaves; only a response without it falls
+     *  back to the earlier reading, where a partner-led carry leaves its figure. */
+    const passStated = v41 && value.figurePass != null;
     const open = (f: FigureId) => !currentNamingAgreement(moveLedger, f) && !pass?.figures.includes(f);
     const movement = row(value.movement);
     const movementKind = one(movement.kind, ['stay', 'advance', 'revisit', 'human']);
@@ -618,11 +621,13 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     }
     if (root.kind === 'advance' && !subjects.some(s => s.action.kind === 'carry')) root = { kind: 'stay' };
     const carries = subjects.filter(s => s.action.kind === 'carry');
+    // The carries that leave their whole figure: an AI carry (P4), and a partner-led carry unless A stated the figure pass.
+    const leaving = carries.filter(s => !passStated || s.action.kind === 'carry' && s.action.origin.kind === 'ai');
     if (carries.length) {
       if (root.kind === 'stay' || !root.destination) fail();
       const next = root.destination;
       if (next.kind === 'ai_choice') {
-        const remaining = next.figures.filter(f => carries.every(s => !s.subject.figures.includes(f)));
+        const remaining = next.figures.filter(f => leaving.every(s => !s.subject.figures.includes(f)));
         if (!remaining.length) fail();
         root = { ...root, destination: { kind: 'ai_choice', figures: remaining } };
       } else if (carries.some(({ subject }) => next.kind === 'figure' ? subject.figures.includes(next.figureId)
@@ -642,7 +647,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const newFigure = destination?.kind === 'figure' || destination?.kind === 'aspect' &&
       carries.every(s => !s.subject.figures.includes(destination.figureId));
     if ((root.kind === 'advance' && newFigure) || (invalidReturn && carries.length)) {
-      const candidates = figures.filter(f => open(f) && carries.every(s => !s.subject.figures.includes(f)));
+      const candidates = figures.filter(f => open(f) && leaving.every(s => !s.subject.figures.includes(f)));
       if (candidates.length) root = { kind: 'advance', destination: { kind: 'ai_choice', figures: candidates } };
     }
     const allFocus = unique([...targetFigures, ...comparisonFigures]);
@@ -771,12 +776,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // v41 (researcher #31613): naming a figure together is the work above its sub-issues (neck, body, ...). A partner who
     // passes the figure under work and moves to another figure leaves every undecided sub-issue of that figure for now,
     // without leaving each one. They are held: neither resolved nor an AI P4, so the condition never reaches them. The
-    // passed figures are A's figure pass, the figure under work before this turn (when the partner named a destination
-    // elsewhere) and the figures of A's partner-led carries, minus the destination. A handover alone, or leaving one
-    // sub-issue for another aspect of the same figure, passes no figure.
+    // passed figures are A's figure pass and the figure under work before this turn (when the partner named a destination
+    // elsewhere), minus the destination. A response without figurePass also counts the figures of A's partner-led carries
+    // (the earlier reading); a stated pass, even an empty one, replaces that reading. A handover alone, or leaving one
+    // sub-issue of the same figure, passes no figure.
     const passed = !v41 || root.kind !== 'human' ? [] : unique([...figurePass?.figures ?? [],
       ...destinationFigures.length ? currentFocus : [],
-      ...issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').flatMap(i => i.subject.figures)])
+      ...value.figurePass != null ? [] : issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human')
+        .flatMap(i => i.subject.figures)])
       .filter(f => !destinationFigures.includes(f));
     const onPassed = (figureIds: readonly FigureId[]) => figureIds.some(f => passed.includes(f)) &&
       !figureIds.some(f => destinationFigures.includes(f));

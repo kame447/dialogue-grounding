@@ -452,6 +452,36 @@ test('figure pass recognized by A (audit #31618): held rows, no P2 or next figur
   }
 });
 
+test('a stated empty figurePass keeps the figure: leaving one sub-issue and delegating the next one within it (audit #31621)', () => {
+  const onA: Focus = { mode: 'single', figures: [a], center: a };
+  const prior = applyTrialUpdates(createTrialMemory({ newIssues: [issue('ears', [a]), issue('tip', [a]), issue('wing', [a])] }),
+    { recognitions: [recognized('ears', [a]), recognized('tip', [a]), recognized('wing', [a])] });
+  const choice = (decision: VisualDecision) => {
+    const { root } = decision.selected.plan;
+    return root.kind === 'human' && root.destination?.kind === 'ai_choice' ? root.destination.figures : null;
+  };
+  // "耳だけ後にして、この図の先端と羽のどちらに戻るか任せるよ。": A states no figure pass and a partner-led carry of ears.
+  const ears = { ...gap('explicit', 'ears'), humanLed: 'carry', humanLedQuoteId: quote(1) };
+  const none = { figures: [], quoteId: null };
+  const within = stages(prior, { gaps: [ears], movement: handedOver, figurePass: none }, () => ({}), history(1), onA);
+  assert.deepEqual(within.material.handover.moveRequest, { by: 'human', quoteId: quote(1), leave: ['ears'] });
+  assert.deepEqual(within.candidates, { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['tip', 'wing'] } });
+  assert.deepEqual(choice(prepare(prior, { gaps: [ears], movement: handedOver, figurePass: none }, 1, history(1), onA).decision), [a, b, c]);
+  // Returning to tip is the AI's choice in both conditions; the partner's leave of ears stays.
+  const { plan } = (within.C.decode(select([], { ...stay, kind: 'revisit', issueId: 'tip' })) as VisualDecision).selected;
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+    const { execution, changes } = projectExecution(plan, strategy, plainRepair);
+    assert.deepEqual([execution.root.kind, changes.length, plan.issues[0].action.kind], ['revisit', 0, 'carry'], strategy);
+  }
+  // tip discussed now with a shared target and can_proceed: P5 stays (the partner's move is kept), not held.
+  const now = stages(prior, { gaps: [ears, gap('explicit', 'tip')], proposeNamesFor: [a], movement: handedOver, figurePass: none },
+    () => ({ namingImpact: 'can_proceed' }), history(1), onA);
+  assert.deepEqual(now.candidates.handling.map(h => [h.id, h.actions]), [['tip', ['practical']]]);
+  // A response without figurePass keeps the earlier reading: the partner-led carry leaves its whole figure.
+  const legacy = prepare(prior, { gaps: [ears], movement: handedOver }, 1, history(1), onA);
+  assert.deepEqual([legacy.evaluation, choice(legacy.decision)], [undefined, [b, c]]);
+});
+
 test('a destination issue corrected to another figure this turn is judged on the corrected figure (audit #31618 item 2)', () => {
   const onA: Focus = { mode: 'single', figures: [a], center: a };
   const prior = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a]), issue('ears', [a])],
