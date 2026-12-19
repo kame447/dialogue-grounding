@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { C_LIMITS, isCRequest, outcome, prepareCCases, runCCases } from '../dialogue-model/runtime/diagnostics/v41-validation/c-live.ts';
+import { C_LIMITS, cPlanSha256, isCRequest, outcome, prepareCCases, runCCases, selectedCCases } from '../dialogue-model/runtime/diagnostics/v41-validation/c-live.ts';
 import type { Send } from '../dialogue-model/runtime/diagnostics/v41-validation/b-live.ts';
 import { cCases, cSelection } from '../dialogue-model/runtime/diagnostics/v41-validation/c-scenes.ts';
 import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
-import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { V41Candidates, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { mechanismBoard, TASK } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
 
 type Messages = VisualDecisionRequest['messages'];
@@ -24,6 +25,87 @@ test('the fixed C cases are checked before any call: C only, the intended candid
   // A case whose program-built candidates differ from the agreed ones stops before any call.
   const [first] = cCases();
   assert.throws(() => prepareCCases([{ ...first, offered: { ...first.offered, kinds: ['stay'] } }]), /case_mismatch/);
+});
+
+test('each C choice resolves to the right point and dropping just A’s added points restores the frozen C requests', () => {
+  const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const prepared = prepareCCases(selectedCCases());
+  assert.equal(cPlanSha256(prepared), '1b99a3c01b91088e63c5e19d7c7c60109a67f66697fcd568cbabbcd87032e1f9');
+  const unchanged: string[] = [];
+  const restored = prepared.map(({ c, request, messagesSha256, requestSha256 }) => {
+    const { messages } = request;
+    assert.equal(messagesSha256, sha(messages));
+    assert.equal(requestSha256, sha({ purpose: 'dialogue_turn', messages }));
+    assert.equal(messages.length, 2);
+    const [system, payload] = messages;
+    const state = JSON.parse(String(payload.content));
+    const saved = new Map(c.prior.issues.map(issue => [issue.id, issue.point]));
+    const current = new Map<string, string>();
+    const gaps = c.response.gaps as { existingIssueId: string | null; point: string | null }[];
+    assert.equal(state.recognized.gaps.length, gaps.length, c.id);
+    gaps.forEach(({ existingIssueId, point }, i) => {
+      const recognized = state.recognized.gaps[i];
+      if (existingIssueId !== null) {
+        assert.equal(point, null);
+        assert.equal(recognized.id, existingIssueId);
+      }
+      const expected = existingIssueId === null ? point : saved.get(existingIssueId);
+      assert.ok(expected);
+      assert.equal(recognized.point, expected, c.id);
+      current.set(recognized.id, expected);
+      delete recognized.point;
+    });
+    const { handling, movement } = state.candidates as V41Candidates;
+    assert.deepEqual(handling.map(h => h.id), state.decide);
+    for (const id of state.decide) assert.ok(current.has(id), c.id);
+    for (const row of [...movement.newFigure ?? [], ...movement.aspects ?? []]) {
+      assert.ok(state.decide.includes(row.issueId) && current.has(row.issueId), c.id);
+    }
+    for (const id of state.revisitCandidates) {
+      assert.ok(saved.has(id), c.id);
+      assert.equal(state.issues.find((issue: { id: string }) => issue.id === id)?.point, saved.get(id), c.id);
+    }
+    for (const id of movement.revisit) assert.ok(state.revisitCandidates.includes(id) && state.evaluate.includes(id), c.id);
+    if (!gaps.length) unchanged.push(c.id);
+    return { id: c.id, repeats: c.repeats, messages: [system, { ...payload, content: JSON.stringify(state) }] };
+  });
+  assert.deepEqual(unchanged, ['ccase-figure-pass', 'ccase-boundary-p2']);
+  // Original C-only run at 1152f90f, in case order. Keep the plan and initial RPC digests independent of private logs.
+  assert.equal(sha(restored), '84854132cdcf6f077571331e073e4282bca9b6f8b0b7685d0ad424038e35c590');
+  assert.equal(sha(restored.map(({ messages }) => sha({ purpose: 'dialogue_turn', messages }))),
+    '7caa174045b16200741836b92f58c4f9e6e1a5d4610bce6c08cb2fd044286df7');
+});
+
+test('P3 contrasts are opt-in and keep both hold and gather available on the first and repeated decision', () => {
+  const ids = ['ccase-p3-new-high', 'ccase-p3-new-cue', 'ccase-p3-new-cue-high', 'ccase-p3-repeat-cue'];
+  const contrasts = prepareCCases(selectedCCases([...ids].reverse().join(',')));
+  assert.deepEqual(contrasts.map(p => p.c.id), ids);
+  assert.equal(cPlanSha256(contrasts), 'fbc71ce6963cee5d9e08adc7caf8b9a12de4b06ce7b3fcdf9c90b3a97306cec0');
+  for (const list of ['', 'unknown', [ids[0], ids[0]].join(',')]) {
+    assert.throws(() => selectedCCases(list), /unknown_or_duplicate_case/);
+  }
+  const controls = prepareCCases(selectedCCases('ccase-p3-new,ccase-p3-repeat'));
+  for (const { c, selection, request } of [...controls, ...contrasts]) {
+    const repeat = c.id.startsWith('ccase-p3-repeat');
+    const control = controls[Number(repeat)].c;
+    const state = JSON.parse(String(request.messages[1].content));
+    const [id] = state.decide;
+    assert.equal(c.repeats, 3);
+    assert.deepEqual(c.publicTurns.slice(0, -1), control.publicTurns.slice(0, -1));
+    assert.equal(c.publicTurns.at(-1)!.text, control.publicTurns.at(-1)!.text +
+      (c.id.includes('-cue') ? 'あ、もう一つ分かりやすい特徴を見つけた！' : ''));
+    assert.deepEqual(c.offered, control.offered);
+    assert.equal(state.candidates.handling[0].previousAiHold, repeat);
+    assert.equal(state.evaluations[0].partnerContinuation, repeat || c.id.endsWith('-high') ? 'high' : 'medium');
+    assert.equal(state.evaluations[0].progress, repeat ? 'partial' : 'none');
+    for (const action of ['hold', 'gather']) {
+      const decision = selection.decode(JSON.stringify({ handling: [{ id, action }], movement: stay }));
+      const { projection } = outcome(decision);
+      assert.deepEqual(projection['bypass-enabled'].issues, [[id, action]]);
+      assert.deepEqual(projection['repair-first'].issues, [[id, 'gather']]);
+      assert.equal(projection['repair-first'].changes, Number(action === 'hold'));
+    }
+  }
 });
 
 test('A and B requests are refused; only the C instruction with text material is sent', () => {

@@ -3,11 +3,14 @@ import { researchHash } from '../../v2/research-profile.ts';
 import type { RequestMessage } from '../../v26/contract.ts';
 import { mechanismBoard, type ValidationScene } from '../v40-vision-validation/cases.ts';
 import { evaluateCase } from '../v40-vision-validation/run-cases.ts';
-import { harness, task } from './runtime.ts';
+import { harness, task, v41SceneState } from './runtime.ts';
+import type { V41WorkEntry } from '../../jev-strategy-trial/visual-contract.ts';
 import { messageTexts, type Capture } from './audit.ts';
 
 export type Dispatch = (stage: Capture['stage'], messages: readonly RequestMessage[], timeoutMs: number) => Promise<string>;
 export type V41Scene = ValidationScene & {
+  /** A's recorded work for a synthetic v41 checkpoint. An empty list means no work, even with a previous target. */
+  workHistory?: readonly V41WorkEntry[];
   /**
    * `selection` is the expectation for C. `evaluation` is the one for B, when it differs from the usual pairing (both
    * skipped, or both called): only held issues remain after a successful B, so C is legitimately skipped.
@@ -45,6 +48,7 @@ export function material<T>(messages: readonly RequestMessage[], key: string) {
     if (typeof content !== 'string' || !content.startsWith('{')) continue;
     const part = JSON.parse(content);
     if (Array.isArray(part[key])) return part[key] as T[];
+    if (part.path?.length === 0 && Array.isArray(part.entries?.[key])) return part.entries[key] as T[];
     if (part.path?.length === 1 && part.path[0] === key) result.push(...part.material);
   }
   return result;
@@ -101,7 +105,10 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
         return dispatch('generation', messages, timeoutMs);
       },
     });
-    const prepared = await turns.prepareTurn({ task, publicTurns: scene.publicTurns, prior, previousAttention: scene.previousAttention });
+    const previous = scene.workHistory === undefined ? { prior, previousAttention: scene.previousAttention } :
+      { priorState: v41SceneState(model, board.observationMemo, { memory: prior, attention: scene.previousAttention,
+        turn: scene.publicTurns.at(-2)!.turn, workHistory: scene.workHistory }) };
+    const prepared = await turns.prepareTurn({ task, publicTurns: scene.publicTurns, ...previous });
     if (failure) throw failure;
     if (decisionRequests.length !== saved.length) throw Error('incomplete_replay');
     const visual = prepared.visualDecision;

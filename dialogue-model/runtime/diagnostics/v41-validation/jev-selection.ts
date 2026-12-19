@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { MODEL_CONTRACT_V2 } from '../../model-identity-contract.ts';
-import { splitTerraFixedMaterial } from '../../jev-strategy-trial/generation.ts';
-import { readV41Evaluations } from '../../jev-strategy-trial/visual-decision.ts';
+import { readV41Evaluations, splitV41Material } from '../../jev-strategy-trial/visual-decision.ts';
 import { V41_P1, V41_P2, V41_P3, V41_P4, V41_P5, V41_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
 import type { V41Candidates, V41HandlingAction } from '../../jev-strategy-trial/visual-contract.ts';
 import { audit, messageTexts, type Capture } from './audit.ts';
@@ -33,7 +32,7 @@ function verify(ok: unknown): asserts ok {
   if (!ok) throw Error('jev_selection_audit');
 }
 
-// Invert the path, startIndex and startOffset fragments emitted by splitTerraFixedMaterial.
+// Invert the ordinary fragments and packed object entries emitted by splitV41Material.
 // Re-splitting below also checks offsets, order, roles and exact JSON bytes.
 function reassemble(parts: Capture['messages']): Row {
   const state: Row = Object.create(null);
@@ -43,13 +42,14 @@ function reassemble(parts: Capture['messages']): Row {
     try { part = JSON.parse(content); } catch { throw Error('jev_material_json'); }
     verify(object(part));
     if (role === 'user' && parts.length === 1) return part;
-    const { path, material, startIndex, startOffset } = part;
-    verify(role === 'system' && Array.isArray(path) && path.length);
+    const { path, material, startIndex, startOffset, entries } = part;
+    verify(role === 'system' && Array.isArray(path) && (path.length || object(entries)));
     let node = state;
     for (const [i, key] of path.entries()) {
       verify(typeof key === 'string' || Number.isSafeInteger(key));
-      if (i < path.length - 1) {
+      if (i < path.length - 1 || entries !== undefined) {
         if (!Object.hasOwn(node, key)) node[key] = typeof path[i + 1] === 'number' ? [] : Object.create(null);
+        verify(object(node[key]) || Array.isArray(node[key]));
         node = node[key] as Row;
       } else if (startIndex !== undefined) {
         const items = node[key] ?? [];
@@ -60,6 +60,13 @@ function reassemble(parts: Capture['messages']): Row {
         verify(typeof text === 'string' && text.length === startOffset && typeof material === 'string');
         node[key] = text + material;
       } else node[key] = material;
+    }
+    if (entries !== undefined) {
+      verify(object(entries) && object(node));
+      for (const [key, value] of Object.entries(entries)) {
+        verify(!Object.hasOwn(node, key));
+        node[key] = value;
+      }
     }
   }
   return state;
@@ -91,7 +98,7 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   verify(system?.role === 'system' && system.content === V41_SELECTION_INSTRUCTIONS);
   const prefix = system.content.split('\n').slice(0, -2).join('\n') + '\n';
   const state = reassemble(parts);
-  verify(isDeepStrictEqual(splitTerraFixedMaterial(state), parts));
+  verify(isDeepStrictEqual(splitV41Material(state, 1), parts));
   const decide = ids(state.decide), evaluate = ids(state.evaluate);
   verify(object(state.candidates));
   const offered = state.candidates as V41Candidates;

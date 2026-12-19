@@ -26,7 +26,8 @@ function history(index: number) {
 }
 const quote = (index: number) => `q_${index * 2 + 1}_0_${humans[index].length}` as const;
 function gap(kind: string, existingIssueId: string | null = null, figures: readonly string[] = [a]) {
-  return { existingIssueId, quoteId: quote(1), figures, correctReferent: false, aspect: 'whole', gap: kind,
+  return { existingIssueId, point: existingIssueId === null ? '先端はどちらを向いているか' : null,
+    quoteId: quote(1), figures, correctReferent: false, aspect: 'whole', gap: kind,
     ownView: '先端が下向き', partnerView: '先端が上向き', discrepancy: '先端の向き', evidence: [quote(1)],
     status: 'open', humanLed: 'none', humanLedQuoteId: null };
 }
@@ -59,8 +60,8 @@ function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = hist
     prior, previousAttention, ...(workHistory && { workHistory }) }).decode(JSON.stringify({ ...merged, work }));
 }
 function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1),
-  focus: Focus = null) {
-  const B = prepare(prior, fixture, 1, turns, focus).evaluation!;
+  focus: Focus = null, workHistory?: readonly { turn: number; figureId: string }[]) {
+  const B = prepare(prior, fixture, 1, turns, focus, workHistory).evaluation!;
   const allowed = new Map(stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
   const evaluations = stageRows<string>(B.request.messages, 'evaluate').map(id => {
     const row = { id, ...evaluation, ...assess(id) };
@@ -770,6 +771,14 @@ test('an ordinary exchange on another figure leaves the issue for P2; a figure p
   // どれにするかは任せるよ。" refers to b with no work on it: no P2. The same turn with real work on b offers it.
   const proposal = { ...noTarget, target: { figures: [b], center: b, comparisonFigures: [] }, work: null };
   assert.equal(prepare(prior, proposal, 2, turns, null, []).evaluation, undefined);
+  // A can still refer to b while declining a move there or comparing it with a. Neither starts work on b.
+  for (const [text, comparisonFigures] of [['二つ目にはまだ移らず、次は任せるよ。', []],
+    ['二つ目も一つ目と同じ向きだね。次は任せるよ。', [a]]] as const) {
+    const current = [...turns.slice(0, -1), { ...turns.at(-1)!, text }];
+    const target = { ...proposal.target, comparisonFigures };
+    const movement = { ...handedOver, quoteId: `q_5_0_${text.length}` };
+    assert.equal(prepare(prior, { ...proposal, target, movement }, 2, current, onB, []).evaluation, undefined);
+  }
   const worked = prepare(prior, { ...proposal, work: { figureId: b, quoteId: quote(2) } }, 2, turns, null, []).evaluation;
   assert.deepEqual(worked && stageRows<string>(worked.request.messages, 'evaluate'), ['tip']);
   // Audit #31644: after a failed A the previous attention (b) is only carried over. With a history, only its recorded
@@ -914,20 +923,31 @@ test('re-audit 4: a neutral turn after an AI hold does not reset the repeated-P3
 });
 
 test('#31685: a held existing issue is not a P4 source; the figure pass, handover and P2 still reach C and Jev', async () => {
-  // 1–2 legs on b, 3–4 tip on a; 5 "この図は飛ばして、次は任せるよ。" with the existing tip still explicit (and, as a
-  // control, a new issue on a in its place).
-  const pass = { figurePass: { figures: [a], quoteId: quote(1) }, movement: handedOver };
-  for (const held of [gap('explicit', 'tip'), gap('explicit')]) {
-    const { B, C, candidates, material } = stages(withLegs, { gaps: [held], ...pass });
-    assert.deepEqual(stageRows<string>(B.request.messages, 'evaluate').includes('legs'), true);
-    assert.deepEqual([material.decide, candidates.movement], [[], { kinds: ['stay', 'revisit'], revisit: ['legs'] }], JSON.stringify(held.existingIssueId));
+  // A has recorded work on a after the open legs issue on b. A pass is not further work.
+  const text = 'この図は飛ばして、次は任せるよ。';
+  const turns = [...history(1).slice(0, -1), { turn: 3, speaker: 'human' as const, text }];
+  const quoteId = `q_3_0_${text.length}`;
+  const pass = { figurePass: { figures: [a], quoteId }, movement: { ...handedOver, quoteId }, work: null };
+  const existing = { ...gap('explicit', 'tip'), quoteId, evidence: [quoteId] };
+  const fresh = { ...gap('explicit'), quoteId, evidence: [quoteId] };
+  for (const gaps of [[existing], [fresh], [existing, fresh]]) {
+    const { B, C, candidates, material } = stages(withLegs, { gaps, ...pass }, undefined, turns, null, [{ turn: 2, figureId: a }]);
+    const evaluated = stageRows<string>(B.request.messages, 'evaluate');
+    const held = evaluated.filter(id => id !== 'legs');
+    assert.ok(evaluated.includes('legs'));
+    assert.equal(held.length, gaps.length);
+    assert.deepEqual([material.decide, candidates.handling, candidates.movement],
+      [[], [], { kinds: ['stay', 'revisit'], revisit: ['legs'] }]);
+    for (const id of held) assert.throws(() => C.decode(select([{ id, action: 'carry' }])), /invalid_v40_visual_decision/);
     const viaJev = await jevAnswering({ movement: 'revisit_1' }).run(C.request!.messages);
     assert.ok('text' in viaJev);
-    const { plan } = (C.decode(viaJev.text) as VisualDecision).selected;
+    const decision = C.decode(viaJev.text) as VisualDecision;
+    assert.deepEqual((decision.trace.selection as { held?: readonly string[] }).held, held);
+    const { plan } = decision.selected;
     for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
       const { execution } = projectExecution(plan, strategy, plainRepair);
       assert.deepEqual([execution.root.kind, execution.root.kind !== 'stay' && execution.root.destination, execution.issues.map(i => i.action.kind),
-        execution.requestDirection?.kind], ['revisit', { kind: 'issue', issueId: 'legs' }, ['in_progress'], 'advance'], strategy);
+        execution.requestDirection?.kind], ['revisit', { kind: 'issue', issueId: 'legs' }, held.map(() => 'in_progress'), 'advance'], strategy);
     }
   }
 });

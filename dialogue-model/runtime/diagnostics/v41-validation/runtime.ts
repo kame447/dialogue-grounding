@@ -1,5 +1,7 @@
 import { resolveWorkerV40, resolveWorkerV41 } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
 import { createTrialTurns, type TrialTurnPorts } from '../../jev-strategy-trial/turn.ts';
+import type { TrialTurnState } from '../../jev-strategy-trial/turn.ts';
+import { V34_STATE_VERSION } from '../../jev-strategy-trial/contract.ts';
 import { V38_DEFAULT_VARIANT, v38Context } from '../../jev-strategy-trial/v38-variant.ts';
 import { buildRotationMemoryComparisonIndex } from '../../jev-strategy-trial/rotation-memory-comparison.ts';
 import { TERRA_TIER_PRE_PUBLICATION_FAST_V1 } from '../../web/terra-service-tier.ts';
@@ -25,4 +27,13 @@ export function harness(version: Version, model: string, { own, observationMemo:
     jev: reject, extractSemanticUnits: reject, ...(version === 'v41' && { participantV41: true }), ...ports,
   }, { ...mode, v38: { ...v38Context(V38_DEFAULT_VARIANT, rotationMode), participantV39: true, combo: resolved.binding.text },
     historyLimits: { maxMessages: 120, maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 } });
+}
+
+/** Recreate a synthetic v41 checkpoint with the harness's approval and the scene's recorded work, including an empty history. */
+export function v41SceneState(model: string, memo: ObservationMemo,
+  saved: Required<Pick<TrialTurnState, 'memory' | 'attention' | 'turn' | 'workHistory'>>): TrialTurnState {
+  const { pin } = resolveWorkerV41({ rotationMode: 'relative_90_180_270', terraServiceTierPolicy: TERRA_TIER_PRE_PUBLICATION_FAST_V1,
+    modelPin: { schemaVersion: 'participant_model_pin_v3', terraModelId: model, jevModelId: 'typesafe/jev-1.14-20261014' } });
+  return { version: V34_STATE_VERSION, approvalSha256: researchHash({ profileSha256: pin.profileSha256, memo }),
+    observationMemo: memo, referents: { status: 'unavailable' }, publicTopics: [], ...saved };
 }

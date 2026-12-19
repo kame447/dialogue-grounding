@@ -67,9 +67,11 @@ export function probes(samples: Samples, version: Version = 'v40'): Probe[] {
       return { scene: { ...scene, expected: { ...scene.expected, control: undefined, aiHold: 'forbidden' } },
         mockAction: 'repair_now' };
     }
-    // v41 C admits P2 only for an issue whose latest A recognition is a mismatch. A v41 trial saves that recognition
-    // with every recognized issue, so the v41 revisit probes carry the turn-5 recognition the v40 scenes predate.
-    if (version === 'v41' && scene.expected.selection === 'revisit') return { scene: { ...scene, prior: recognized(scene.prior) },
+    // The v40 probes predate A's saved recognition and work history. The square count is open at turn 5.
+    // At turns 7–8 the partners work on the other figure (魚). A reference to it alone would not suffice for P2.
+    if (version === 'v41' && scene.expected.selection === 'revisit') return { scene: { ...scene, prior: recognized(scene.prior),
+      workHistory: [{ turn: 2, figureId: VALIDATION_SLOTS[0] }, { turn: 4, figureId: focus }, { turn: 6, figureId: focus },
+        { turn: 8, figureId: VALIDATION_SLOTS[2] }] },
       mockAction: fallback(scene) };
     return { scene, mockAction: fallback(scene) };
   });

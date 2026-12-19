@@ -49,6 +49,24 @@ test('v41 replays A/B/C and intervenes on repeated holds while controls remain u
   assert.deepEqual(rows.find(r => r.id === 'p4-opportunity')?.executed, [['carry'], ['repair_now']]);
 });
 
+test('both P2 probes use recorded work at turn 8 even when the previous focus is absent, and never infer it from focus alone', async () => {
+  const pairs = probes(samples, 'v41').filter(p => p.scene.expected.selection === 'revisit');
+  assert.deepEqual(pairs.map(p => p.scene.id), ['p2-opportunity', 'p2-unrelated']);
+  for (const { scene, mockAction } of pairs) {
+    assert.deepEqual(scene.workHistory?.at(-1), { turn: 8, figureId: scene.previousAttention.center });
+    const noFocus = { ...scene, previousAttention: { mode: 'undetermined' as const, figures: [] as [], center: null } };
+    const withWork = await capturePair(noFocus, mockAction, 'v41');
+    assert.ok(withWork.result.pass, scene.id);
+    assert.deepEqual(withWork.captures.map(c => c.stage), ['recognition', 'evaluation', 'selection', 'generation', 'generation']);
+    for (const workHistory of [scene.workHistory!.slice(0, -1), []]) {
+      const onlyFocus = { ...scene, workHistory, expected: { ...scene.expected, selection: 'not_called' as const } };
+      const withoutWork = await capturePair(onlyFocus, undefined, 'v41');
+      assert.ok(withoutWork.result.pass, scene.id);
+      assert.deepEqual(withoutWork.captures.map(c => c.stage), ['recognition', 'generation', 'generation']);
+    }
+  }
+});
+
 test('v41 repeat probes preserve the transcript and only allow a hold in the eligible case', async () => {
   const original = probes(samples, 'v40');
   const cases = probes(samples, 'v41');
