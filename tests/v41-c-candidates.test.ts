@@ -482,6 +482,31 @@ test('a stated empty figurePass keeps the figure: leaving one sub-issue and dele
   assert.deepEqual([legacy.evaluation, choice(legacy.decision)], [undefined, [b, c]]);
 });
 
+// RoyalArrhenius past-implementation comparison (#31636) §2 and §3.
+test('an ordinary exchange on another figure leaves the issue for P2; a figure pass never extends to a compared figure (#31636)', () => {
+  const onB: Focus = { mode: 'single', figures: [b], center: b };
+  // §2: turns 1–2 a mismatch on a and the AI's repair; turns 3–4 an ordinary exchange on b; turn 5 "次の選択は任せるよ".
+  const prior = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a])],
+    attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] }),
+  { recognitions: [recognized('tip', [a])] });
+  const noTarget = { target: { figures: [], center: null, comparisonFigures: [] }, movement: { ...handedOver, quoteId: quote(2) } };
+  const turns = history(2);
+  const delegated = prepare(prior, noTarget, 2, turns, onB).evaluation!;
+  assert.deepEqual(stageRows<string>(delegated.request.messages, 'evaluate'), ['tip']);
+  // The same turn right after the AI's repair on a (attention still on a) offers no P2.
+  assert.equal(prepare(prior, noTarget, 2, turns, { mode: 'single', figures: [a], center: a }).evaluation, undefined);
+  // §3: centre a, b compared; "aは置いてcに移ろう。比較したbは向きが違っても同じ図形だね". A passes a only.
+  const compared: Focus = { mode: 'compare', figures: [a, b], center: a };
+  const toC = { ...stay, kind: 'human', figureId: c, quoteId: quote(1) };
+  const onBGap = gap('explicit', null, [b]);
+  const fixture = { gaps: [onBGap], proposeNamesFor: [b], movement: toC };
+  const can = () => ({ namingImpact: 'can_proceed' as const });
+  for (const extra of [{ figurePass: { figures: [a], quoteId: quote(1) } }, {}]) {
+    const run = stages(answered, { ...fixture, ...extra }, can, history(1), compared);
+    assert.deepEqual(run.candidates.handling.map(h => h.actions), [['repair_now', 'practical']], JSON.stringify(extra));
+  }
+});
+
 test('a destination issue corrected to another figure this turn is judged on the corrected figure (audit #31618 item 2)', () => {
   const onA: Focus = { mode: 'single', figures: [a], center: a };
   const prior = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a]), issue('ears', [a])],

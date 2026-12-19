@@ -776,14 +776,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // v41 (researcher #31613): naming a figure together is the work above its sub-issues (neck, body, ...). A partner who
     // passes the figure under work and moves to another figure leaves every undecided sub-issue of that figure for now,
     // without leaving each one. They are held: neither resolved nor an AI P4, so the condition never reaches them. The
-    // passed figures are A's figure pass and the figure under work before this turn (when the partner named a destination
-    // elsewhere), minus the destination. A response without figurePass also counts the figures of A's partner-led carries
-    // (the earlier reading); a stated pass, even an empty one, replaces that reading. A handover alone, or leaving one
-    // sub-issue of the same figure, passes no figure.
+    // passed figures are A's figure pass, minus the destination. A stated pass, even an empty one, decides alone. Only a
+    // response without figurePass falls back to the earlier reading: the figure under work before this turn (the previous
+    // center or destination, never a figure only compared with it) when the partner named a destination elsewhere, and
+    // the figures of A's partner-led carries. A handover alone, or leaving one sub-issue of the same figure, passes no figure.
+    const previousWork = [input.previousAttention?.center ?? null, input.previousDestination ?? null].filter(f => f !== null);
     const passed = !v41 || root.kind !== 'human' ? [] : unique([...figurePass?.figures ?? [],
-      ...destinationFigures.length ? currentFocus : [],
-      ...value.figurePass != null ? [] : issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human')
-        .flatMap(i => i.subject.figures)])
+      ...value.figurePass != null ? [] : [...destinationFigures.length ? previousWork : [],
+        ...issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').flatMap(i => i.subject.figures)]])
       .filter(f => !destinationFigures.includes(f));
     const onPassed = (figureIds: readonly FigureId[]) => figureIds.some(f => passed.includes(f)) &&
       !figureIds.some(f => destinationFigures.includes(f));
@@ -802,7 +802,11 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     function leftForOtherWork(issue: TrialIssue): boolean {
       const last = Math.max(issue.latestRecognition?.turn ?? 0, ...issue.attempts.map(a => a.turn));
       const lastWork = issue.attempts.filter(a => a.kind !== 'observation').at(-1);
-      return lastWork?.kind === 'carry' ||
+      // v41: an ordinary exchange on other figures after the issue's last handling also counts. The previous turn's
+      // attention (A's recognized target) is on other figures only; a comparison that includes this issue's figure is not.
+      const attention = input.previousAttention?.figures ?? [];
+      const elsewhere = v41 && last < latestAiTurn && attention.length > 0 && !attention.some(f => issue.figures.includes(f));
+      return lastWork?.kind === 'carry' || elsewhere ||
         prior.issues.some(other => other.id !== issue.id && (other.attempts.some(a => a.turn > last) ||
           (other.latestRecognition?.turn ?? 0) > last)) ||
         [...prior.naming.proposals, ...prior.naming.agreements.map(a => ({ ...a.proposal, turn: a.turn }))]
