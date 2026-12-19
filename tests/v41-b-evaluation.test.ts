@@ -208,8 +208,8 @@ test('the B decoder enforces the offered cases with a repair hint, and a boundar
   assert.doesNotMatch(JSON.stringify(extra.messages), /ownExplanationChange/u);
 
   // At a boundary (human hands over the next step, no issue recognized now) untouched issues are evaluated as not_applicable.
-  // v41 C: an untouched issue is a P2 target only after the work moved elsewhere, here to figure b.
-  const elsewhere = { ...base, target: { figures: [b], center: b, comparisonFigures: [] } };
+  // v41 C: an untouched issue is a P2 target only after the work moved elsewhere, here to figure b (A's work, #31653).
+  const elsewhere = { ...base, target: { figures: [b], center: b, comparisonFigures: [] }, work: { figureId: b, quoteId: quote(1) } };
   const boundary = prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
     prior: memory, previousAttention: null }).decode(JSON.stringify({ ...elsewhere, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } }));
   const [untouched] = stageRows<V41PriorRecognition>(boundary.evaluation!.request.messages, 'priorRecognitions');

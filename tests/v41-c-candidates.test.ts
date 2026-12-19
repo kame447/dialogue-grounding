@@ -5,7 +5,7 @@ import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../dialo
 import { projectExecution } from '../dialogue-model/runtime/jev-strategy-trial/intervention.ts';
 import { createV41TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { resolveV41 } from '../dialogue-model/runtime/jev-strategy-trial/v41-profile.ts';
-import { prepareVisualDecision, v41WorkedFigure, visualDecisionRepairHint } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
+import { prepareVisualDecision, visualDecisionRepairHint } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { V41Candidates, V41Evaluation, V41PriorRecognition, VisualDecision, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stageRows, evaluation } from './support/v41-staged-decision.ts';
@@ -50,8 +50,13 @@ const withLegs = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', 
 type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
 function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index), previousAttention: Focus = null,
   workHistory?: readonly { turn: number; figureId: string }[]) {
+  // These fixtures are ordinary exchanges on the target: A recognizes work on its center unless a fixture states work.
+  const merged = { ...base, ...fixture };
+  const center = (merged.target as { center: string | null }).center;
+  const last = publicTurns.at(-1)!;
+  const work = 'work' in fixture ? fixture.work : center && { figureId: center, quoteId: `q_${last.turn}_0_${last.text.length}` };
   return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns, own, observationMemo,
-    prior, previousAttention, ...(workHistory && { workHistory }) }).decode(JSON.stringify({ ...base, ...fixture }));
+    prior, previousAttention, ...(workHistory && { workHistory }) }).decode(JSON.stringify({ ...merged, work }));
 }
 function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1),
   focus: Focus = null) {
@@ -514,10 +519,12 @@ test('an ordinary exchange on another figure leaves the issue for P2; a figure p
     { issueId: 'ear', attempt: { id: 'ear@6', turn: 6, kind: 'repair_now', evidence: [quote(2)] } }] });
   assert.equal(prepare(carried, { ...noTarget, movement: { ...handedOver, quoteId: quote(3) } }, 3, history(3), null, [])
     .evaluation, undefined);
-  // The figure under work is A's center or only target figure; comparison figures and a centerless comparison are not.
-  assert.equal(v41WorkedFigure({ figures: [b], center: null, comparisonFigures: [a] }), b);
-  assert.equal(v41WorkedFigure({ figures: [b, c], center: c, comparisonFigures: [] }), c);
-  assert.equal(v41WorkedFigure({ figures: [b, c], center: null, comparisonFigures: [] }), null);
+  // Audit #31651 / researcher #31653: the work is A's work recognition, not the referred target. "次は二つ目にしようか？
+  // どれにするかは任せるよ。" refers to b with no work on it: no P2. The same turn with real work on b offers it.
+  const proposal = { ...noTarget, target: { figures: [b], center: b, comparisonFigures: [] }, work: null };
+  assert.equal(prepare(prior, proposal, 2, turns, null, []).evaluation, undefined);
+  const worked = prepare(prior, { ...proposal, work: { figureId: b, quoteId: quote(2) } }, 2, turns, null, []).evaluation;
+  assert.deepEqual(worked && stageRows<string>(worked.request.messages, 'evaluate'), ['tip']);
   // Audit #31644: after a failed A the previous attention (b) is only carried over. With a history, only its recorded
   // turns count: no work elsewhere after the AI's revisit at 4 offers no P2, later recorded work on b does.
   const revisited = applyTrialUpdates(prior, { attempts: [{ issueId: 'tip',

@@ -60,7 +60,8 @@ async function run(fixture: Row = {}, options: {
     async jev() { assert.fail('unexpected JEV'); },
     async decideVisual(request) {
       calls.push(request);
-      const result = stagedDecision(request, { ...base, ...fixture }, options.assess);
+      // The partner talks about a in these exchanges: A recognizes the work on a unless the fixture says otherwise (#31653).
+      const result = stagedDecision(request, { ...base, work: { figureId: a, quoteId: quote(options.index ?? 0) }, ...fixture }, options.assess);
       const attempt = calls.filter(c => c.stage === request.stage).length;
       return JSON.stringify(options.respond ? options.respond(request.stage, result, attempt) : result);
     },
@@ -78,10 +79,11 @@ async function run(fixture: Row = {}, options: {
 test('figure work elsewhere still counts for P2 after a turn without a target (audit #31641, researcher #31649)', async () => {
   // legs on b is open since turn 1; turn 2 an ordinary exchange on a; turn 4 no target; turn 5 "次の選択は任せるよ".
   const none = { figures: [], center: null, comparisonFigures: [] };
-  const turns = async (target: { figures: string[]; center: string | null; comparisonFigures: string[] }) => {
-    const first = await run({ gaps: [], target }, { prior: waitingGap });
-    const second = await run({ gaps: [], target: none }, { index: 1, priorState: first.state });
-    const third = await run({ gaps: [], target: none, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } },
+  type Target = { figures: string[]; center: string | null; comparisonFigures: string[] };
+  const turns = async (target: Target, work: Row | null = target.center ? { figureId: target.center, quoteId: quote(0) } : null) => {
+    const first = await run({ gaps: [], target, work }, { prior: waitingGap });
+    const second = await run({ gaps: [], target: none, work: null }, { index: 1, priorState: first.state });
+    const third = await run({ gaps: [], target: none, work: null, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } },
       { index: 2, priorState: second.state, assess: () => ({ ...evaluation, progress: 'not_applicable', transition: 'not_applicable' }),
         respond: (stage, response) => stage === 'selection' ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response });
     return { first, second, third };
@@ -96,6 +98,9 @@ test('figure work elsewhere still counts for P2 after a turn without a target (a
   const comparison = await turns({ figures: [a, b], center: null, comparisonFigures: [] });
   assert.deepEqual(comparison.first.state.workHistory, []);
   assert.deepEqual(comparison.third.stages, ['recognition']);
+  // Audit #31651: "次は二つ目の図に移るのはどう？" refers to a but A recognizes no work on it; nothing is recorded.
+  const proposal = await turns({ figures: [a], center: a, comparisonFigures: [] }, null);
+  assert.deepEqual([proposal.first.state.workHistory, proposal.third.stages], [[], ['recognition']]);
 });
 
 test('ordinary questions, acknowledgment and naming alone do not trigger B or C', async () => {

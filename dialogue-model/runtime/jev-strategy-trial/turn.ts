@@ -42,7 +42,7 @@ import { buildProgressFacts } from "./progress.ts";
 import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./progress.ts";
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
-import { prepareVisualDecision, v41WorkedFigure, visualDecisionRepairHint } from "./visual-decision.ts";
+import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
 import { V41_RECOGNITION_VERSION } from "./visual-contract.ts";
 import type { V41WorkEntry, VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
@@ -291,9 +291,8 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   const evidenceUpdates = new Map<string, Set<QuoteId>>();
   const root = execution.root;
   const destination = root.kind === "stay" ? null : root.destination;
-  // A failed A recognizes no work; the carried-over attention is not recorded again.
-  const summary = prepared.visualDecision?.summary;
-  const worked = recognition.status === "ok" && summary?.assessmentStatus === "ok" ? v41WorkedFigure(summary.target) : null;
+  // A's work recognition (#31653). A failed A recognizes no work; the carried-over attention is not recorded again.
+  const worked = recognition.status === "ok" ? prepared.visualDecision?.trace.work?.figureId ?? null : null;
   const destinationId = destination?.kind === "issue" ? destination.issueId :
     destination?.kind === "public_topic" ? destination.topicId : null;
   // The trial-memory work address also resolves through the public-topic table when no issue was opened.

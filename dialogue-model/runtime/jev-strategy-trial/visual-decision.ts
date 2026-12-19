@@ -300,14 +300,6 @@ export function splitV41Material(material: object, otherMessages: number): Visua
 }
 
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
-/**
- * v41: the figure A recognized as actually under work this turn: the target's center, or its only figure. Comparison
- * figures, and a target of several figures without a center (a comparison), are not work on a figure.
- */
-export function v41WorkedFigure(target: VisualSummary['target']): FigureId | null {
-  return target.center ?? (target.figures.length === 1 ? target.figures[0] : null);
-}
-
 export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
   const { prior, own, publicTurns } = input;
   const v41 = input.participantV41 === true;
@@ -814,10 +806,11 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // Figures still without an agreed name after this turn's naming (an acceptance now counts).
     const unnamed = figures.filter(f => !currentNamingAgreement(recognition.namingLedger, f));
     const currentTarget = first.summary.target.figures;
-    const nowWorked = v41WorkedFigure(first.summary.target);
+    // A's work recognition (#31653), not the referred target: a move proposal, its refusal or a comparison is no work.
+    const nowWorked = first.trace.work?.figureId ?? null;
     /**
-     * Another piece of work came between the issue's last handling and now (researcher decision #31649): judged only from
-     * the history of the figure actually under joint naming work, from A's recognition of the public dialogue. Ordinary
+     * Another piece of work came between the issue's last handling and now (researcher decisions #31649, #31653): judged
+     * only from the history of the figure actually under joint naming work, from A's work recognition. Ordinary
      * questions and answers on another figure count, turns without a target in between do not erase it, and comparison
      * mentions or move proposals alone are not work. Sub-issue strategies and naming records are not used. Only a saved
      * state without the history (even an empty one) falls back to the previous turn's center.

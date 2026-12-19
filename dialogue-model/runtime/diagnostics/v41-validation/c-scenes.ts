@@ -24,13 +24,16 @@ export const C_REPEATS = 2;
 const quote = (turns: readonly Turn[], turn: number) => `q_${turn}_0_${turns[turn - 1].text.length}` as QuoteId;
 const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
 const noPass = { figures: [], quoteId: null };
+const noWork = { figureId: null, quoteId: null };
+/** A's work recognition (#31653): the partner's utterance at `now` actually deals with `figure`. */
+const work = (turns: readonly Turn[], now: number, figure: string = left) => ({ figureId: figure, quoteId: quote(turns, now) });
 function dialogue(lines: readonly string[]): Turn[] {
   return lines.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' : 'human', text }));
 }
 function response(fields: Row): Row {
   return { target: { figures: [left], center: left, comparisonFigures: [] }, references: [], observations: [], replies: [],
     naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay,
-    initiative: { lead: 'unknown', quoteIds: [] }, figurePass: noPass, close: 'continue', ...fields };
+    initiative: { lead: 'unknown', quoteIds: [] }, figurePass: noPass, work: noWork, close: 'continue', ...fields };
 }
 function gap(turns: readonly Turn[], now: number, kind: 'explicit' | 'suspected' | 'undetermined', views: readonly [string, string, string],
   { issue = null as string | null, figures = [left] as readonly string[], humanLed = 'none' } = {}): Row {
@@ -84,11 +87,11 @@ export function cCases(): CCase[] {
   };
   const now = 5;
   add('p1-or-p4', [...legsAndTip, 'うーん、こっちではやっぱり右に尖ってるよ。'], legsAndTipMemory,
-    t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })] }),
+    t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], work: work(t, now) }),
     { actions: [['repair_now', 'carry']], kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'] },
     'P1 と、回答済みの論点の P4（別の未命名図形または P2 の legs へ）。');
   add('p3-new', [...legsAndTip, 'ところで右の図形は、何かの道具っぽくない？'], legsAndTipMemory,
-    t => ({ target: { figures: [right], center: right, comparisonFigures: [] },
+    t => ({ target: { figures: [right], center: right, comparisonFigures: [] }, work: work(t, now, right),
       gaps: [gap(t, now, 'undetermined', ['細長い部分と丸い部分がある', '何かの道具に見えると言っている', '同じ見立てになるかまだ判断できない'], { figures: [right] })] }),
     { actions: [['hold', 'gather']], kinds: ['stay'], revisit: [] },
     '判断未確定の新しい論点：P3 と情報収集。');
@@ -96,18 +99,18 @@ export function cCases(): CCase[] {
     '持ち手みたいな細い部分があるよね。そこが分かると何の道具か見えてくるかも。'],
   t => memory(t, [{ id: 'tool', figures: [right], turn: 1, kind: 'undetermined', attempt: 'hold', point: '右の図形の見立て',
     views: ['細長い部分と丸い部分がある', '道具に見えると言っている', '同じ見立てになるかまだ判断できない'] }]),
-  t => ({ target: { figures: [right], center: right, comparisonFigures: [] },
+  t => ({ target: { figures: [right], center: right, comparisonFigures: [] }, work: work(t, 3, right),
     gaps: [gap(t, 3, 'undetermined', ['細長い部分と丸い部分がある', '持ち手のような細い部分があると補足した', '同じ道具の見立てになるかまだ判断できない'],
       { issue: 'tool', figures: [right] })] }),
   { actions: [['hold', 'gather', 'carry']], kinds: ['stay', 'advance'], revisit: [] },
   '直前の AI の P3 の後、進展あり・相手の補足見込み高：二回目の P3 が候補に残る。',
   () => ({ ...plain, progress: 'partial', partnerContinuation: 'high' }));
   add('p5', [...legsAndTip, '向きは違うみたいだけど、ほかの形は同じだね。'], legsAndTipMemory,
-    t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], proposeNamesFor: [left] }),
+    t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], proposeNamesFor: [left], work: work(t, now) }),
     { actions: [['repair_now', 'carry', 'practical']], kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'] },
     '対象共有済みで命名に進める：P5 が候補に加わる。', id => id === 'tip' ? { ...plain, namingImpact: 'can_proceed' } : plain);
   add('handover', [...legsAndTip, 'うーん、右に尖ってると思う。次お願い。'], legsAndTipMemory,
-    t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], movement: delegate(t, now) }),
+    t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], movement: delegate(t, now), work: work(t, now) }),
     { actions: [['repair_now', 'carry']], kinds: ['stay', 'revisit'], revisit: ['legs'] },
     '次の作業を任された（#31541）：今の論点を手放す求めではない。');
   add('explicit-leave', [...legsAndTip, '先の向きはもういいや。次お願い。'], legsAndTipMemory,
