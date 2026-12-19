@@ -48,7 +48,19 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   assert.equal(digest(B), '3cdc021ed6f1c22dac38c2fa807391b774537bd8fcc613885674abef2b8eb6e8');
   assert.equal(digest(C), '6f7282c1d9b39ef90d9024bc3a9fa702d3bd4bc2a2cfbb452d68cc6bdfa4f7e0');
   assert.equal(digest(previousC(C)), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
-  assert.equal(digest(D), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
+  // D differs from ffed53b9 by the stage-2 function lines and the replaced naming lock line only (proof below).
+  // The ffed53b9 general naming lock line ("修復を指示された図形は…命名は見送って", introduced by 6f2564dd) was removed in the
+  // stage-3 change and is not replaced (D-2, researcher policy #31614); putting it back before the last line completes the proof.
+  const oldLock = '論点への指示で今の疑問や食い違いを解消するよう指示された図形は、相手から名前を求められた場合を除き、同じ発話で名前を提案せず、その図形の命名は見送ってください。';
+  const withoutFunctions = instructions.V41_D_FUNCTION_LINES.reduce((text, line) => {
+    assert.equal(text.split(line + '\n').length, 2, line);
+    return text.replace(line + '\n', () => '');
+  }, D);
+  assert.ok(!D.includes('命名は見送ってください'));
+  const restored = withoutFunctions.split('\n');
+  restored.splice(restored.length - 1, 0, oldLock);
+  assert.equal(digest(restored.join('\n')), '4a2cf8216d29f8a4794287402d3cc72e5723723f46ee13d8837471de97a808c7');
+  assert.equal(digest(D), 'd6348c84472c6b8083ac74ff0f3ca7ae792f4ac8c689a8db84c6c98399f34234');
   assert.equal(digest(JSON.stringify(lines)), '9db4ec55826984583671899e3f8d64f463ff9edbd9366711aeb48f672657d661');
   assert.notEqual(digest(A), '68257f692cbad8440459977eb74092884cdb319c790166738d506bb02adc1e51');
   assert.ok(C.includes(instructions.V41_AGREED_INSTRUCTIONS));

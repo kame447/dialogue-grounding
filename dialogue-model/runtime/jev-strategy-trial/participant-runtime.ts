@@ -196,6 +196,34 @@ function validateV41History(trial: TrialTurnState) {
   }
 }
 
+// A saved move proposal is read back as part of the issue it was recorded on. Accept only a known kind and a destination that
+// exists: a figure of this task, an issue (or public topic) of this state, or the two choices that name no figure.
+function validateProposedMoves(trial: TrialTurnState, slots: readonly string[]) {
+  const issueIds = new Set([...trial.memory.issues.map(issue => issue.id), ...trial.publicTopics.map(topic => topic.topicId)]);
+  const aspects = ['whole', 'contrast', 'orientation', 'naming'];
+  for (const issue of trial.memory.issues) {
+    const rows = issue.proposedMoves;
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows)) return invalid();
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (!exact(row, ['id', 'turn', 'evidence', 'kind', 'destination']) || typeof row.id !== 'string' || ids.has(row.id) ||
+          !positive(row.turn) || row.turn > trial.turn || !Array.isArray(row.evidence) || !(row.evidence as unknown[]).every(id => typeof id === 'string') ||
+          !['carry', 'revisit'].includes(row.kind)) return invalid();
+      ids.add(row.id);
+      const to = row.destination as Record<string, unknown> | null;
+      const ok = !!to && typeof to === 'object' && (
+        to.kind === 'figure' ? exact(to, ['kind', 'figureId']) && slots.includes(to.figureId as string) :
+        to.kind === 'issue' ? exact(to, ['kind', 'issueId']) && issueIds.has(to.issueId as string) :
+        to.kind === 'aspect' ? exact(to, ['kind', 'figureId', 'aspect']) && slots.includes(to.figureId as string) && aspects.includes(to.aspect as string) :
+        to.kind === 'ai_choice' ? exact(to, ['kind', 'figures']) && Array.isArray(to.figures) && (to.figures as unknown[]).every(id => slots.includes(id as string)) :
+        to.kind === 'partner_choice' ? exact(to, ['kind']) : false);
+      // A return is to an issue, and it is recorded on that issue.
+      if (!ok || row.kind === 'revisit' && (to!.kind !== 'issue' || to!.issueId !== issue.id)) return invalid();
+    }
+  }
+}
+
 function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin | V40Pin | V41Pin,
   expected: typeof V39_PIN_VERSION | typeof V40_PIN_VERSION | typeof V41_PIN_VERSION): void {
   const v41 = expected === V41_PIN_VERSION;
@@ -399,7 +427,7 @@ type Options = Pick<V26TurnOptions, 'own' | 'strategy' | 'profileSha256' | 'obse
 };
 
 // The Worker chat contract caps each text message. Preserve the full material in order if a directive spans that limit.
-function generationMessages(messages: readonly RequestMessage[]): RequestMessage[] {
+export function generationMessages(messages: readonly RequestMessage[], v41 = false): RequestMessage[] {
   const packed = messages.flatMap((message): RequestMessage[] => {
     if (typeof message.content !== 'string' || message.content.length <= 20_000) return [message];
     const content = message.content;
@@ -412,7 +440,9 @@ function generationMessages(messages: readonly RequestMessage[]): RequestMessage
     }
     return parts;
   });
-  if (packed.length > 256) invalid();
+  // v41 keeps every message in full, so a request over the transport's message count is a size refusal made before sending,
+  // recorded as input_too_large (not as a broken saved state). The request is not shortened and nothing new stops the turn.
+  if (packed.length > 256) return v41 ? (() => { throw Object.assign(new Error('input_too_large'), { code: 'input_too_large' }); })() : invalid();
   return packed;
 }
 
@@ -694,7 +724,7 @@ export function createV36TurnRuntime(options: Options) {
       if (v38) research.detailChoices = v38ChoiceLabels(details.answers);
       const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
         v38 ? projection => {
-          Object.assign(research, v38DecisionTrace(selected, projection));
+          Object.assign(research, v38DecisionTrace(selected, projection, prepared.generationContext));
           trace = { ...trace, intervention: projection.changes, naming: selected.plan.naming };
         } : undefined));
       if (v38 && generated.historyWindow) research.historyWindow = generated.historyWindow;
@@ -1166,7 +1196,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       async generate(request, call) {
         if (!active) return invalid();
         checkActive(active);
-        const messages = generationMessages(request.messages);
+        const messages = generationMessages(request.messages, participantV41);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
         const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes,
           false, !!v38.participantV39, !!visual);
@@ -1235,7 +1265,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         !Array.isArray(trial.memory.naming?.proposals) || !Array.isArray(trial.memory.naming.agreements) ||
         !Array.isArray(trial.memory.naming.withdrawals)) invalid();
     if (trial) {
-      if (participantV41) validateV41History(trial);
+      if (participantV41) { validateV41History(trial); validateProposedMoves(trial, slots); }
       validateHumanProposals(trial, runtimeVersion, events, slots);
       const publicTurns = events && new Map(v26PublicTurns(events, trial.turn).map(turn => [turn.turn, turn]));
       const quote = (id: QuoteId) => typeof id === 'string' && (!publicTurns || Boolean(resolvePublicQuote(publicTurns, id)));
@@ -1405,7 +1435,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       research.detailChoices = v38ChoiceLabels(details.answers);
       const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
         projection => {
-          Object.assign(research, v38DecisionTrace(selected, projection));
+          Object.assign(research, v38DecisionTrace(selected, projection, prepared.generationContext));
           observe(() => ({ planned: directionRow(selected.plan.requests.direction), frame: selected.frame,
             branch: selected.branch, opportunities, before: movement(selected.plan), after: movement(projection.execution),
             issues: issueRows(selected.plan, projection) }));
@@ -1414,6 +1444,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       if (generated.historyWindow) research.historyWindow = generated.historyWindow;
       if (generated.generationInputBudget) research.generationInputBudget = generated.generationInputBudget;
       const { published, projection, generation } = generated;
+      if (participantV41 && generation.proposalRejection?.length) research.namingProposalRejection = { proposalStatus: generation.proposal, reasons: generation.proposalRejection };
       checkActive(turn);
       const { root, issues } = projection.execution;
       const destination = 'destination' in root ? root.destination : null;
@@ -1443,10 +1474,14 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     } catch (error) {
       const aborted = input.signal?.aborted || active && active.generation !== generationId ||
         error instanceof Error && error.name === 'AbortError';
-      const detail = error as { code?: unknown; message?: unknown; error?: unknown } | null;
-      const code = [detail?.code, detail?.message, detail?.error].find((value): value is string => typeof value === 'string' && faultCode.test(value)) ?? 'request_failed';
+      const detail = error as { code?: unknown; message?: unknown; error?: unknown; status?: unknown } | null;
+      const reported = [detail?.code, detail?.message, detail?.error].find((value): value is string => typeof value === 'string' && faultCode.test(value)) ?? 'request_failed';
       const sent = active?.failedSend?.error === error ? active?.failedSend : undefined;
       const stage = sent?.stage ?? recoveryStage;
+      // v41 sends the material in full, so a request the boundary refuses for its size is recorded as its own reason
+      // (not a generic failure). The request is neither shortened nor resent here, and no new stop path is added.
+      const code = participantV41 && stage === 'generation' && (detail?.status === 413 || reported === 'request_too_large' ||
+        /^(?:context_length_exceeded|input_too_large)$/u.test(reported)) ? 'input_too_large' : reported;
       if (!aborted && sent?.stage === 'prestage' && !active?.cache.answers.has(sent.hash)) {
         observe(() => ({ prestageStatus: 'unavailable' }));
       }

@@ -14,7 +14,10 @@ import { fitStructuredInput } from "./input-budget.ts";
 import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
-import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS } from "./v41-instructions.ts";
+import type { TrialMemory } from "./memory.ts";
+import type { V41GapKind, V41Handover, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
+import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS,
+  V41_HOLD_H0, V41_HOLD_VARIANTS, V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH, type V41HoldVariant } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -92,10 +95,131 @@ export type GenerationContext = Readonly<{
   /** The visual decision prototype has its own common prompt; existing reception prompts stay pinned. */
   participantV40?: true;
   participantV41?: true;
+  /** v41 only: A's recognition of this turn and the saved earlier ones. Never B's evaluation or C's choice. */
+  v41Input?: V41GenerationInput;
+  /** D-only comparison harness only: a candidate hold instruction in place of the adopted default (H0, researcher decision #31722). Never set in production. */
+  v41HoldVariant?: V41HoldVariant;
   /** Selected visual findings from the same turn; full rotation/comparison archives are not resent. */
   visualSummary?: Readonly<Record<string, unknown>>;
   historyLimits?: TerraHistoryLimits;
 }>;
+
+/** What D reads of A for one issue at the current turn (A's own words, as observed claims and a source reference). */
+type V41CurrentRecognition = Readonly<{
+  gap: V41GapKind; quoteId: QuoteId; point?: string; ownView: string; partnerView: string; discrepancy: string;
+}>;
+export type V41GenerationInput = Readonly<{
+  /** Recognition of this turn by issue ID. */
+  current: Readonly<Record<string, V41CurrentRecognition>>;
+  /** The latest recognition saved before this turn by issue ID, kept apart from the current one. */
+  past: Readonly<Record<string, V41SavedRecognition>>;
+  initiative?: V41Initiative;
+  /** The hand-over of the next step ("次お願い") that A recognized and C kept. It is not C's choice or candidate. */
+  handover?: V41Handover;
+}>;
+
+/** Take only A's recognition, A's initiative and the saved recognitions. Nothing of B or C is read. */
+export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: Pick<TrialMemory, "issues">): V41GenerationInput {
+  const current: Record<string, V41CurrentRecognition> = {};
+  for (const row of trace.gaps) {
+    if (!row.gap) continue;
+    const { point } = row as { point?: unknown };
+    current[row.issueId] = { gap: row.gap, quoteId: row.quoteId, ...(typeof point === "string" && point.trim() && { point }),
+      ownView: row.ownView, partnerView: row.partnerView, discrepancy: row.discrepancy };
+  }
+  const past: Record<string, V41SavedRecognition> = {};
+  for (const issue of prior.issues) if (issue.latestRecognition) past[issue.id] = issue.latestRecognition;
+  return { current, past, ...(trace.initiative && { initiative: trace.initiative }), ...(trace.handover && { handover: trace.handover }) };
+}
+
+/**
+ * The issues that get an instruction row, in row order. One definition for the request builder and the comparison harness.
+ * v41 also gives an in-progress issue a row when A recognized it this turn (no strategy was evaluated for it).
+ */
+export function directiveIssues(execution: ExecutionPlan, context: Pick<GenerationContext, "participantV41" | "v41Input">): readonly ExecutedIssue[] {
+  return execution.issues.filter(({ subject, action }) =>
+    action.kind === "in_progress" ? !!context.participantV41 && !!context.v41Input?.current[subject.id]
+      : action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
+}
+
+/** The figures the AI holds the naming judgment of this turn (AI-origin holds on a naming gap). */
+export function v41HeldNamingFigures(execution: ExecutionPlan): ReadonlySet<string> {
+  return new Set([...execution.issues, ...(execution.arrival?.kind === "issue" ? [execution.arrival.issue] : [])].flatMap(({ subject, action }) =>
+    action.kind === "hold" && action.origin.kind === "ai" && subject.gap?.aspect === "naming" ? subject.figures : []));
+}
+
+/**
+ * v41: a figure whose naming judgment the AI holds this turn gets no naming operation in the execution: no adoption of the
+ * partner's proposal, no agreement, no retraction. The unit is the figure, not a quote, so no citation form (this turn's
+ * quote, the original proposal's quote) can slip a held judgment through. Operations on other figures are untouched, and a
+ * new AI proposal still follows the permission. An operation that is one half of a pair (a rename's retraction and
+ * adoption; a target correction's retraction of the agreement on the old figure and adoption on the new one) goes with its
+ * other half. An unadopted partner proposal stays as it was (keep); an adoption that would have moved an established
+ * agreement's proposal to another figure is dropped without a keep, so the established agreement and its proposal are not
+ * rewritten (the correction stays in the public history and the research record).
+ */
+export function v41SettleNaming(execution: ExecutionPlan): ExecutionPlan {
+  const held = v41HeldNamingFigures(execution);
+  if (!held.size) return execution;
+  const { naming } = execution;
+  const figureOf = (choice: NamingChoice) => choice.kind === "adopt_human_proposal" ? choice.source?.figureId ?? null
+    : choice.kind === "agree" || choice.kind === "retract" ? choice.figureId : null;
+  const removed = new Set<number>(naming.flatMap((choice, index) => {
+    const figure = figureOf(choice);
+    return figure !== null && held.has(figure) && (choice.kind === "adopt_human_proposal" || choice.kind === "agree" || choice.kind === "retract") ? [index] : [];
+  }));
+  if (!removed.size) return execution;
+  // Pairs: a rename's retraction sits just before its adoption on the same figure; a correction's displaced retraction is the
+  // agreement made from the very proposal that the adoption moves.
+  const pairs: [number, number][] = [];
+  naming.forEach((adoption, at) => {
+    if (adoption.kind !== "adopt_human_proposal") return;
+    naming.forEach((retraction, index) => {
+      if (retraction.kind !== "retract") return;
+      const displaced = retraction.agreement.proposal.quoteId === adoption.quoteId;
+      const rename = index < at && retraction.figureId === adoption.source?.figureId && naming.slice(index + 1, at).every(other => other.kind === "retract");
+      if (displaced || rename) pairs.push([index, at]);
+    });
+  });
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [retract, adopt] of pairs) if (removed.has(retract) !== removed.has(adopt)) { removed.add(retract); removed.add(adopt); changed = true; }
+  }
+  const established = (adoption: Extract<NamingChoice, { kind: "adopt_human_proposal" }>) =>
+    naming.some(choice => choice.kind === "retract" && choice.agreement.proposal.quoteId === adoption.quoteId);
+  return { ...execution, naming: naming.flatMap((choice, index): NamingChoice[] => !removed.has(index) ? [choice]
+    : choice.kind === "adopt_human_proposal" && !established(choice)
+      ? [{ kind: "keep_human_proposal", quoteId: choice.quoteId, source: choice.source }] : []) };
+}
+
+const v41GapLabel = {
+  explicit: "ずれあり（食い違いを確認できている）",
+  suspected: "ずれの疑い（具体的な根拠から疑われている）",
+  undetermined: "判断未確定（一致か食い違いかをまだ判断できない。ずれの認定ではない）",
+} satisfies Record<V41GapKind, string>;
+const V41_UNEVALUATED_ACTION = "この点への対応は未評価です（今回、方略の指示はありません。認定された具体的な点だけを踏まえてください）。";
+const v41InitiativeLabel = {
+  ai: "AIが今の作業を進めている",
+  human: "相手が今の作業を進めている",
+  joint: "双方が提案し合って今の作業を進めている",
+} as const;
+
+function v41CurrentView(input: V41GenerationInput | undefined, id: string, resolved = false) {
+  const row = input?.current[id];
+  // A resolved issue still carries A's gap kind (A states one even when it resolves). Say it was resolved, and what it was
+  // before, so the state does not contradict the instruction to take the resolution in.
+  return row && { 状態: resolved ? `解消（公開の根拠で解消した。解消前の認定: ${v41GapLabel[row.gap]}）` : v41GapLabel[row.gap], 自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy, 根拠の引用: row.quoteId };
+}
+
+function v41PastView(input: V41GenerationInput | undefined, id: string, evidence: EvidenceTable) {
+  const row = input?.past[id];
+  return row && {
+    手番: row.turn, 状態: v41GapLabel[row.gap], 記録時点の扱い: row.status === "resolved" ? "解消済み" : "未解決", 対象: row.figures,
+    自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy,
+    根拠: row.evidence.map(quoteId => evidence.quotes[quoteId]).filter(quote => quote !== undefined),
+  };
+}
+
 export type TerraGenerationRequest = Readonly<{
   messages: readonly RequestMessage[];
   permittedNameFigures: readonly FigureId[];
@@ -108,10 +232,14 @@ export type TerraGenerationRequest = Readonly<{
   }>;
 }>;
 type ProposedName = Readonly<{ figure: FigureId; name: string }>;
+/** Mechanical reasons a declared proposal was not recorded. Nothing is inferred from the meaning of the text. */
+export type ProposalRejection = "figure_not_permitted" | "name_not_in_public_text" | "not_accepted_by_ledger";
 export type TrialGenerationOutput = Readonly<{
   text: string;
   proposal: "not_requested" | "missing" | "malformed" | "none" | "named";
   recordedProposal: ProposedName | null;
+  /** Why a declared proposal ("named") has no recorded proposal. Absent when it was recorded or none was declared. */
+  proposalRejection?: readonly ProposalRejection[];
   recordedAdoption?: HumanAdoptionReport | null;
   recordedNaming?: readonly NamingPublicationReport[];
   declinedNaming?: readonly QuoteId[];
@@ -214,13 +342,20 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 }
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
-  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context) {
-  if (v38?.participantV39 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
+  hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v41 = false, holdVariant?: V41HoldVariant,
+  recognizedIssue = false): Record<string, unknown>[] {
+  // v41 keeps the instruction row for these: D must still be told what the partner asked or what resolved.
+  if (v38?.participantV39 && !v41 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human")) return [];
   let instruction: string;
   let reason: string | undefined;
   switch (action.kind) {
     case "in_progress":
+      // v41: A recognized this issue but no strategy was evaluated or chosen for it (B or C did not complete, or C held it).
+      // D still gets A's recognition and the public grounds, without any strategy instruction.
+      if (v41 && recognizedIssue) return [{ 対象: subject.figures, 要点: subject.point, 対応: V41_UNEVALUATED_ACTION,
+        公開根拠: subject.evidence.map(id => evidence.quotes[id]).filter(quote => quote !== undefined) }];
+      return [];
     case "no_issue":
     case "unrelated_this_turn":
       return [];
@@ -230,6 +365,8 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     case "hold":
       instruction = action.origin.kind === "human"
         ? "この点の判断を置きたいという相手の求めに応じてください。"
+        : v41 && holdVariant ? V41_HOLD_VARIANTS[holdVariant]
+        : v41 && v38?.variant.expression === "provisional" ? V41_HOLD_H0
         : v38?.variant.expression === "provisional"
         ? [
           "相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。",
@@ -256,7 +393,9 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
       if (v38?.participantV39) instruction += "\n保留する点には追加の特徴や質問を足さないでください。";
       break;
     case "carry":
-      instruction = v38?.participantV39
+      instruction = v41 && action.origin.kind === "human"
+        ? "相手の求めた範囲でこの点を未決のまま残してください。"
+        : v38?.participantV39
         ? "この点の修復を続ける負担を避けて課題を進めるため、判断を確定しないまま別の図形や論点に取り組んでください。保留することや後で戻る予定を宣言する必要はありません。"
         : v38
         ? (action.requestedHold || action.origin.kind === "human" ? "相手の求めた範囲でこの点を未決のまま残してください。" :
@@ -272,7 +411,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     case "repair_now":
     case "repair_before_revisit":
       if (v38) {
-        instruction = v38.participantV39
+        instruction = v41 ? V41_REPAIR_DIRECTIVE : v38.participantV39
           ? "今の疑問や食い違いを解消するため、聞かれたことへの回答、自分の見え方や違いの表明、説明・訂正・確認を必要に応じて使い分けてください。質問だけで修復しようとせず、必要のない確認や通じなかった聞き方を繰り返さないでください。"
           : "同じ点を解くため、すでに分かっている違いと自分の側で言える範囲を示し、必要な回答・説明・訂正・確認を使い分けてください。一致の確認を求められたら答え、説明のたびに確認を足さず、前に通じなかった聞き方をそのまま繰り返さないでください。";
         const severity = execution.severity?.[subject.id];
@@ -302,7 +441,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
       instruction = "この論点を置くことが相手の求めに含まれるか短く確かめてください。";
       break;
     case "gather":
-      // v41 only. Not a repair instruction, so the v41 repair naming lock does not apply.
+      // v41 only. Information gathering, not a repair of a recognized gap.
       instruction = V41_GATHER_DIRECTIVE;
       break;
   }
@@ -337,6 +476,10 @@ export function captureGeneration(
   const adoptionFigures = hasHumanAdoption ? available.filter(id =>
     !context.v38 || adoptionChoices.some(choice => !choice.source?.figureId || id === choice.source.figureId)) : [];
   const participantV39 = context.v38?.participantV39 === true || context.participantV40 === true;
+  // v41 shares the v39 branches, which drop the partner's direct questions, the close and the task premise.
+  // Those inputs are restored only for v41 so that the v39/v40 request bytes stay unchanged.
+  const v41 = context.participantV41 === true;
+  const v41Input = v41 ? context.v41Input : undefined;
   const agreementInstruction = (mode: AgreementMode) => participantV39
     ? (mode === "practical" ? "細部の見え方の違いを残しても、" : "") +
       "同じ図形の呼び名として受け入れられるなら、会話に沿って自然に採用してください。採用を見送っても構いません。"
@@ -393,9 +536,13 @@ export function captureGeneration(
   const destination = root.kind === "stay" ? null : root.destination;
   const destinationSubject = execution.destinationSubject ?? (destination?.kind === "issue"
     ? evidence.existingIssues.find(issue => issue.id === destination.issueId) : undefined);
-  const destinationFigures = destination?.kind === "figure" ? [destination.figureId] : destinationSubject?.figures ?? [];
-  const activeIssues = execution.issues.filter(({ action }) =>
-    action.kind !== "in_progress" && action.kind !== "no_issue" && action.kind !== "unrelated_this_turn");
+  // v41: the saved issue still holds the figures it was recorded with. When this turn's recognition of the same issue
+  // corrected its target, the destination is the corrected one; the earlier recognition keeps the recorded figures.
+  const currentFigures = v41 && destination?.kind === "issue" && destinationSubject
+    ? execution.issues.find(({ subject }) => subject.id === destinationSubject.id)?.subject.figures : undefined;
+  const destinationView = destinationSubject && currentFigures?.length ? { ...destinationSubject, figures: currentFigures } : destinationSubject;
+  const destinationFigures = destination?.kind === "figure" ? [destination.figureId] : destinationView?.figures ?? [];
+  const activeIssues = directiveIssues(execution, context);
   const directQuestions = new Set(execution.replies.filter(duty => duty.kind === "answer").map(duty => duty.quoteId));
   const comparison = projectComparisonForGeneration(comparisonIndex, {
     questionFigures: evidence.qa.flatMap(question => directQuestions.has(question.questionQuoteId) ? question.figures : []),
@@ -405,8 +552,11 @@ export function captureGeneration(
     workFigures: [...destinationFigures, ...activeIssues.flatMap(({ subject }) => subject.figures),
       ...(arrival?.kind === "issue" ? arrival.issue.subject.figures : [])],
   });
+  // v41 (researcher policy #31614): the AI's move is carried out as C's execution plan says, whoever leads the current work.
+  // Whether it was established is not decided here; A's next recognition judges it.
+  const v41AiCarry = execution.issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
   const approach = root.kind === "stay" ? undefined :
-    root.kind === "revisit" ? participantV39
+    root.kind === "revisit" ? v41 ? (v41AiCarry ? V41_REVISIT_AFTER_CARRY_APPROACH : V41_REVISIT_APPROACH) : participantV39
       ? "いったん離れたこの問題が今の対象共有や命名を妨げているため、今のやり取りの区切りで再び扱ってください。同じ図形の別の点を話す流れや、次の図形を選ぶ流れに沿って、以前の見立てや説明を手掛かりに対象を伝え、残っている疑問や食い違いに必要な自分の見え方・説明・訂正・確認を選んでください。戻ること自体の宣言は不要です。"
       : "前に途中になった点へ独立に戻り、その点を扱ってください。" :
     selfChoice ? (root.kind === "advance"
@@ -423,37 +573,79 @@ export function captureGeneration(
     execution.requestDirection.kind === "advance" && execution.requestDirection.requestedWork.kind === "human_selects_next"
       ? "次の作業は相手が自分で選ぶという求めを受け止めてください。"
       : "移るという相手の求めを受け止め、行き先を決めつけずに確認してください。";
-  const finishing = participantV39 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
+  const finishing = participantV39 && !v41 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
   const directive = (issue: ExecutedIssue) => {
-    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38);
-    if (!context.participantV41) return rows;
-    const { action } = issue;
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v41, context.v41HoldVariant,
+      !!v41Input?.current[issue.subject.id]);
+    if (!v41) return rows;
+    const { action, subject } = issue;
     const extra = action.kind === "repair_now" || action.kind === "practical" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "ai"
       ? V41_GENERATION_LINES[action.kind] : null;
-    return extra ? rows.map(row => ({ ...row, 指示: row.指示 + "\n" + extra })) : rows;
+    // The point and this turn's recognition travel in separate fields, so the recognition is not folded into the point.
+    const recognized = v41CurrentView(v41Input, subject.id, action.kind === "resolve");
+    const point = v41Input?.current[subject.id]?.point;
+    return rows.map(row => ({ ...row, ...(extra && "指示" in row && { 指示: String(row.指示) + "\n" + extra }),
+      ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }) }));
   };
+  const v41Direction = (() => {
+    const direction = execution.requestDirection;
+    if (!v41 || direction.kind !== "advance" && direction.kind !== "close") return undefined;
+    const quote = evidence.quotes[direction.quoteId];
+    if (direction.kind === "close") return { 依頼者: "相手", 求め: "課題を終えたいという相手の意向", 公開根拠: quote };
+    const work = direction.requestedWork;
+    return { 依頼者: "相手", 公開根拠: quote,
+      求め: work.kind === "delegate_to_ai" ? "次の作業の選択をAIに任せる（任された後の作業はAIが主導する）"
+        : work.kind === "human_selects_next" ? "次の作業は相手が自分で選ぶ（相手が主導する）"
+        : work.kind === "specified" ? "相手が次の作業を指定した（行き先は「次の作業」を参照）"
+        : "相手が別の作業へ移るよう求めた（行き先は未指定）" };
+  })();
+  const lead = v41Input?.initiative && v41Input.initiative.lead !== "unknown" ? v41Input.initiative : undefined;
+  const handover = v41Input?.handover;
+  // The lead is the current work's. After a hand-over the requester, the later leader, the chooser of the destination and
+  // the scope of the partner's move are separate facts, and none of them rewrites the lead.
+  const v41Initiative = lead || handover ? {
+    ...(lead && { 認定: v41InitiativeLabel[lead.lead as keyof typeof v41InitiativeLabel], 公開根拠: lead.quoteIds.map(id => evidence.quotes[id]).filter(quote => quote !== undefined) }),
+    ...(handover && { 移譲: {
+      依頼者: "相手", 移譲後の作業の主導: "AI（次の作業と次の応答はAIが主導する。上の認定は任される前の作業のもの）", 行き先の選択者: "AI",
+      移動の求め: { 公開根拠: evidence.quotes[handover.moveRequest.quoteId],
+        範囲: handover.moveRequest.leave.length ? "相手が明示的に離れるよう求めた論点（それ以外の論点を手放す求めではない）"
+          : "主導権を任されただけで、今の論点を手放す求めではない",
+        ...(handover.moveRequest.leave.length && { 離れる論点: handover.moveRequest.leave.map(id => {
+          const subject = execution.issues.find(issue => issue.subject.id === id)?.subject;
+          return { 対象: subject?.figures ?? v41Input?.past[id]?.figures ?? [], 要点: subject?.point ?? v41Input?.current[id]?.point };
+        }) }) } } }),
+  } : undefined;
+  // For a return to an earlier issue, the earlier recognition and this turn's recognition (if any) are separate fields.
+  const destinationResolved = !!destinationSubject && execution.issues.some(({ subject, action }) => subject.id === destinationSubject.id && action.kind === "resolve");
+  const v41Destination = v41 && destination?.kind === "issue" && destinationSubject ? {
+    ...(v41PastView(v41Input, destinationSubject.id, evidence) && { 過去の認定: v41PastView(v41Input, destinationSubject.id, evidence) }),
+    // The destination's state says what the issue row says: a resolved issue is shown as resolved in both places.
+    ...(v41CurrentView(v41Input, destinationSubject.id, destinationResolved) && { 今回の認定: v41CurrentView(v41Input, destinationSubject.id, destinationResolved) }),
+  } : undefined;
   const makePayload = (history: readonly PublicTurn[] | undefined) => ({
-    課題: participantV39 ? undefined : context.task,
+    課題: participantV39 && !v41 ? undefined : context.task,
     公開履歴: history,
     自側の観察: context.participantV40 ? context.visualSummary : context.observationMemo.figures.map(({ id, holistic, analytic, unknowns, reobservations, rotation }) =>
       ({ id, holistic, analytic, unknowns, reobservations, rotation })),
     自側の比較: context.participantV40 ? undefined : comparison,
     合意済みの名前: availableNames,
-    直接の返答: participantV39 ? undefined : execution.replies.map(({ quoteId, kind }) => ({
+    直接の返答: participantV39 && !v41 ? undefined : execution.replies.map(({ quoteId, kind }) => ({
       公開の問い: evidence.quotes[quoteId],
       指示: kind === "answer" ? "先に分かる範囲で直接答える。" :
         kind === "clarify" ? "何を聞いているかを一つに絞って確認する。" : "実際の発話に沿って自然に応じる。",
     })),
+    作業の主導: v41Initiative,
+    移行の依頼: v41Direction,
     論点への指示: activeIssues.flatMap(directive),
     次の作業: approach || participantV39 && destination ? {
       指示: context.participantV41 && root.kind === "revisit" ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
-      行き先: destination ? targetView(destination, evidence, destinationSubject) : undefined,
+      行き先: destination ? { ...targetView(destination, evidence, destinationView), ...v41Destination } : undefined,
       実際に着いた後の作業: !participantV39 && arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
     着地後に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "arrival" ? directive(arrival.issue) : undefined,
     独立に扱う論点への指示: arrival?.kind === "issue" && arrival.dependency === "independent" ? directive(arrival.issue) : undefined,
-    進行の確認: !participantV39 && execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
+    進行の確認: (!participantV39 || v41) && execution.confirmDirection ? "進行について相手が何を求めているか短く確認する。" : undefined,
     名前への指示: namingActions,
     ...(adoptionFigures.length > 0 && { 相手の案の採用: {
       対象の候補: adoptionFigures,
@@ -474,13 +666,19 @@ export function captureGeneration(
   });
   const legacyPayload = JSON.stringify(makePayload(context.publicTurns));
   const limits = { ...defaultHistoryLimits,
-    ...(context.participantV40 && { maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 }),
+    ...(context.participantV40 && !context.participantV41 && { maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 }),
     ...context.historyLimits };
-  const useWindow = context.publicTurns.length > 0 && (legacyPayload.length > limits.maxMessageChars ||
+  // v41 sends the public history and every selected material in full (researcher policy #31614). Nothing is windowed or
+  // reduced here; fixed material over the Worker's per-message size is split without loss (splitTerraFixedMaterial).
+  const useWindow = !context.participantV41 && context.publicTurns.length > 0 && (legacyPayload.length > limits.maxMessageChars ||
     context.publicTurns.length > limits.maxMessages ||
     context.publicTurns.reduce((total, turn) => total + turn.text.length, 0) > limits.maxChars);
   const quoteIds = [
     ...(participantV39 && root.kind === "revisit" ? destinationSubject?.evidence ?? [] : []),
+    ...(v41 ? [...(destinationSubject ? v41Input?.past[destinationSubject.id]?.evidence ?? [] : []),
+      ...(v41Input?.initiative?.quoteIds ?? []),
+      ...(handover ? [handover.quoteId, handover.moveRequest.quoteId] : []),
+      ...(execution.requestDirection.kind === "advance" || execution.requestDirection.kind === "close" ? [execution.requestDirection.quoteId] : [])] : []),
     ...execution.replies.map(duty => duty.quoteId),
     ...activeIssues.flatMap(({ subject, action }) => [
       ...subject.evidence,
@@ -493,12 +691,7 @@ export function captureGeneration(
     ...adoptionChoices.map(({ quoteId }) => quoteId),
   ];
   const fixedPayload = makePayload(useWindow ? undefined : context.publicTurns);
-  const directiveKeys = ["論点への指示", "着地後に扱う論点への指示", "独立に扱う論点への指示"] as const;
-  const oversized = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000;
-  const reserve = context.participantV41 && oversized ? JSON.stringify({
-    ...Object.fromEntries(directiveKeys.map(key => [key, fixedPayload[key]?.map(({ 対象, 指示 }) => ({ 対象, 指示 }))])),
-    次の作業: { 指示: fixedPayload.次の作業?.指示 },
-  }).length : 0;
+  const oversized = context.participantV40 && !context.participantV41 && JSON.stringify(fixedPayload).length > 16_000;
   // Selected evidence can contain a very long old utterance even after the history window was bounded.
   // Bound this second path too, while retaining the current exchange and the externally selected actions.
   const materialBudget = oversized
@@ -508,19 +701,9 @@ export function captureGeneration(
       selectedPlan: { root: execution.root, close: execution.close,
         issues: activeIssues.map(({ subject, action }) => ({ figures: subject.figures, action })),
         naming: execution.naming },
-    }, { maxChars: Math.max(1024, 16_000 - reserve), focusText: quoteIds.join(" "),
+    }, { maxChars: 16_000, focusText: quoteIds.join(" "),
       preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前"] }) : null;
   const projected = materialBudget ? JSON.parse(materialBudget.state) : fixedPayload;
-  if (context.participantV41 && materialBudget?.report) {
-    // Evidence can be excerpted, but D must receive the complete instruction for each executed action.
-    for (const key of directiveKeys) {
-      const rows = fixedPayload[key];
-      if (rows?.length) projected[key] = rows.map(({ 対象, 指示 }, i) => ({ ...projected[key]?.[i], 対象, 指示 }));
-    }
-    if (fixedPayload.次の作業?.指示) {
-      projected.次の作業 = { ...projected.次の作業, 指示: fixedPayload.次の作業.指示 };
-    }
-  }
   const material = splitTerraFixedMaterial(projected);
   const namingPermission = participantV39 ? [
     "今回の命名操作:",
@@ -530,7 +713,9 @@ export function captureGeneration(
     `新たな合意の確定：${execution.naming.some(action => action.kind === "agree") || adoptionFigures.length ? "可（指定の合意・採用のみ）" : "不可"}。`,
     `名称の撤回：${execution.naming.some(action => action.kind === "retract") ? "可（指定された名称のみ）" : "不可"}。`,
     "対象や根拠が示されていない命名操作は発話でも行わないでください。提案や採用のタイミングは会話に沿って選び、判定の説明を相手にする必要はありません。",
-    ...(context.participantV40 ? ["見送る場合は理由の説明は不要です。私用行「##見送り 引用ID」を付けても構いません。その引用の採用・合意・撤回を同時に申告しないでください。"] : []),
+    // v41 drops the first sentence ("見送る場合は理由の説明は不要です。"): the common instruction already says it.
+    ...(context.participantV40 ? [(context.participantV41 ? "" : "見送る場合は理由の説明は不要です。") +
+      "私用行「##見送り 引用ID」を付けても構いません。その引用の採用・合意・撤回を同時に申告しないでください。"] : []),
     permittedNameFigures.length || adoptionFigures.length || namingActions.length
       ? "実際に行った命名操作だけを、発話と同じ応答の私用行に記録してください。提案だけでは合意にせず、相手がこちらの案を受諾済みなら復唱せず合意を記録して構いません。私用行は発話の後の独立行に記してください。"
       : "私用行は不要です。",
@@ -548,8 +733,7 @@ export function captureGeneration(
   }
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
-    ...(materialBudget?.report && { inputBudget: context.participantV41
-      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length } : materialBudget.report }),
+    ...(materialBudget?.report && { inputBudget: materialBudget.report }),
     ...(historyWindow && { historyWindow }),
     messages: [
       { role: "system", content: context.participantV41 ? V41_PARTICIPANT_INSTRUCTIONS :
@@ -586,7 +770,7 @@ function reportedAdoption(report: string): HumanAdoptionReport | null {
 
 /** Separate private reports from the public wording. Validating the reports affects only the naming ledger. */
 export function readTrialGeneration(raw: string, permitted: readonly FigureId[], required: readonly FigureId[] = [],
-  agreedFixes = false, deferAdoption = false, participantV39 = false, participantV40 = false): TrialGenerationOutput & {
+  agreedFixes = false, deferAdoption = false, participantV39 = false, participantV40 = false, participantV41 = false): TrialGenerationOutput & {
     pendingNaming?: { required: readonly FigureId[]; declaration: 'missing' | 'malformed' | 'reported'; declined: boolean };
   } {
   const publicParts: string[] = [];
@@ -633,7 +817,13 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
       declined: reports.length > 0 && reports.every(line => /^[:：]?\s*なし\s*$/u.test(line)) } }) };
   const afterDeclaration = adoption ? required.filter(figure => figure !== adoption.figure) : required;
   const requiredProposals = deferAdoption ? required : afterDeclaration;
-  if (!permitted.length) return { ...publication, proposal: "not_requested", recordedProposal: null };
+  if (!permitted.length) {
+    // v41 only: a named private proposal when no figure was permitted is recorded as a rejection (the ledger still gets nothing).
+    const named = participantV41 && reports.length && reports.every(report => report.trim() === reports[0].trim())
+      ? reportedName(reports[0].replace(/^[:：]/u, " ")) : null;
+    const rejection: ProposalRejection[] = named ? ["figure_not_permitted", ...(text.includes(named.name) ? [] : ["name_not_in_public_text" as const])] : [];
+    return { ...publication, proposal: "not_requested", recordedProposal: null, ...(rejection.length && { proposalRejection: rejection }) };
+  }
   if (!reports.length) return { ...publication, proposal: required.length && !requiredProposals.length ? "not_requested" : "missing", recordedProposal: null };
   const proposal = reports[0].replace(/^[:：]/u, " ");
   if (reports.some(report => report.replace(/^[:：]/u, " ").trim() !== proposal.trim())) {
@@ -644,11 +834,13 @@ export function readTrialGeneration(raw: string, permitted: readonly FigureId[],
   if (!report) return { ...publication, proposal: "malformed", recordedProposal: null };
   const { figure, name } = report;
   const recordedProposal = permitted.includes(figure) && text.includes(name) ? report : null;
+  const proposalRejection: ProposalRejection[] = [...(permitted.includes(figure) ? [] : ["figure_not_permitted" as const]),
+    ...(text.includes(name) ? [] : ["name_not_in_public_text" as const])];
   // Preserve an optional proposal on another figure until v38 can verify the adoption.
   if (afterDeclaration.length && (!afterDeclaration.includes(figure) || !recordedProposal || !text.includes(`「${name}」`))) {
     return { ...publication, proposal: "malformed", recordedProposal: null };
   }
-  return { ...publication, proposal: "named", recordedProposal };
+  return { ...publication, proposal: "named", recordedProposal, ...(participantV41 && !recordedProposal && { proposalRejection }) };
 }
 
 /** Validate private naming declarations against the chosen acts, without inferring meaning from public wording. */

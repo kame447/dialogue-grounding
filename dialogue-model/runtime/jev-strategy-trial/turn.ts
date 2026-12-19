@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, captureGeneration, readTrialGeneration } from "./generation.ts";
+import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41HeldNamingFigures, v41SettleNaming } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -43,6 +43,7 @@ import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./prog
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
+import type { V41HoldVariant } from "./v41-instructions.ts";
 import { V41_RECOGNITION_VERSION } from "./visual-contract.ts";
 import type { V41WorkEntry, VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
@@ -88,6 +89,8 @@ export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   decideVisual?: VisualDecisionPort;
   participantV41?: true;
+  /** D-only comparison harness only (v41): a candidate hold instruction in place of the adopted default (H0). Never set in production. */
+  v41HoldVariant?: V41HoldVariant;
   /** Optional research telemetry; it never supplies evidence or changes the selected answer. */
   onJevInputBudget?: (entry: JevInputBudgetTrace) => void;
   extractSemanticUnits?: SemanticExtractionPort;
@@ -213,7 +216,8 @@ export function v38PrestageTrace(prepared: PreparedTurn) {
   };
 }
 
-export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution) {
+export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution,
+  generationContext?: Pick<GenerationContext, "participantV41" | "v41Input">) {
   const { plan, frame, branch, inactive } = selected;
   const { execution } = projection;
   const issue = ({ subject, action }: DecodedPlan["plan"]["issues"][number] | ExecutedIssue) => ({
@@ -226,6 +230,22 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     : root.kind;
   const { arrival } = plan;
   const after = execution.arrival;
+  // v41: the move D was told to show is the execution plan's root. Whether the partner followed it is not decided on this
+  // turn; it stays "unconfirmed" until A's next recognition. The plan is C's choice and stays as it was.
+  const moveEstablishment = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit")
+    ? "unconfirmed" as const : undefined;
+  // v41: the naming operations of the plan that the held naming judgment removed from the execution (v41SettleNaming).
+  // An adoption replaced by a keep is still an adoption that was not carried out.
+  const heldFigures = generationContext?.participantV41 ? v41HeldNamingFigures(execution) : new Set<string>();
+  const carried = (choice: ExecutionPlan["naming"][number]) => execution.naming.includes(choice);
+  type Settled = Readonly<{ quoteId?: string; figureId?: string; from: "adopt_human_proposal" | "agree" | "retract"; reason: "held_same_judgment" | "paired_with_held_operation" }>;
+  const namingSettled: readonly Settled[] = !heldFigures.size ? [] : plan.naming.flatMap((choice): Settled[] => {
+    if (carried(choice) || choice.kind !== "adopt_human_proposal" && choice.kind !== "agree" && choice.kind !== "retract") return [];
+    const figure = choice.kind === "adopt_human_proposal" ? choice.source?.figureId ?? null : choice.figureId;
+    const reason = figure !== null && heldFigures.has(figure) ? "held_same_judgment" as const : "paired_with_held_operation" as const;
+    return choice.kind === "adopt_human_proposal"
+      ? [{ quoteId: choice.quoteId, from: choice.kind, reason }] : [{ figureId: choice.figureId, from: choice.kind, reason }];
+  });
   return {
     plan: {
       frame, branch, inactive, root: plan.root, movement: movement(plan.root),
@@ -234,7 +254,8 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
       arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
     },
     execution: {
-      root: execution.root, movement: movement(execution.root),
+      root: execution.root, movement: movement(execution.root), ...(moveEstablishment && { moveEstablishment }),
+      ...(namingSettled.length && { namingSettled }),
       ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
       issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
       arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
@@ -539,7 +560,8 @@ export function createTrialTurns(
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
         ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(visual && { participantV40: true, visualSummary: visual.summary }),
-        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true }),
+        ...(visual?.trace.version === V41_RECOGNITION_VERSION && { participantV41: true, v41Input: buildV41GenerationInput(visual.trace, prior),
+          ...(ports.v41HoldVariant && { v41HoldVariant: ports.v41HoldVariant }) }),
         ...(historyLimits && { historyLimits }) } };
   }
 
@@ -549,7 +571,7 @@ export function createTrialTurns(
     let prior = input.priorState?.memory ?? input.prior ?? createTrialMemory();
     const throughTurn = publicTurns.at(-1)?.turn ?? 0;
     if (prior.version !== V34_MEMORY_VERSION || prior.issues.some(issue =>
-      issue.attempts.some(attempt => attempt.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn ||
+      issue.attempts.some(attempt => attempt.turn > throughTurn) || issue.proposedMoves?.some(move => move.turn > throughTurn) || (issue.resolution?.turn ?? 0) > throughTurn ||
       ports.participantV41 && (issue.evaluations?.some(row => row.turn > throughTurn) || (issue.latestRecognition?.turn ?? 0) > throughTurn)) ||
       [...prior.naming.proposals, ...prior.naming.agreements, ...prior.naming.withdrawals].some(entry => entry.turn > throughTurn)) {
       throw new TypeError("invalid_v34_trial_prior");
@@ -811,7 +833,7 @@ export function createTrialTurns(
     if (!ports.generate) throw new TypeError("v34_generation_unavailable");
     const raw = await ports.generate(request, { timeoutMs: approval.timeouts.generationMs, signal });
     if (typeof raw !== "string") throw new TypeError("invalid_v34_generation_response");
-    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38, !!v38?.participantV39, !!ports.decideVisual);
+    return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38, !!v38?.participantV39, !!ports.decideVisual, !!ports.participantV41);
   }
 
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
@@ -830,7 +852,9 @@ export function createTrialTurns(
     const report = generation.recordedProposal;
     const recorded = !agreedFixes || !report || state.memory.naming.proposals.some(proposal =>
       proposal.turn === published.turn && proposal.figureId === report.figure && proposal.name === report.name);
-    const result = { ...generation, ...(!recorded && { recordedProposal: null }),
+    // The ledger's refusal is a reason only v41 records; for earlier versions the result keeps its old shape.
+    const result = { ...generation, ...(!recorded && { recordedProposal: null,
+        ...(prepared.generationContext.participantV41 && { proposalRejection: [...(generation.proposalRejection ?? []), "not_accepted_by_ledger" as const] }) }),
       ...(v38?.participantV39 && { recordedNaming: effectiveNaming.flatMap(choice =>
         choice.kind === "agree" || choice.kind === "retract" ? [{ kind: choice.kind, figure: choice.figureId,
           name: choice.kind === "agree" ? choice.proposal.name : choice.agreement.proposal.name, quoteId: choice.evidenceQuoteId }] : []) }),
@@ -838,9 +862,14 @@ export function createTrialTurns(
     return { generation: v38 ? settleNaming(result, state.memory.naming, effectiveNaming, published.turn) : result, published, state };
   }
 
+  // v41: an adoption of the very proposal whose naming judgment the AI holds is not part of this turn's execution.
+  function settledProjection(prepared: StagedTurn, projection: ProjectedExecution): ProjectedExecution {
+    return prepared.generationContext.participantV41 ? { ...projection, execution: v41SettleNaming(projection.execution) } : projection;
+  }
+
   async function generateStagedTurn(prepared: StagedTurn, selected: DecodedPlan, strategy: Strategy, signal?: AbortSignal,
     onProjection?: (projection: ProjectedExecution) => void) {
-    const projection = projectExecution(selected.plan, strategy, v41Projection(prepared));
+    const projection = settledProjection(prepared, projectExecution(selected.plan, strategy, v41Projection(prepared)));
     if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
     const generation = await generateForRequest(request, signal);
@@ -899,7 +928,7 @@ export function createTrialTurns(
         return { status: "failed", runtimeVersion, stage: "plan", kind, prepared, planAnswers, ...planningRecord() };
       }
     }
-    const projection = projectExecution(selected.plan, strategy, v41Projection(prepared));
+    const projection = settledProjection(prepared, projectExecution(selected.plan, strategy, v41Projection(prepared)));
     const generationRequest = captureGeneration(prepared.generationContext, projection.execution);
     const trialPlan = { runtimeVersion, prepared, planAnswers, selected, projection, generationRequest, ...planningRecord() } as const;
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };

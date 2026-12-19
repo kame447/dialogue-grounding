@@ -185,8 +185,61 @@ export const V41_GENERATION_LINES = {
   practical: lines(V41_P5, 6), // L115
 } as const;
 
-/** D's directive for a gather (information gathering on an undetermined issue). It is not a repair instruction. */
-export const V41_GATHER_DIRECTIVE = 'この点は、相手の見え方と自分の見え方が一致するか食い違うかをまだ判断できていません。通常の対話として、相手の見え方を尋ねたり自分の見え方を伝えたりして、判断に必要な情報を集めてください。相手が説明の途中なら、普通の相槌で続きを促すだけでも構いません。食い違いがあると決めつけたり、修復として扱ったりしないでください。';
+/**
+ * D's directive for a gather (information gathering on an undetermined issue). It is not a repair instruction.
+ * It is the same bytes whether C chose gather or a refused P3 became gather. Acknowledgment alone does not realize it.
+ */
+export const V41_GATHER_DIRECTIVE = 'この点は、相手の見え方と自分の見え方が一致するか食い違うかをまだ判断できていません。通常の対話として、判断に必要な情報を集めてください。相手の見え方を尋ねるか、関連する自分の見え方を伝えるか、いずれかを実際に行い、相づちだけ、または判断を曖昧に保留するだけで終えないでください。食い違いがあると決めつけないでください。';
+
+/**
+ * Hold (P3) instructions. H0 is the adopted default (researcher decision #31722): the example-bearing text with the
+ * researcher's six replies, used for v41 only (v38–v40 keep their own bytes in generation.ts). The method text before the
+ * examples is the same bytes as v40's. H1 and H2 are NOT connected to the default; they remain diagnostic variants for the
+ * D-only comparison. H1 is H0 without the example utterances. H2 keeps the same human utterances with replies of varied
+ * form and length. The agreed P3 line (V41_GENERATION_LINES.hold) and the "no added features or questions" line follow
+ * every variant.
+ */
+const HOLD_FUNCTION = [
+  '相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。',
+  '',
+  '自分の認識状態やそれまでの会話に応じて表現を選んでください。部分的な理解や図形を探そうとする姿勢を自然に伝えても構いません。ただし、理解や一致が成立したように伝えたり、相手に確認や追加説明を求めたりしないでください。',
+];
+// The replies are the researcher's own. The reply to the third utterance contains one line feed, as the researcher wrote it.
+export const V41_HOLD_H0 = [...HOLD_FUNCTION, '',
+  '以下は応答の方向性を示す例です。特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。', '',
+  '・人「白鳥が首を伸ばしてるみたいに見える。」→「白鳥かぁ、どうだろう」',
+  '・人「猫が座ってこっち見てるみたいだな。」→「あー、なんとなく分かるかも」',
+  '・人「この出っ張りがくちばしに見えるんだよね。」→「くちばしか\nなるほど？」',
+  '・人「なんとなく鳥っぽい気もするけど。」→「鳥っぽい形ねぇ、うーん」',
+  '・人「横向きのウサギみたいな形があるよ。」→「それっぽいの探してみるわ」',
+  '・人「じゃあ多分それかな？」→「多分それっぽいかも？」',
+].join('\n');
+export const V41_HOLD_H1 = [...HOLD_FUNCTION, '', '特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。'].join('\n');
+export const V41_HOLD_H2 = [...HOLD_FUNCTION, '',
+  '以下は応答の方向性を示す例です。特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。', '',
+  '・人「白鳥が首を伸ばしてるみたいに見える。」→「首を伸ばした白鳥、イメージはできるよ。こっちの図形とどう重なるかは、もう少し見てみる」',
+  '・人「猫が座ってこっち見てるみたいだな。」→「座った猫ね。まだぴんと来てないけど、そう思って見直してるところ」',
+  '・人「この出っ張りがくちばしに見えるんだよね。」→「出っ張りがくちばし。うーん、まだ何とも言えないな」',
+  '・人「なんとなく鳥っぽい気もするけど。」→「鳥っぽさね、分からなくはない。ただ、まだはっきりとは言えなくて」',
+  '・人「横向きのウサギみたいな形があるよ。」→「横向きのウサギ、探してみる。こっちにあるかどうかはまだ分からないけど」',
+].join('\n');
+export const V41_HOLD_VARIANTS = { H1: V41_HOLD_H1, H2: V41_HOLD_H2 } as const;
+export type V41HoldVariant = keyof typeof V41_HOLD_VARIANTS;
+
+/** D's directive for P1/P2 repair of a recognized gap. It states the function; the agreed P1 lines follow it. */
+export const V41_REPAIR_DIRECTIVE = '認定されたこのずれの具体的な点（今回の認定の違い）を扱ってください。質問だけに偏らないでください。自分の側にそれらしい図形が見当たらないことは認識差の候補として扱えますが、特徴の一部の差だけで別の図形と断定しないでください。';
+
+/** D's approach to a return to an earlier issue. The earlier recognition is a record, not the present state. */
+export const V41_REVISIT_APPROACH = '以前に認識のずれが生じ、いったん離れていた問題に戻ってください。以前の見え方を手掛かりに対象を相手に伝え、今回の公開対話を踏まえて扱ってください。戻ることが相手に伝わる自然な橋渡しは構いませんが、宣言や決まった言い回しは必要ありません。';
+export const V41_REVISIT_AFTER_CARRY_APPROACH = '今扱っている点は未解決のまま残したうえで、' + V41_REVISIT_APPROACH;
+
+// Functions D's common instruction adds in v41 stage 2. Removing exactly these lines restores the ffed53b9 bytes.
+export const V41_D_FUNCTION_LINES = [
+  'ずれが認定されていなくても、共同命名に必要な情報は、自分から質問したり説明したりして構いません。普通の情報収集を、ずれの修復として扱わないでください。',
+  '相づちだけで応答してよいのは、相手がまだ明確に説明を続けようとしていて、こちらは回答や判断を求められておらず、必要な情報収集・修復・判断の回避にもならない場合に限ります。相づちの語自体は使って構いません。話す番を譲ることと、作業を誰が進めるかは別です。',
+  '入力の「今回の認定」は、この手番で相手の発話から認定された状態と、自分の見え方・相手の見え方・その違いです。論点を扱うときはその具体的な点を使ってください。行き先の「過去の認定」は以前の時点の記録で、今も同じとは限らないため、今回の認定や公開対話と区別してください。',
+  '複数の論点には、それぞれの指示に応じて構いません。ただし互いに矛盾する作業を同じ発話で行わず、別の作業へ移る行動は一つだけにしてください。',
+] as const;
 
 export const V41_PARTICIPANT_INSTRUCTIONS = [
   shared, incomplete,
@@ -194,7 +247,7 @@ export const V41_PARTICIPANT_INSTRUCTIONS = [
   ordinary, rename,
   "判断が未評価であることや命名操作が未指定・見送りであることだけを、対象が共有できていない、見え方が食い違うという根拠にしないでください。確認や見送りの理由を説明する必要はありません。説明する場合は画像と公開対話に沿ってください。",
   "今回指定された方略に従い、命名は対象共有の情報とこれまでの会話を踏まえて行ってください。相手の明示的な求めに応じる場合を除き、指定されていない保留や進行優先の方略を追加しないでください。",
-  '論点への指示で今の疑問や食い違いを解消するよう指示された図形は、相手から名前を求められた場合を除き、同じ発話で名前を提案せず、その図形の命名は見送ってください。',
+  ...V41_D_FUNCTION_LINES,
   privateMaterial,
 ].join('\n');
 

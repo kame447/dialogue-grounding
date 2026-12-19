@@ -26,6 +26,14 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'hold'; origin: TrialOrigin }>
   | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
 );
+/**
+ * Read-only history: before researcher policy #31614 (D-3) a v41 AI move made while the partner led the work was recorded
+ * here instead of in `attempts`. Records written then still carry it and are restored; nothing writes it any more. It is not
+ * an attempt, so C never read it as work done.
+ */
+export type ProposedMove = Readonly<{
+  id: string; turn: number; evidence: readonly QuoteId[]; kind: 'carry' | 'revisit'; destination: WorkTarget;
+}>;
 export type IssueResolution = Readonly<{ turn: number; evidence: readonly [QuoteId, ...QuoteId[]] }>;
 export type ParentAgreementRef = Readonly<{ figureId: FigureId; name: string; agreementTurn: number }>;
 export type ParentCoverage = Readonly<{
@@ -56,6 +64,8 @@ export type TrialIssue = EvidenceIssue & Readonly<{
   latestRecognition?: V41SavedRecognition;
   targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
+  /** Proposals to move away from or back to this issue. Only records written before researcher policy #31614 carry it (read, never written). */
+  proposedMoves?: readonly ProposedMove[];
   adjustments?: readonly V38Judgment[];
   resolution: IssueResolution | null;
   parentCoverage: readonly ParentCoverage[];
@@ -77,6 +87,7 @@ export type TrialUpdates = Readonly<{
   disclosures?: readonly Readonly<{ issueId: string; turn: number }>[];
   evidence?: readonly Readonly<{ issueId: string; quoteIds: readonly QuoteId[] }>[];
   attempts?: readonly Readonly<{ issueId: string; attempt: TrialAttempt }>[];
+  proposedMoves?: readonly Readonly<{ issueId: string; move: ProposedMove }>[];
   resolutions?: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
   parentCoverage?: readonly Readonly<{ issueId: string; coverage: ParentCoverage }>[];
   qa?: readonly VerifiedQa[];
@@ -171,6 +182,12 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
   for (const { issueId, attempt } of updates.attempts ?? []) {
     update(issueId, issue => issue.attempts.some(item => item.id === attempt.id)
       ? {} : { attempts: Object.freeze([...issue.attempts, copyAttempt(attempt)]) });
+  }
+  for (const { issueId, move } of updates.proposedMoves ?? []) {
+    update(issueId, issue => (issue.proposedMoves ?? []).some(item => item.id === move.id) ? {} : { proposedMoves: Object.freeze([
+      ...(issue.proposedMoves ?? []), Object.freeze({ ...move, evidence: Object.freeze([...move.evidence]),
+        destination: Object.freeze({ ...move.destination,
+          ...(move.destination.kind === 'ai_choice' && { figures: Object.freeze([...move.destination.figures]) }) }) })]) });
   }
   for (const { issueId, resolution } of updates.resolutions ?? []) {
     update(issueId, () => ({
