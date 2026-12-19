@@ -1,13 +1,15 @@
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { actions, audit, auditTable, readAgreed, type Capture } from './audit.ts';
+import { actions, audit, auditTable, readAgreed, type Action, type Capture } from './audit.ts';
 import { privateRoot } from './capture.ts';
 import { capturePair } from './mock-worker.ts';
 import { privateSamples, probes } from './scenes.ts';
 
 type Report = ReturnType<typeof audit>;
-const columns = ['A', 'B', 'C', ...actions.map(a => 'D/' + a), 'D/none'];
+// Gather can be the original plan, independently of a hold replaced by gather in repair-first.
+const executable: readonly Action[] = [...actions, 'gather'];
+const columns = ['A', 'B', 'C', ...executable.map(a => 'D/' + a), 'D/none'];
 const stages = { recognition: 'A', evaluation: 'B', selection: 'C' };
 
 export async function auditBoth(lines: readonly string[], samples: Parameters<typeof probes>[0]) {

@@ -69,10 +69,21 @@ test('all v41 requests pass the agreed-line audit, including generation after in
   const samples = {} as Parameters<typeof probes>[0];
   for (const id of additions) samples[id] = id.startsWith('p3-') ? ['fixture_' + id]
     : [id === 'accept' ? LONG_NAME : 'prefix', 'fixture_' + id];
-  const { requests } = await auditBoth(source, samples);
+  const { requests, table } = await auditBoth(source, samples);
   assert.equal(new Set(requests.map(r => r.scene)).size, 24);
   assert.deepEqual(['recognition', 'evaluation', 'selection', 'generation'].map(stage =>
     requests.filter(r => r.stage === stage).length), [24, 15, 15, 48]);
+  const headers = table.split('\n').filter(line => line.startsWith('| lines |'));
+  assert.equal(headers.length, 2);
+  for (const [i, condition] of ['bypass-enabled', 'repair-first'].entries()) {
+    const generated = requests.filter(r => r.stage === 'generation' && r.condition === condition);
+    assert.equal(generated.length, 24);
+    const columns = headers[i].split('|').map(cell => cell.trim()).filter(cell => cell.startsWith('D/'));
+    const total = columns.reduce((sum, cell) => sum + Number(/\((\d+)\)$/u.exec(cell)?.[1]), 0);
+    assert.equal(total, generated.length, condition);
+    assert.ok(columns.includes('D/gather (2)'), condition);
+    if (condition === 'repair-first') assert.ok(columns.includes('D/hold → gather (2)'));
+  }
   for (const request of requests) {
     const { rows } = audit(source, request);
     assert.deepEqual(rows.filter(r => !r.pass), [], [request.scene, request.stage, request.condition].join('/'));
