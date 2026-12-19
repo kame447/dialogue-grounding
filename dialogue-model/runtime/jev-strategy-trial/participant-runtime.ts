@@ -1468,10 +1468,14 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     } catch (error) {
       const aborted = input.signal?.aborted || active && active.generation !== generationId ||
         error instanceof Error && error.name === 'AbortError';
-      const detail = error as { code?: unknown; message?: unknown; error?: unknown } | null;
-      const code = [detail?.code, detail?.message, detail?.error].find((value): value is string => typeof value === 'string' && faultCode.test(value)) ?? 'request_failed';
+      const detail = error as { code?: unknown; message?: unknown; error?: unknown; status?: unknown } | null;
+      const reported = [detail?.code, detail?.message, detail?.error].find((value): value is string => typeof value === 'string' && faultCode.test(value)) ?? 'request_failed';
       const sent = active?.failedSend?.error === error ? active?.failedSend : undefined;
       const stage = sent?.stage ?? recoveryStage;
+      // v41 sends the material in full, so a request the boundary refuses for its size is recorded as its own reason
+      // (not a generic failure). The request is neither shortened nor resent here, and no new stop path is added.
+      const code = participantV41 && stage === 'generation' && (detail?.status === 413 || reported === 'request_too_large' ||
+        /^(?:context_length_exceeded|input_too_large)$/u.test(reported)) ? 'input_too_large' : reported;
       if (!aborted && sent?.stage === 'prestage' && !active?.cache.answers.has(sent.hash)) {
         observe(() => ({ prestageStatus: 'unavailable' }));
       }

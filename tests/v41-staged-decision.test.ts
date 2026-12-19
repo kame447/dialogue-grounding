@@ -63,7 +63,7 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
   return whole;
 }
 async function run(fixture: Row = {}, options: {
-  index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
+  index?: number; turns?: ReturnType<typeof history>; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
   assess?: Parameters<typeof stagedDecision>[2];
   respond?: (stage: VisualDecisionRequest['stage'], response: Row, attempt: number) => Row;
 } = {}) {
@@ -80,7 +80,7 @@ async function run(fixture: Row = {}, options: {
     async generate() { return '鳥かあ、どうだろう。'; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
-  const result = await runtime.runTurn({ task: '共同命名', publicTurns: history(options.index ?? 0),
+  const result = await runtime.runTurn({ task: '共同命名', publicTurns: options.turns ?? history(options.index ?? 0),
     prior: options.prior }, options.strategy ?? 'bypass-enabled');
   assert.equal(result.status, 'published');
   const trace = result.prepared.visualDecision!.trace;
@@ -267,13 +267,12 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
   }
 });
 
-test('long material preserves D instructions and examples even when issue evidence is reduced', async () => {
+test('long material preserves D instructions and examples and is sent in full', async () => {
   const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(800) + i }));
   const { generation, payload } = await run({ gaps });
-  // Evidence and the point are reduced and the reduction is recorded. A's recognition is retained in full: it is D's
-  // input and is restored after the reduction, so the sent size is reported and may exceed the 16,000-char target.
-  assert.ok(generation.inputBudget && generation.inputBudget.sentChars > 0 && generation.inputBudget.changedPathCount > 0);
-  assert.ok(generation.inputBudget.restoredKeys?.includes('論点への指示'));
+  // v41 D sends its material in full (researcher policy #31614): no reduction, so there is no reduction record.
+  assert.equal(generation.inputBudget, undefined);
+  assert.equal(generation.historyWindow, undefined);
   assert.equal(payload.論点への指示.length, gaps.length);
   for (const [index, { 指示, 今回の認定 }] of payload.論点への指示.entries()) {
     assert.ok(指示.endsWith(prompts.V41_GENERATION_LINES.hold));
@@ -282,18 +281,15 @@ test('long material preserves D instructions and examples even when issue eviden
   }
 });
 
-// F5 (audit B2-2): the original-size long-material case. The three recognitions alone are about 19,000 characters, so the
-// required fields cannot be kept in full and under the 16,000-character target together. They are kept in full and the
-// overshoot is recorded; whether the cap may be exceeded is a pending researcher decision.
-test('long material at its original size keeps every required field in full and records the overshoot against the target', async () => {
+// D-1 (researcher policy #31614). The three recognitions alone are about 19,000 characters. v41 has no fixed character
+// target any more: every field arrives in full, over what used to be the 16,000-character target, and nothing is recorded
+// as reduced.
+test('long material at its original size arrives in full with no character target and no reduction record', async () => {
   const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(1600) + i }));
   const { generation, payload } = await run({ gaps });
-  const budget = generation.inputBudget!;
-  assert.ok(budget.changedPathCount > 0);
-  assert.deepEqual(budget.unrestoredKeys, []);
-  assert.ok(budget.restoredKeys?.includes('論点への指示'));
-  assert.ok(budget.sentChars > 16_000, 'this input cannot fit the target with the required fields');
-  assert.equal(budget.overshootChars, budget.sentChars - 16_000);
+  assert.equal(generation.inputBudget, undefined);
+  const sent = generation.messages.reduce((sum, m) => sum + (typeof m.content === 'string' ? m.content.length : 0), 0);
+  assert.ok(sent > 16_000, 'above the former target');
   assert.equal(payload.論点への指示.length, gaps.length);
   for (const [index, row] of payload.論点への指示.entries()) {
     assert.equal(row.今回の認定.違い, gaps[index].discrepancy);
@@ -304,16 +300,14 @@ test('long material at its original size keeps every required field in full and 
 });
 
 // F4 (audit B2-2): destination, point and grounds of a long input. The partner names figure b as the next work.
-test('over budget, the destination, the point and the public grounds of each row, and the move field\'s target are kept', async () => {
+test('with long material, the destination, the point and the public grounds of each row, and the move field\'s target arrive in full', async () => {
   const wide = { ...gap(0), action: 'repair_now', gap: 'explicit', ownView: '自分の見え方'.repeat(900), partnerView: '相手の見え方'.repeat(900),
     discrepancy: '違い'.repeat(2650) };
   const movement = { ...stay, kind: 'human', choose: 'none', figureId: b, quoteId: quote(0) };
   const fixture = { gaps: [wide], movement, initiative: { lead: 'human', quoteIds: [quote(0)] }, replies: [{ quoteId: quote(0), kind: 'answer' }] };
   const { generation, payload } = await run(fixture);
-  const budget = generation.inputBudget!;
-  assert.ok(budget.changedPathCount > 0 && budget.sentChars > 16_000, 'the case is over budget');
-  assert.ok(budget.restoredKeys?.includes('次の作業'));
-  assert.deepEqual(budget.unrestoredKeys, []);
+  assert.equal(generation.inputBudget, undefined);
+  assert.ok(JSON.stringify(payload).length > 16_000, 'the case is above the former target');
   // The move field refers to the next work, so the next work must carry the destination.
   assert.match(payload.移行の依頼.求め, /次の作業」を参照/);
   assert.equal(payload.次の作業.行き先.kind, 'figure');
@@ -324,7 +318,6 @@ test('over budget, the destination, the point and the public grounds of each row
   assert.equal(payload.直接の返答.length, 1);
   // Control: the same turn at ordinary length sends the same fields.
   const short = await run({ ...fixture, gaps: [{ ...wide, ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てが違う' }] });
-  assert.equal(short.generation.inputBudget, undefined);
   assert.deepEqual(Object.keys(short.payload.次の作業.行き先), Object.keys(payload.次の作業.行き先));
   assert.deepEqual(Object.keys(short.payload.論点への指示[0]), Object.keys(row));
 });
@@ -388,23 +381,36 @@ test('AI carry is subject to intervention, human holds and moves are preserved, 
 });
 
 // G4 (re-audit R2-4): the AI's own observation of the target and the comparison figure is a required field too.
-test('G4: over budget, the AI\'s own observation (target, comparison figure and features) stays and the keys are reported correctly', async () => {
+test('G4: with long material, the AI\'s own observation (target, comparison figure and features) arrives in full', async () => {
   const feature = '下端に小さな切り込み';
   const fixture = { target: { figures: [b], center: b, comparisonFigures: [a] },
     observations: [{ figureId: b, shapeFacts: [feature], uncertain: [] }, { figureId: a, shapeFacts: ['上に二つの角'], uncertain: [] }] };
   for (const repeat of [800, 1600]) {
     const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(repeat) + i }));
     const { generation, payload } = await run({ ...fixture, gaps });
-    const budget = generation.inputBudget!;
-    assert.ok(budget.changedPathCount > 0 && budget.sentChars > 16_000, `over budget at ${repeat}`);
+    assert.equal(generation.inputBudget, undefined);
+    assert.ok(JSON.stringify(payload).length > 16_000, `above the former target at ${repeat}`);
     // The audit's counterexample: the field and its features were gone and the report said nothing was missing.
     assert.ok(payload.自側の観察, `自側の観察 is sent at ${repeat}`);
     assert.match(JSON.stringify(payload.自側の観察), new RegExp(feature));
-    assert.ok(budget.restoredKeys?.includes('自側の観察'));
-    assert.deepEqual(budget.unrestoredKeys, []);
   }
   // Control: the same turn at ordinary length sends the same field.
   const short = await run({ ...fixture, gaps: [gap()] });
-  assert.equal(short.generation.inputBudget, undefined);
   assert.match(JSON.stringify(short.payload.自側の観察), new RegExp(feature));
+});
+
+// D-1: the public history is not windowed. Before #31614, a payload over 16,000 characters sent only the latest turns as
+// messages plus excerpts (`historyWindow`); now every turn arrives in full and nothing is recorded as omitted.
+test('D-1: a long public history arrives in full: no window, no omitted turn', async () => {
+  const long = (i: number) => `長い発話${i}：` + '手がかりの説明'.repeat(1400);
+  const turns = [
+    { turn: 1, speaker: 'human' as const, text: exchanges[0] }, { turn: 2, speaker: 'ai' as const, text: long(2) },
+    { turn: 3, speaker: 'human' as const, text: exchanges[1] }, { turn: 4, speaker: 'ai' as const, text: long(4) },
+    { turn: 5, speaker: 'human' as const, text: exchanges[2] }, { turn: 6, speaker: 'ai' as const, text: long(6) },
+    { turn: 7, speaker: 'human' as const, text: exchanges[3] }];
+  const { generation, payload } = await run({ gaps: [gap(3)] }, { turns });
+  assert.equal(generation.historyWindow, undefined);
+  assert.equal(generation.inputBudget, undefined);
+  assert.deepEqual(payload.公開履歴, turns);
+  assert.ok(JSON.stringify(payload).length > 24_000, 'above the former history limit');
 });

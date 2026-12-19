@@ -201,3 +201,32 @@ test('the naming rejection code is added to a generation result only for v41; v3
   const { proposalRejection: _omitted, ...rest } = v41;
   assert.deepEqual(rest, readTrialGeneration(raw, ['s1' as never], [], true, true, true, true));
 });
+
+// D-1 (researcher policy #31614): the material is never shortened to fit. When the boundary refuses a generation request
+// for its size, the failure is recorded under its own reason, apart from other generation failures; nothing is resent.
+test('D-1: a generation request refused for its size is recorded as input_too_large, other failures keep their code', async () => {
+  const record = async (generationFailure: Error & { status?: number }) => {
+    const traces: { errorCode?: string; recoveryStage?: string }[] = [];
+    let generationCalls = 0;
+    const runtime = createV41TurnRuntime({
+      strategy: 'bypass-enabled', own, resolved, timeouts: profile.timeouts,
+      observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail(); } },
+      async onPersistInFlight() {},
+      onJevTurnTrace(trace) { traces.push(trace as typeof traces[number]); },
+      client: { async complete(messages) {
+        const stage = stages.get(String(messages[0].content));
+        if (stage === 'generation') { generationCalls++; throw generationFailure; }
+        return { text: JSON.stringify(stagedDecision({ stage: stage!, messages }, fixture)) };
+      } },
+    });
+    const input = { events, lastEventId: 'event-2', requestSeq: 1, privateState: await runtime.initializePrivateState() };
+    await runtime.runAiTurn(input).catch(() => undefined);
+    return { traces, generationCalls };
+  };
+  const refused = await record(Object.assign(new Error('AI connection failed: http_error (HTTP 413)'), { status: 413 }));
+  assert.equal(refused.generationCalls, 1, 'not resent in the same attempt');
+  assert.equal(refused.traces.at(-1)?.errorCode, 'input_too_large');
+  assert.equal(refused.traces.at(-1)?.recoveryStage, 'generation');
+  const other = await record(Object.assign(new Error('AI connection failed: http_error (HTTP 502)'), { status: 502 }));
+  assert.equal(other.traces.at(-1)?.errorCode, 'request_failed');
+});

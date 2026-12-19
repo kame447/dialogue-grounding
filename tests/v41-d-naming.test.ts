@@ -76,12 +76,12 @@ test('without a repair the request is unchanged: gather, hold and a repair on an
   }
 });
 
-// F1 (audit B1-1). A request over the budget sends a reduced copy of the plan. It must not carry a raw naming action that
-// the single source of this turn's permission has already settled otherwise.
-test('F1: an over-budget request does not carry the raw naming plan beside the settled permission', async () => {
+// F1 (audit B1-1). A long request must not carry a raw naming action beside the single source of this turn's permission.
+// (Since #31614 v41 reduces nothing, so there is no reduced copy of the plan either.)
+test('F1: a long request does not carry the raw naming plan beside the settled permission', async () => {
   const long = (figure: string, action: string) => ({ ...gap(figure, 'explicit', action), discrepancy: '判断材料'.repeat(1600) + figure });
   const { request, system, all } = await run({ gaps: [long(a, 'repair_now'), long(b, 'repair_now'), long(slots[2], 'repair_now')], proposeNamesFor: [a] });
-  assert.ok(request.inputBudget && request.inputBudget.changedPathCount > 0, 'the request is over budget');
+  assert.equal(request.inputBudget, undefined, 'v41 reduces nothing');
   assert.match(system, new RegExp(`新規提案：不可（${a} に限り、相手から名前を求められた場合だけ可）`));
   assert.ok(!/may_propose|propose_now/.test(all), 'raw naming plan travels beside the permission');
   // Control: the same input at ordinary length never carried it.
@@ -129,13 +129,11 @@ test('F2 controls: another aspect, another quote or no hold keep the adoption', 
   assert.deepEqual(adoption(other.system, other.all), { allowed: true, section: true });
 });
 
-// F4 (audit B2-2): over budget, the adoption of the partner's proposal keeps its target, proposal and declaration format.
-test('F4: over budget, the adoption section keeps the candidate figures, the proposal and the declaration format', async () => {
+// F4 (audit B2-2): with long material, the adoption of the partner's proposal keeps its target, proposal and declaration format.
+test('F4: with long material, the adoption section keeps the candidate figures, the proposal and the declaration format', async () => {
   const wide = (figure: string, action: string) => ({ ...gap(figure, 'explicit', action), quoteId: q3, evidence: [q3], discrepancy: '判断材料'.repeat(1600) + figure });
   const withAdoption = await run({ naming: [adopt], gaps: [wide(a, 'repair_now'), wide(b, 'repair_now'), wide(slots[2], 'repair_now')] }, turns);
-  assert.ok(withAdoption.request.inputBudget && withAdoption.request.inputBudget.changedPathCount > 0, 'over budget');
-  assert.deepEqual(withAdoption.request.inputBudget.unrestoredKeys, []);
-  assert.ok(withAdoption.request.inputBudget.restoredKeys?.includes('相手の案の採用'));
+  assert.equal(withAdoption.request.inputBudget, undefined, 'v41 reduces nothing');
   const text = withAdoption.request.messages.flatMap(m => typeof m.content === 'string' ? [m.content] : []).join('\n');
   assert.match(text, /対象の候補/);
   assert.match(text, /採用できる案/);

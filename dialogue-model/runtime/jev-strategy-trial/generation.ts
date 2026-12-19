@@ -239,14 +239,7 @@ export type TerraGenerationRequest = Readonly<{
   requiredNameFigures: readonly FigureId[];
   practicalNameFigures: readonly FigureId[];
   /** Request-only reduction of unusually large selected evidence; durable memory stays intact. */
-  inputBudget?: InputBudgetReport & Readonly<{
-    /** v41 only: top-level material that was restored in full after the reduction (instructions, recognitions, duties). */
-    restoredKeys?: readonly string[];
-    /** v41 only: required fields that still differ from the built material after the restoration (empty when nothing is missing). */
-    unrestoredKeys?: readonly string[];
-    /** v41 only: characters sent above the 16,000-character target. The required fields are not cut to fit it. */
-    overshootChars?: number;
-  }>;
+  inputBudget?: InputBudgetReport;
   historyWindow?: Readonly<Omit<ReturnType<typeof windowTerraHistory>, "messages" | "restoredQuotes"> & {
     restoredQuoteIds: readonly QuoteId[];
   }>;
@@ -688,9 +681,11 @@ export function captureGeneration(
   });
   const legacyPayload = JSON.stringify(makePayload(context.publicTurns));
   const limits = { ...defaultHistoryLimits,
-    ...(context.participantV40 && { maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 }),
+    ...(context.participantV40 && !context.participantV41 && { maxChars: 24_000, maxMessageChars: 16_000, recentTurns: 12 }),
     ...context.historyLimits };
-  const useWindow = context.publicTurns.length > 0 && (legacyPayload.length > limits.maxMessageChars ||
+  // v41 sends the public history and every selected material in full (researcher policy #31614). Nothing is windowed or
+  // reduced here; fixed material over the Worker's per-message size is split without loss (splitTerraFixedMaterial).
+  const useWindow = !context.participantV41 && context.publicTurns.length > 0 && (legacyPayload.length > limits.maxMessageChars ||
     context.publicTurns.length > limits.maxMessages ||
     context.publicTurns.reduce((total, turn) => total + turn.text.length, 0) > limits.maxChars);
   const quoteIds = [
@@ -711,18 +706,7 @@ export function captureGeneration(
     ...adoptionChoices.map(({ quoteId }) => quoteId),
   ];
   const fixedPayload = makePayload(useWindow ? undefined : context.publicTurns);
-  const directiveKeys = ["論点への指示", "着地後に扱う論点への指示", "独立に扱う論点への指示"] as const;
-  const oversized = context.participantV40 && JSON.stringify(fixedPayload).length > 16_000;
-  // v41 never loses these: what D must do, who it concerns and what A recognized, what the AI itself observed (the target, the
-  // comparison figure and their features), whom to answer, and how to end.
-  const v41Whole = ["課題", "自側の観察", "直接の返答", "進行の確認", "終わり方", "作業の主導", "移行の依頼",
-    "合意済みの名前", "名前への指示", "相手の案の採用", "命名合意後"] as const;
-  // The rows and the next work are required in full: instruction, point, recognition and public grounds for each issue, and the
-  // destination (with its earlier and current recognition) that the move field refers to.
-  const required = ["次の作業", ...directiveKeys, ...v41Whole] as const;
-  const reserve = context.participantV41 && oversized ? JSON.stringify({
-    ...Object.fromEntries(directiveKeys.map(key => [key, fixedPayload[key]])), 次の作業: fixedPayload.次の作業,
-  }).length : 0;
+  const oversized = context.participantV40 && !context.participantV41 && JSON.stringify(fixedPayload).length > 16_000;
   // Selected evidence can contain a very long old utterance even after the history window was bounded.
   // Bound this second path too, while retaining the current exchange and the externally selected actions.
   const materialBudget = oversized
@@ -731,24 +715,10 @@ export function captureGeneration(
       latestAi: [...context.publicTurns].reverse().find(turn => turn.speaker === "ai") ?? null,
       selectedPlan: { root: execution.root, close: execution.close,
         issues: activeIssues.map(({ subject, action }) => ({ figures: subject.figures, action })),
-        ...(!v41 && { naming: execution.naming }) },
-    }, { maxChars: Math.max(1024, 16_000 - reserve), focusText: quoteIds.join(" "),
-      preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前", ...(v41 ? v41Whole : [])] }) : null;
+        naming: execution.naming },
+    }, { maxChars: 16_000, focusText: quoteIds.join(" "),
+      preserveKeys: ["selectedPlan", "名前への指示", "相手の案の採用", "合意済みの名前"] }) : null;
   const projected = materialBudget ? JSON.parse(materialBudget.state) : fixedPayload;
-  const restoredKeys: string[] = [];
-  const unrestoredKeys: string[] = [];
-  if (context.participantV41 && materialBudget?.report) {
-    // Evidence can be excerpted, but D must receive each required field exactly as built. Nothing is dropped silently:
-    // a field that still differs after the restoration would be listed in unrestoredKeys.
-    for (const key of required) {
-      if (fixedPayload[key] === undefined) continue;
-      projected[key] = fixedPayload[key];
-      restoredKeys.push(key);
-    }
-    for (const key of required) {
-      if (fixedPayload[key] !== undefined && JSON.stringify(projected[key]) !== JSON.stringify(fixedPayload[key])) unrestoredKeys.push(key);
-    }
-  }
   const material = splitTerraFixedMaterial(projected);
   // v41 naming permission has one source. A's shared-target permission (permittedNameFigures) is settled here together with
   // this turn's action: a figure whose repair is being handled gets one conditional state (new proposal only if the
@@ -787,9 +757,7 @@ export function captureGeneration(
   }
   return {
     permittedNameFigures, requiredNameFigures, practicalNameFigures,
-    ...(materialBudget?.report && { inputBudget: context.participantV41
-      ? { ...materialBudget.report, sentChars: JSON.stringify(projected).length, restoredKeys, unrestoredKeys,
-        overshootChars: Math.max(0, JSON.stringify(projected).length - 16_000) } : materialBudget.report }),
+    ...(materialBudget?.report && { inputBudget: materialBudget.report }),
     ...(historyWindow && { historyWindow }),
     messages: [
       { role: "system", content: context.participantV41 ? V41_PARTICIPANT_INSTRUCTIONS :
