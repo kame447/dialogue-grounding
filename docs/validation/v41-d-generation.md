@@ -146,7 +146,12 @@
 
 ### 修正第4回の検証
 
-下の「試験」の末尾に記載。実 API の凍結計画は、再監査に合格するまで作り直さない（#31615）。
+- 各コミットの試験は、旧コードに戻すと失敗し、修正後に通ることを確認した（D-1：8件、D-2：1件。残る1件は A の許可を維持する対照、D-3：4件）。
+- v39・v40 の試験（`tests/v39*`・`tests/v40*`）179 件は、各コミットで pass。
+- 失敗経路 fixture は最後に一度だけ再取得した（`failure-path-v41d-cdec04be`、baseCommit `cdec04be…`）。
+- 全件回帰（Node 24、全ファイル明示、`nice -n 10`、`--test-concurrency=3`）：**7570 件、pass 7550、fail 0、skipped 12**。ログ上の「failing tests」見出しは、研究者の判断待ちの既存の todo 1 件（`issue203-question-grounding-acceptance`）。
+- Node 22：D・staged-decision・recovery・instructions・parity fixture の 90 件が全件 pass。型検査 2 種はエラーなし。
+- 実 API の凍結計画は、再監査に合格するまで作り直さない（#31615）。62 件の実 API 実行は 1 件も行っていない。計画は、D-2・D-3 の変更で一部の要求のバイトが変わるため、再監査後に作り直す。
 
 ## 試験（Node 24.22.1）
 
