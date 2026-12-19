@@ -198,6 +198,12 @@ K3 の確認（文ごと、`generation.ts` の `v41Initiative`／`v41Direction` 
 - D 指示文の SHA-256 の固定値を更新した（`5b9f1790…` → `d6348c84…`）。`V41_D_FUNCTION_LINES` を外すと ffed53b9 のバイトに戻る証明は、そのまま通る。
 - 凍結計画 `plan-live-2`（`50ce604d…`）の 26 種の要求を旧コードと新コードで再構築した結果は、非公開の作業フォルダの報告（`fix-round6-report.md`）に記した。実際の対話文は含めない。
 
+### 検証（全件回帰・模擬試験）
+
+- 失敗経路 fixture は最後に一度だけ再取得した（`failure-path-v41d-00f2d8cc`、baseCommit `00f2d8cc…`）。
+- 全件回帰（Node 24、全ファイル明示、`nice -n 10`、`--test-concurrency=3`）：**7576 件、pass 7556、fail 0、cancelled 0、skipped 12**（todo 8 は既存）。Node 22：D・staged-decision・recovery・parity fixture の 69 件が全件 pass。型検査 2 種はエラーなし。
+- H0 の第6例の人の発話「じゃあ多分それかな？」は、記録 N の 108 手番の人の発話と同じ文である。このため、新しい計画の準備（`prepareDPlan`）は、N の切断点 22・72・84・92 の P3 の4場面の H0 を、漏洩検査 `later_utterance` で止める（切断点 108 の場面は、その発話が切断点より前にあるため通る）。検査・場面・計画は変えていない。扱いは研究者の判断待ち。
+
 ## 試験（Node 24.22.1）
 
 - 新規：`v41-d-input`、`v41-d-behavior`、`v41-d-naming`、`v41-d-compare`（13件）。修正第1回で F1〜F19 の反例の試験と正例の対照を追加した（旧版でも反例が再現することを確認）。
