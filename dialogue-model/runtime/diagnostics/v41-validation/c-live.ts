@@ -1,0 +1,159 @@
+// Limited real-API check of v41 C alone (researcher #31546, after the independent audit #31626 passed).
+// A, B and D are never called: A's recognitions and B's evaluations are fixed inputs (c-scenes.ts). Each accepted C
+// answer is projected into both conditions locally; nothing is generated.
+// From the repository root, on a clean reviewed tree:
+// node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --plan
+// node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --execute-live c-live-YYYYMMDD-HHMMSS --tree <tree>
+// Limits (the same as the v41 B check): at most 24 calls including repairs, 400,000 input and 32,000 output tokens.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { projectExecution } from '../../jev-strategy-trial/intervention.ts';
+import { visualStageRepair } from '../../jev-strategy-trial/turn.ts';
+import type { V41SelectionTrace, VisualDecision, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import { V41_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError } from '../v40-vision-validation/transport.ts';
+import type { BLimits, Send } from './b-live.ts';
+import { cCases, cSelection, offeredOf, type CCase } from './c-scenes.ts';
+import { v41CallOptions } from './pair.ts';
+
+export const C_LIMITS: BLimits = Object.freeze({ calls: 24, input: 400_000, output: 32_000, timeoutMs: 120_000, outputReserve: 4096 });
+export const cPrivateRoot = join(homedir(), 'Research/dialogue-grounding/private-runs/v41-c-initiative-20261219');
+/** No verifiable unit price for the pinned Terra model is recorded in this repository. */
+export const C_PRICE = 'unknown';
+type Messages = VisualDecisionRequest['messages'];
+type Log = (file: string, row: unknown) => void;
+function stop(code: string): never { throw new ValidationTransportError(code); }
+/** Only C may be sent: C's fixed instruction first, text only. Any other stage (A, B, D) is refused before dispatch. */
+export function isCRequest(messages: Messages): boolean {
+  return messages[0]?.role === 'system' && messages[0].content === V41_SELECTION_INSTRUCTIONS &&
+    messages.every(m => typeof m.content === 'string');
+}
+
+/** Everything is checked before the first call: the stage, the candidates each case is meant to offer, and the oracle. */
+export function prepareCCases(cases: readonly CCase[] = cCases()) {
+  return cases.map(c => {
+    const selection = cSelection(c);
+    const { request } = selection;
+    if (!request || request.stage !== 'selection' || !isCRequest(request.messages)) stop('stage_refused');
+    if (request.inputFailure) stop('input_' + request.inputFailure.reason);
+    if (JSON.stringify(offeredOf(selection)) !== JSON.stringify(c.offered)) stop('case_mismatch:' + c.id);
+    const wire = JSON.stringify(request.messages);
+    if (wire.includes(c.id) || wire.includes(c.note) || /"(?:offered|note|caseId|repeats)"\s*:/u.test(wire)) stop('oracle');
+    return { c, selection, request, chars: wire.length, bytes: Buffer.byteLength(wire) };
+  });
+}
+
+/** C's choice and its projection into both conditions (the program's step after C; D is not called). */
+export function outcome(decision: VisualDecision) {
+  const selection = decision.trace.selection as V41SelectionTrace;
+  const { plan } = decision.selected;
+  const to = plan.root.kind === 'revisit' && plan.root.destination.kind === 'issue' ? plan.root.destination.issueId : null;
+  const choice = { handling: selection.handling.map(h => [h.id, h.action]), movement: selection.movement ?? null, to };
+  const projection = Object.fromEntries((['bypass-enabled', 'repair-first'] as const).map(strategy => {
+    const { execution, changes } = projectExecution(plan, strategy, { manipulation: 'p3_p4' });
+    return [strategy, { root: execution.root.kind, issues: execution.issues.map(i => [i.subject.id, i.action.kind]), changes: changes.length }];
+  }));
+  return { choice, projection };
+}
+
+export async function runCCases(prepared: ReturnType<typeof prepareCCases>, send: Send, log: Log,
+  budget: { calls: () => number; output: () => number }, limits: BLimits = C_LIMITS) {
+  const summary = { calls: 0, accepted: 0, repaired: 0, failed: 0, choices: {} as Record<string, Record<string, number>> };
+  const repeats = Math.max(...prepared.map(p => p.c.repeats));
+  for (let repeat = 1; repeat <= repeats; repeat++) for (const p of prepared) {
+    if (repeat > p.c.repeats) continue;
+    const attempts: unknown[] = [];
+    let sent: VisualDecisionRequest = p.request, decision: VisualDecision | null = null, error: string | null = null, cause: unknown = null;
+    for (let attempt = 0; attempt < 2 && !decision; attempt++) {
+      // Stop rather than send a call that might not fit the remaining budget.
+      if (budget.calls() >= limits.calls) stop('call_budget');
+      if (limits.output - budget.output() < limits.outputReserve) stop('output_budget_next');
+      if (!isCRequest(sent.messages)) stop('stage_refused');
+      const started = Date.now();
+      const reply = await send(sent.messages);
+      summary.calls++;
+      try { decision = p.selection.decode(reply.text); error = null; }
+      catch (thrown) { cause = thrown; error = thrown instanceof Error ? thrown.message : 'invalid'; }
+      attempts.push({ attempt: attempt + 1, elapsedMs: Date.now() - started, usage: reply.usage, raw: reply.text, error,
+        ...(attempt && { repairMessage: sent.messages.at(-1) }) });
+      if (!decision && !attempt) sent = visualStageRepair(p.request, cause);
+    }
+    const result = decision ? outcome(decision) : null;
+    if (result) { summary.accepted++; if (attempts.length > 1) summary.repaired++; } else summary.failed++;
+    const key = result ? JSON.stringify(result.choice) : 'failed';
+    const tally = summary.choices[p.c.id] ??= {};
+    tally[key] = (tally[key] ?? 0) + 1;
+    log('results.jsonl', { case: p.c.id, repeat, attempts, ...result, offered: p.c.offered, note: p.c.note });
+  }
+  return summary;
+}
+
+/** One live run into a new private directory: the clean tree, the model pin, the budget ledger and the C-only gate. */
+export async function executeCLive(options: { prepared: ReturnType<typeof prepareCCases>; limits: BLimits; privateRoot: string;
+  directory: string; tree: string; price: string }) {
+  const { prepared, limits, privateRoot, directory, tree, price } = options;
+  if (execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim() !== tree ||
+      execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) stop('tree');
+  if (prepared.reduce((n, p) => n + p.c.repeats, 0) > limits.calls) stop('plan_budget');
+  mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
+  if (realpathSync(privateRoot) !== privateRoot) stop('private_directory');
+  const root = join(privateRoot, directory);
+  mkdirSync(root, { mode: 0o700 });
+  for (const file of ['usage.jsonl', 'requests.jsonl', 'responses.jsonl', 'results.jsonl', 'summary.json'])
+    writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
+  const log: Log = (file, row) => appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
+  log('requests.jsonl', { plan: prepared.map(p => ({ case: p.c.id, repeats: p.c.repeats, chars: p.chars, offered: p.c.offered, note: p.c.note })),
+    limits, price, tree });
+  const remote = await openRemoteValidationProxy(root);
+  let ledger: ReturnType<typeof createValidationTransport> | undefined;
+  let seq = 0;
+  const started = Date.now();
+  const write = (status: string, extra: object = {}) => writeFileSync(join(root, 'summary.json'),
+    JSON.stringify({ status, tree, model: remote.model, price, limits, elapsedMs: Date.now() - started,
+      calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null, ...extra }, null, 2) + '\n', { mode: 0o600 });
+  try {
+    if (remote.model !== 'gpt-6.1-terra') stop('model');
+    ledger = createValidationTransport({ proxy: remote.proxy, expectedModel: remote.model, maxCalls: limits.calls,
+      tokenLimits: { input: limits.input, output: limits.output }, record: row => log('usage.jsonl', row) });
+    const api = ledger;
+    const send: Send = async messages => {
+      const meta = { seq: ++seq };
+      log('requests.jsonl', { ...meta, messages });
+      const reply = await api.complete({ messages }, { ...v41CallOptions('selection', limits.timeoutMs), stage: 'selection' as const });
+      log('responses.jsonl', { ...meta, ...reply });
+      if (reply.serviceTier.requested !== 'fast') stop('tier_mismatch');
+      return reply;
+    };
+    const summary = await runCCases(prepared, send, log, { calls: () => api.calls, output: () => api.usage.outputTokens }, limits);
+    write('complete', { summary });
+    console.log(JSON.stringify({ status: 'complete', summary, calls: api.calls, usage: api.usage }));
+  } catch (error) {
+    const code = error instanceof ValidationTransportError ? error.code : 'runtime_or_binding';
+    write('stopped', { code });
+    console.log(JSON.stringify({ status: 'stopped', code, calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null }));
+    process.exitCode = 1;
+  } finally { await remote.dispose(); }
+}
+
+async function main(args: string[]) {
+  if (args.length === 1 && args[0] === '--plan') {
+    const prepared = prepareCCases();
+    console.log(JSON.stringify({ cases: prepared.length, initialCalls: prepared.reduce((n, p) => n + p.c.repeats, 0),
+      limits: C_LIMITS, cases_: prepared.map(p => [p.c.id, p.chars, p.bytes]) }));
+    return;
+  }
+  const [mode, directory, flag, tree] = args;
+  if (args.length !== 4 || mode !== '--execute-live' || !/^c-live-\d{8}-\d{6}$/u.test(directory) ||
+      flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree)) stop('explicit_mode');
+  await executeCLive({ prepared: prepareCCases(), limits: C_LIMITS, privateRoot: cPrivateRoot, directory, tree, price: C_PRICE });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).catch(error => {
+    console.error(error instanceof ValidationTransportError ? error.code : 'runtime_or_binding');
+    process.exitCode = 1;
+  });
+}
