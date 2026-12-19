@@ -118,7 +118,7 @@ const repairHints = new Map([
   [conflictingMovementDestination, 'movement の移動先指定が重複しています。通常の新図形なら choose=ai のみ、相手が明示した図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
   [initiativeEvidenceRequired, 'initiative の lead が ai・human・joint の場合は、その根拠となる公開引用IDを quoteIds に一つ以上挙げてください。根拠が足りなければ lead=unknown、quoteIds=[] にしてください。他の認定は変えないでください。'],
   [selectionOutsideCandidates, 'handling の action は candidates.handling の同じ論点の actions から、movement.kind は candidates.movement.kinds から、revisit の issueId は candidates.movement.revisit から選んでください。advance の行き先は carry する論点の行にあるものだけです。candidates.movement.newFigure にある論点を carry して別の未命名図形へ移るなら figureId・issueId・aspect を null、choose を ai に（複数の論点を carry するなら、それらの行の figureIds に共通する図形が必要です）、candidates.movement.aspects にあるその論点の行の側面へ移るなら figureId と aspect をその行から選び、issueId を null、choose を none にします。revisit は figureId・aspect を null、choose を none にします。候補にない対応や移動先は選べません。認定や評価は変えず、候補の中から選び直してください。'],
-  [selectionNoRemainingFigure, 'carry するすべての論点の図形を除くと、別の未命名図形が残りません（candidates.movement.newFigure の carry する論点の行の figureIds に共通する図形がありません）。choose=ai で移るなら carry を共通の図形が残る論点に絞り、他の論点の対応を選び直してください。ほかに candidates.movement.aspects にある carry する論点の側面か candidates.movement.revisit の論点へ移るか、carry をやめて stay にすることもできます。'],
+  [selectionNoRemainingFigure, 'carry するすべての論点の図形を除くと、別の未命名図形が残りません（candidates.movement.newFigure の carry する論点の行の figureIds に共通する図形がありません）。choose=ai で移るなら（handover の後に stay で任された次の図形へ進む場合も同じ）carry を共通の図形が残る論点に絞り、他の論点の対応を選び直してください。ほかに candidates.movement.aspects にある carry する論点の側面か candidates.movement.revisit の論点へ移るか、carry をやめて stay にすることもできます。'],
   [selectionMoveWithoutCarry, 'carry を選んだ論点があるなら movement を、その論点の行き先にしてください。candidates.movement.newFigure にあれば advance（choose=ai、figureId・aspect=null）、candidates.movement.aspects にその論点の行があれば advance（その行の figureId と側面の一つを aspect、choose=none）、または candidates.movement.revisit の論点への revisit です。行き先がなければ carry をやめて stay にしてください。carry がなければ advance は選べず、carry を伴わない revisit は今回の論点がない区切りか、相手が次の作業を求めた場合だけです。'],
   [selectionConflict, 'advance や revisit で AI が別の作業へ移る手番、または handover の後に論点を carry して次の作業へ移る手番では、相手の返答を待つ repair_now・gather・hold（相手が求めた保留を含む）を同じ手番に置けません。移るなら停滞した論点を carry にし、とどまるなら carry をやめて movement を stay にしてください。'],
   [evaluationOutsideAllowed, 'progress と transition は、priorRecognitions の同じ論点 ID の行にある allowed の値だけから選んでください。allowed に値が一つしかなければ、その値を使ってください。'],
@@ -917,7 +917,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       });
       const offerRevisit = revisitEvaluated;
       // The advance destinations, per issue that may be carried: another unnamed figure, or another aspect of its figure.
-      const newFigure = movement.kind === 'stay' ? carryIds.filter(advanceFrom).map(issueId => ({ issueId, figureIds: newFigureOf(issueId) })) : [];
+      // Offered wherever the AI chooses the next work: an advance without a partner move, or stay after a handover (which
+      // goes on to the delegated new figure).
+      const newFigure = carryIds.filter(advanceFrom).map(issueId => ({ issueId, figureIds: newFigureOf(issueId) }));
       const aspects = carryIds.flatMap(aspectsFrom);
       const kinds: V41Candidates['movement']['kinds'] = movement.kind === 'stay'
         ? ['stay', ...newFigure.length || aspects.length ? ['advance' as const] : [], ...offerRevisit ? ['revisit' as const] : []]
@@ -945,6 +947,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const rowsOf = carried.map(id => candidates.movement.newFigure?.find(r => r.issueId === id)?.figureIds ?? []);
       const remains = rowsOf.length > 0 && rowsOf[0].some(f => rowsOf.every(r => r.includes(f)));
       if (kind === 'advance' && newFigureShape && rowsOf.some(r => r.length) && !remains) throw new TypeError(selectionNoRemainingFigure);
+      // After a handover, stay with a carry goes on to the delegated new figure: the same figures must remain.
+      if (kind === 'stay' && carried.length && movement.kind !== 'stay' && !remains) throw new TypeError(selectionNoRemainingFigure);
       const reachable = newFigureShape ? remains
         : !!candidates.movement.aspects?.some(e => carried.includes(e.issueId) && e.figureId === move.figureId &&
           e.aspects.includes(move.aspect as V41Aspect)) &&

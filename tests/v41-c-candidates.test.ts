@@ -358,6 +358,51 @@ test('#31673 item 2: carrying several issues to another unnamed figure needs one
   }
 });
 
+// BreezyKoch #31680 (17th audit): after a handover, stay with a carry goes on to the delegated new figure.
+test('#31680: a delegated P4 shares the new-figure feasibility in C and Jev; with none left it is rejected with a hint', async () => {
+  const pass = { figurePass: { figures: [], quoteId: null } };
+  // Item 1: a, b and c unnamed; tip on a carried after the partner hands over the next work.
+  const one = stages(answered, { gaps: [gap('explicit', 'tip')], movement: handedOver, ...pass },
+    () => ({ progress: 'none', continuation: 'low', benefitElsewhere: 'high' }));
+  assert.deepEqual([one.candidates.movement.kinds, one.candidates.movement.newFigure], [['stay'], [{ issueId: 'tip', figureIds: [b, c] }]]);
+  const carry = [{ id: 'tip', action: 'carry' }];
+  const { plan } = (one.C.decode(select(carry, stay)) as VisualDecision).selected;
+  assert.deepEqual(plan.root.kind === 'human' && plan.root.destination, { kind: 'ai_choice', figures: [b, c] });
+  const viaJev = await jevAnswering({ handling_1: 'carry' }).run(one.C.request!.messages);
+  assert.ok('text' in viaJev);
+  assert.deepEqual(JSON.parse(viaJev.text).movement, stay2(), 'stay keeps the handover');
+  const fromJev = (one.C.decode(viaJev.text) as VisualDecision).selected.plan;
+  assert.deepEqual(['bypass-enabled', 'repair-first'].map(strategy => {
+    const { execution } = projectExecution(fromJev, strategy as 'bypass-enabled', plainRepair);
+    return [execution.root.kind, execution.issues.map(i => i.action.kind)];
+  }), [['human', ['carry']], ['stay', ['repair_now']]]);
+  assert.equal(projectExecution(fromJev, 'repair-first', plainRepair).execution.requestDirection?.kind, 'advance', 'the handover request is kept');
+  // With a revisit target, Jev's stay on the movement question is the same delegated move.
+  const revisitable = stages(withLegs, { gaps: [gap('explicit', 'tip')], movement: handedOver, ...pass },
+    () => ({ progress: 'none', continuation: 'low', benefitElsewhere: 'high' }));
+  assert.deepEqual(revisitable.candidates.movement.revisit, ['legs']);
+  const withRevisit = await jevAnswering({ handling_1: 'carry', movement: 'stay' }).run(revisitable.C.request!.messages);
+  assert.ok('text' in withRevisit && (revisitable.C.decode(withRevisit.text) as VisualDecision).selected.plan.root.kind === 'human');
+  // Item 2: only a and b unnamed; tip and legs both carried after the handover leave no figure, in both orders.
+  for (const order of [['tip', 'legs'], ['legs', 'tip']]) {
+    const gaps = order.map(id => id === 'tip' ? gap('explicit', 'tip') : gap('explicit', 'legs', [b]));
+    const run = stages(agreedOn(withLegs, c), { gaps, movement: handedOver, ...pass });
+    const both = order.map(id => ({ id, action: 'carry' }));
+    const none = rejection(() => run.C.decode(select(both, stay)));
+    assert.equal(none.message, 'invalid_v41_selection:no_remaining_figure', order.join());
+    assert.match(none.hint!, /handover の後に stay で任された次の図形へ進む場合も同じ/u);
+    assert.deepEqual(await jevAnswering({ handling_1: 'carry', handling_2: 'carry' }).run(run.C.request!.messages),
+      { unusable: 'jev_inconsistent_answer' }, order.join());
+    // Control: with c also unnamed, both carries go on to c.
+    const open = stages(withLegs, { gaps, movement: handedOver, ...pass });
+    const shared = (open.C.decode(select(both, stay)) as VisualDecision).selected.plan;
+    assert.deepEqual(shared.root.kind === 'human' && shared.root.destination, { kind: 'ai_choice', figures: [c] }, order.join());
+    const jevShared = await jevAnswering({ handling_1: 'carry', handling_2: 'carry' }).run(open.C.request!.messages);
+    assert.ok('text' in jevShared && (open.C.decode(jevShared.text) as VisualDecision).selected.plan.root.kind === 'human', order.join());
+  }
+});
+const stay2 = () => ({ kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none' });
+
 test('C answers outside the candidates or starting contradictory work are contract violations with a repair hint', () => {
   const { C } = stages(withLegs, { gaps: [gap('explicit', 'tip')] });
   const cases: [Row[], Row, string][] = [
