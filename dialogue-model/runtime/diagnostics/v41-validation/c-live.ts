@@ -1,10 +1,10 @@
-// Limited real-API check of v41 C alone (researcher #31546, after the independent audit #31626 passed).
+// Real-API check of v41 C alone (researcher #31546 after audit #31626; rerun under #31666 after the independent audit).
 // A, B and D are never called: A's recognitions and B's evaluations are fixed inputs (c-scenes.ts). Each accepted C
 // answer is projected into both conditions locally; nothing is generated.
 // From the repository root, on a clean reviewed tree:
 // node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --plan
 // node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --execute-live c-live-YYYYMMDD-HHMMSS --tree <tree>
-// Limits (the same as the v41 B check): at most 24 calls including repairs, 400,000 input and 32,000 output tokens.
+// Limits: #31666 sets no budget cap; these guards only stop a runaway run (12 cases × 3, each with at most one repair).
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -19,7 +19,7 @@ import type { BLimits, Send } from './b-live.ts';
 import { cCases, cSelection, offeredOf, type CCase } from './c-scenes.ts';
 import { v41CallOptions } from './pair.ts';
 
-export const C_LIMITS: BLimits = Object.freeze({ calls: 24, input: 400_000, output: 32_000, timeoutMs: 120_000, outputReserve: 4096 });
+export const C_LIMITS: BLimits = Object.freeze({ calls: 72, input: 1_200_000, output: 96_000, timeoutMs: 120_000, outputReserve: 4096 });
 export const cPrivateRoot = join(homedir(), 'Research/dialogue-grounding/private-runs/v41-c-initiative-20261219');
 /** No verifiable unit price for the pinned Terra model is recorded in this repository. */
 export const C_PRICE = 'unknown';
@@ -50,7 +50,9 @@ export function prepareCCases(cases: readonly CCase[] = cCases()) {
 export function outcome(decision: VisualDecision) {
   const selection = decision.trace.selection as V41SelectionTrace;
   const { plan } = decision.selected;
-  const to = plan.root.kind === 'revisit' && plan.root.destination.kind === 'issue' ? plan.root.destination.issueId : null;
+  const next = plan.root.kind === 'stay' ? null : plan.root.destination;
+  const to = !next ? null : next.kind === 'issue' ? next.issueId : next.kind === 'aspect' ? `aspect:${next.figureId}:${next.aspect}`
+    : next.kind === 'ai_choice' ? `ai_choice:${next.figures.join(',')}` : next.kind;
   const choice = { handling: selection.handling.map(h => [h.id, h.action]), movement: selection.movement ?? null, to };
   const projection = Object.fromEntries((['bypass-enabled', 'repair-first'] as const).map(strategy => {
     const { execution, changes } = projectExecution(plan, strategy, { manipulation: 'p3_p4' });

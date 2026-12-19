@@ -13,7 +13,7 @@ const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose
 
 test('the fixed C cases are checked before any call: C only, the intended candidates, no oracle, within the budget', () => {
   const prepared = prepareCCases();
-  assert.equal(prepared.length, 7);
+  assert.equal(prepared.length, 12);
   assert.ok(prepared.reduce((n, p) => n + p.c.repeats, 0) <= C_LIMITS.calls);
   for (const p of prepared) {
     assert.ok(isCRequest(p.request.messages), p.c.id);
@@ -48,16 +48,16 @@ test('a rejected answer gets the one production repair; accepted choices are pro
     return { text: JSON.stringify(answers[calls.n++ % 2]), usage: { inputTokens: 100, outputTokens: 10 } };
   };
   const rows: any[] = [];
-  const summary = await runCCases(prepared, send, (_, row) => rows.push(row), counters(calls), { ...C_LIMITS, calls: 4 });
-  assert.equal(sent.length, 4);
-  assert.deepEqual([summary.calls, summary.accepted, summary.repaired, summary.failed], [4, 2, 2, 0]);
+  const summary = await runCCases(prepared, send, (_, row) => rows.push(row), counters(calls), { ...C_LIMITS, calls: 6 });
+  assert.equal(sent.length, 6);
+  assert.deepEqual([summary.calls, summary.accepted, summary.repaired, summary.failed], [6, 3, 3, 0]);
   assert.match(String(sent[1].at(-1)!.content), /candidates/u);
   const [row] = rows;
-  assert.deepEqual(row.choice, { handling: [['tip', 'carry']], movement: 'advance', to: null });
+  assert.deepEqual(row.choice, { handling: [['tip', 'carry']], movement: 'advance', to: 'ai_choice:s-1002,s-1003' });
   // The AI's P4 is refused under repair-first: only the move it needed disappears.
   assert.deepEqual([row.projection['bypass-enabled'].root, row.projection['repair-first'].root, row.projection['repair-first'].changes],
     ['advance', 'stay', 1]);
   // The call budget stops the run instead of sending an extra call.
-  await assert.rejects(runCCases(prepared, send, () => {}, counters({ n: 24 })), /call_budget/);
+  await assert.rejects(runCCases(prepared, send, () => {}, counters({ n: C_LIMITS.calls })), /call_budget/);
   assert.equal(typeof outcome, 'function');
 });
