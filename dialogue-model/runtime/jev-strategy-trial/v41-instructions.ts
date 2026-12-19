@@ -216,11 +216,14 @@ export const V41_RECOGNITION_SHAPE = {
     aspect: null, choose: 'none|ai|human', quoteId: null },
   initiative: { lead: 'ai|human|joint|unknown', quoteIds: ['public quote ID'] },
   figurePass: { figures: [], quoteId: null },
+  work: { figureId: null, quoteId: null },
   close: 'continue|consult|acknowledge_human',
 } as const;
 
 /** The one A line for a figure pass (researcher #31613): the partner passes a figure as a whole for another figure. */
 export const V41_FIGURE_PASS_RECOGNITION = 'figurePass は、相手が今回の公開発話で、今の図形（の共同命名）をいったんやり過ごして別の図形へ移る旨を示した時だけ、やり過ごす図形の ID を figures に、その根拠となる今回の引用IDを quoteId に記す。このとき movement は human で、移動先の図形を figures に含めない。首や耳など下位の論点ごとに離れると言っていなくてよい。次の作業の選択を任されただけの時、同じ図形の一部の論点だけを離れて同じ図形にとどまる時、比較しただけの時は記さず、figures=[]、quoteId=null とする。';
+/** The one A line for the figure actually under joint naming work (researcher #31653), apart from the referred target. */
+export const V41_WORK_RECOGNITION = 'work は、target（発話が参照する対象）とは別に、今回の相手の発話で共同命名のために実際に取り組んでいる図形を認定する。その図形の形・見え方・特徴・名前について述べる、尋ねる、答えるなど、内容に実際に触れているときだけ figureId にその ID、quoteId に根拠となる今回の引用IDを記す。普通の質問や回答も含める。別の図形へ移ろうという提案・相談だけ、移行の提案を断ったり先送りしたりしただけ、大きさ等の比較に使っただけ、相槌だけ、どの図形か判別できないときは figureId と quoteId を null とする。';
 /** The one A line for the current work's initiative (C uses it as material for P2/P4). */
 export const V41_INITIATIVE_RECOGNITION = 'initiative は、今の作業（いま扱っている図形・論点のやり取り）を主に進めているのが誰かを公開対話から認定する。ai はAIが対象や話題を切り出して進めている、human は相手が進めている、joint は双方が提案し合って進めている、根拠が足りなければ unknown。固定的な参加者の役割、直前の話者、発話の順番では決めない。次の作業の選択を任されたことや移行を求められたことは movement に記し、initiative には今の作業の主導者だけを記す。quoteIds にはその根拠の公開引用IDを挙げ、unknown なら [] でよい。';
 
@@ -252,6 +255,7 @@ export const V41_RECOGNITION_INSTRUCTIONS = [
   'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。stay は移動先なしでよい。',
   V41_INITIATIVE_RECOGNITION,
   V41_FIGURE_PASS_RECOGNITION,
+  V41_WORK_RECOGNITION,
   jsonOnly, JSON.stringify(V41_RECOGNITION_SHAPE),
 ].join('\n');
 

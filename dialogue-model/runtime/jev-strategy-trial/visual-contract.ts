@@ -88,6 +88,8 @@ export type V41Handover = Readonly<{
 }>;
 /** v41 A (researcher #31613): the partner passes these figures as a whole for another figure, with the public quote. */
 export type V41WorkEntry = Readonly<{ turn: number; figureId: FigureId }>;
+/** v41 A: the figure actually under joint naming work this turn, apart from the referred target (researcher #31653). */
+export type V41Work = Readonly<{ figureId: FigureId; quoteId: QuoteId }>;
 export type V41FigurePass = Readonly<{ figures: readonly FigureId[]; quoteId: QuoteId }>;
 export type V41EvaluationTrace = Readonly<{
   version: typeof V41_EVALUATION_VERSION;
@@ -203,6 +205,8 @@ export type VisualDecision = Readonly<{
     handover?: V41Handover;
     /** v41 only: A's figure pass. */
     figurePass?: V41FigurePass;
+    /** v41 only: the figure A recognized as actually under work; absent when none. */
+    work?: V41Work;
     evaluation?: V41EvaluationTrace;
     selection: VisualSelectionTrace | V41SelectionTrace;
     fallbackReason?: VisualFailure;

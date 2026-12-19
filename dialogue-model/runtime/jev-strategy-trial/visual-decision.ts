@@ -18,7 +18,7 @@ import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
   V41_TRANSPORT_LIMITS } from './visual-contract.ts';
-import type { V41Candidates, V41Evaluation, V41EvaluationTrace, V41FigurePass, V41GapKind, V41Handover, V41HandlingAction, V41Initiative, V41PriorBasis, V41PriorRecognition,
+import type { V41Candidates, V41Evaluation, V41EvaluationTrace, V41FigurePass, V41GapKind, V41Handover, V41HandlingAction, V41Initiative, V41PriorBasis, V41PriorRecognition, V41Work,
   V41SelectionTrace } from './visual-contract.ts';
 import type { SavedEvaluation, TrialIssue, TrialMemory } from './memory.ts';
 import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
@@ -438,6 +438,13 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     if (!passed.length) return r.quoteId == null ? null : fail();
     return { figures: passed, quoteId: currentQuote(r.quoteId) };
   }
+  /** v41 A: the figure actually under work, with its current quote. An absent field or figureId=null is none. */
+  function readWork(value: unknown): V41Work | null {
+    if (value == null) return null;
+    const r = row(value);
+    if (r.figureId == null) return r.quoteId == null ? null : fail();
+    return { figureId: figure(r.figureId), quoteId: currentQuote(r.quoteId) };
+  }
   /** v41 A: who leads the current work, with public evidence. Only lead=unknown may come without a quote. */
   function readInitiative(value: unknown): V41Initiative {
     const r = row(value);
@@ -524,6 +531,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const moveLedger = v41 ? applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1) : prior.naming;
     // A figure the partner passed is not the next work the AI chooses.
     const pass = v41 ? readFigurePass(value.figurePass) : null;
+    const work = v41 ? readWork(value.work) : null;
     /** A stated figurePass (even an empty one) decides which figures the partner leaves; only a response without it falls
      *  back to the earlier reading, where a partner-led carry leaves its figure. */
     const passStated = v41 && value.figurePass != null;
@@ -705,7 +713,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
       trace: { version, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
         rejectedNaming: decodedNaming.rejected, references, ...(initiative && { initiative }), ...(handover && { handover }),
-        ...(pass && { figurePass: pass }),
+        ...(pass && { figurePass: pass }), ...(work && { work }),
         ...(evaluation && { evaluation }), selection } };
   }
   function textRequest(recognized: Row, targets: Row, evaluations?: readonly V41Evaluation[]): VisualDecisionRequest {

@@ -80,8 +80,9 @@ test('B and C keep the full history in the original field order; only the B six-
   assert.equal(sha(C), '50831923dd9f0b7061c4305f32eaaca13fb359405a5953b03107bc26fef2aa4b');
   assert.equal(sha(withoutC(C)), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
-  // The C commit adds A's initiative and figure-pass lines and shape fields; removing exactly those restores the 71c6f32b A bytes.
-  assert.equal(sha(A), '955a1d505e492bd18042c8899d1e300ce9601460cb2ca349ebc50b56f9e48f7b');
+  // The C commit adds A's initiative and figure-pass lines and shape fields, and the A contract change (#31653) the work line
+  // and field; removing exactly those restores the 71c6f32b A bytes.
+  assert.equal(sha(A), '3c2c3a52028f7ebddf411018a1da3a1380e3659409113475d8eafab0bc843bd7');
   assert.equal(sha(withoutInitiative(A)), 'f4f8ad76e49158081ccdc7b22c6b529d2c77b6847dc986bb599e7a5886734a3e');
 });
 
@@ -89,12 +90,14 @@ const withoutC = (request: VisualDecisionRequest, previous?: readonly string[]) 
   prompts.V41_SELECTION_CANDIDATE_LINES, JSON.stringify(prompts.V41_SELECTION_SHAPE), previous);
 
 /**
- * The A request as 71c6f32b built it: without the initiative and figure-pass (#31613) instruction lines and shape fields.
+ * The A request as 71c6f32b built it: without the initiative, figure-pass (#31613) and work (#31653) instruction lines and
+ * shape fields.
  */
 function withoutInitiative(request: Pick<VisualDecisionRequest, 'messages'>) {
   const [system, ...rest] = request.messages;
   let content = system.content as string;
-  for (const [key, line] of [['initiative', prompts.V41_INITIATIVE_RECOGNITION], ['figurePass', prompts.V41_FIGURE_PASS_RECOGNITION]] as const) {
+  for (const [key, line] of [['initiative', prompts.V41_INITIATIVE_RECOGNITION], ['figurePass', prompts.V41_FIGURE_PASS_RECOGNITION],
+    ['work', prompts.V41_WORK_RECOGNITION]] as const) {
     const added = '\n' + line, field = `"${key}":` + JSON.stringify(prompts.V41_RECOGNITION_SHAPE[key]) + ',';
     assert.equal(content.split(added).length, 2);
     assert.equal(content.split(field).length, 2);
@@ -117,6 +120,21 @@ test('A recognizes the current initiative with public evidence; only unknown may
   // The initiative is A's recognition only: B gets no initiative, and it is not a movement or a turn-taking field.
   assert.doesNotMatch(JSON.stringify(decoded.evaluation!.request.messages.slice(1)), /initiative/u);
   assert.equal(decoded.decision.selected.plan.root.kind, 'stay');
+});
+
+test('A recognizes the figure actually under work apart from the referred target (#31653)', () => {
+  const A = prepareVisualDecision({ ...input, participantV41: true });
+  const answer = (work: unknown) => JSON.stringify({ ...stagedDecision(A.request, fixture), ...(work !== undefined && { work }) });
+  assert.match(A.request.messages[0].content as string, /移行の提案を断ったり先送りしたりしただけ/u);
+  assert.deepEqual(A.decode(answer({ figureId: a, quoteId: q3 })).decision.trace.work, { figureId: a, quoteId: q3 });
+  // No work (a proposal, a comparison, an acknowledgment) and a response without the field record none.
+  for (const none of [{ figureId: null, quoteId: null }, null, undefined]) {
+    assert.equal(A.decode(answer(none)).decision.trace.work, undefined, JSON.stringify(none));
+  }
+  // The evidence is this turn's quote of a real figure; a quote without a figure is invalid.
+  for (const bad of [{ figureId: a, quoteId: q1 }, { figureId: 'f_none', quoteId: q3 }, { figureId: null, quoteId: q3 }, { figureId: a, quoteId: null }]) {
+    assert.throws(() => A.decode(answer(bad)), TypeError, JSON.stringify(bad));
+  }
 });
 
 test('v40 recognition and selection requests are unchanged', () => {
