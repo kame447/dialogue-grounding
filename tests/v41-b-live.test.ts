@@ -4,7 +4,7 @@ import { B_LIMITS, isBRequest, materialRows, prepareBCases, runBCases, type Send
 import { bCases } from '../dialogue-model/runtime/diagnostics/v41-validation/b-scenes.ts';
 import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { V41PriorRecognition, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
-import { mechanismBoard, TASK } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
+import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
 
 type Messages = VisualDecisionRequest['messages'];
 const six = { partnerContinuation: 'medium', continuation: 'medium', benefitElsewhere: 'low', namingImpact: 'partly_hindered' };
@@ -29,6 +29,18 @@ test('the fixed cases are checked before any call: B only, offered cases as agre
     const wire = p.request.messages.map(m => m.content as string).join('\n');
     for (const { text } of p.c.publicTurns) assert.ok(wire.includes(JSON.stringify(text)), p.c.id);
     assert.doesNotMatch(wire, /bcase-|"expected"/u);
+    const [left, middle] = VALIDATION_SLOTS;
+    const center = p.c.id === 'bcase-target-unconfirmed' ? null :
+      ['bcase-new-issue', 'bcase-different-target'].includes(p.c.id) ? middle : left;
+    const target = { figures: center ? [center] : [], center, comparisonFigures: [] };
+    assert.deepEqual(p.c.response.target, target, p.c.id);
+    assert.ok(wire.includes(JSON.stringify(target)), p.c.id);
+    const [gap] = p.c.response.gaps as { existingIssueId: string | null; point: string | null; quoteId: string }[];
+    assert.deepEqual(p.c.response.work, { figureId: center, quoteId: center ? gap.quoteId : null }, p.c.id);
+    const fresh = p.c.id === 'bcase-new-issue';
+    const point = fresh ? '真ん中の図形の下辺は平らか' : '上の先端の向き';
+    assert.deepEqual([gap.existingIssueId, gap.point], fresh ? [null, point] : ['tip', null], p.c.id);
+    assert.ok(wire.includes(`"existingIssueId":${JSON.stringify(gap.existingIssueId)},"point":${JSON.stringify(point)},"quoteId"`), p.c.id);
   }
   assert.ok(prepared.find(p => p.c.id === 'bcase-long-history-narrowed')!.publicTurnsChars > 36_000);
 });

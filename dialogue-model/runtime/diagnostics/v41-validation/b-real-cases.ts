@@ -80,11 +80,13 @@ function caseMaterial(c: RealCase, turns: ReturnType<typeof publicPrefix>) {
     target: { figures: now.figures, center: now.figures[0] ?? null, comparisonFigures: [] }, references: [],
     observations: now.observations.length ? [{ figureId: now.figures[0], shapeFacts: now.observations, uncertain: [] }] : [],
     replies: [], naming: [], proposeNamesFor: [], parentCoverage: [],
-    gaps: [{ existingIssueId: issue.id, quoteId: q(c.cutoff), figures: now.figures, correctReferent: false, aspect: 'whole', gap: now.gap,
+    gaps: [{ existingIssueId: issue.id, point: null, quoteId: q(c.cutoff), figures: now.figures, correctReferent: false, aspect: 'whole', gap: now.gap,
       ownView: now.ownView, partnerView: now.partnerView, discrepancy: now.discrepancy, evidence: now.evidenceTurns.map(q),
       status: now.status, humanLed: 'none', humanLedQuoteId: null }],
     movement: { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null },
-    initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue',
+    initiative: { lead: 'unknown', quoteIds: [] }, figurePass: { figures: [], quoteId: null },
+    work: now.figures.length === 1 ? { figureId: now.figures[0], quoteId: q(c.cutoff) } : { figureId: null, quoteId: null },
+    close: 'continue',
   };
   return { prior, response };
 }

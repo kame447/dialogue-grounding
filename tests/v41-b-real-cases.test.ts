@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createTrialV2, modelView, trialStimulusV2 } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { materialRows, runBCases, type Send } from '../dialogue-model/runtime/diagnostics/v41-validation/b-live.ts';
-import { B_REAL_LIMITS, prepareRealPlan } from '../dialogue-model/runtime/diagnostics/v41-validation/b-real-live.ts';
+import { B_REAL_LIMITS, prepareRealPlan, requestSha256 } from '../dialogue-model/runtime/diagnostics/v41-validation/b-real-live.ts';
 import type { RealCase, RealPlan } from '../dialogue-model/runtime/diagnostics/v41-validation/b-real-cases.ts';
 import type { V41PriorRecognition } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 
@@ -108,6 +108,17 @@ test('a frozen plan pins the restored image and each rebuilt B request; any mism
   assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(pinnedBoard), true), /request_hash:X-2-4/u);
   const frozen = { ...pinnedBoard, cases: [{ ...realCase('X-2-4'), requestSha256: open.requests['X-2-4'] }] };
   assert.equal(prepareRealPlan(join(dir, 'plan.json'), write(frozen), true).prepared.length, 1);
+  // An otherwise identical pre-point plan must not silently accept a newly built request.
+  const beforePoint = open.prepared[0].request.messages.map(message => {
+    if (typeof message.content !== 'string' || !message.content.startsWith('{')) return message;
+    const part = JSON.parse(message.content);
+    const [gap] = part.recognized.gaps;
+    assert.deepEqual([gap.existingIssueId, gap.point], ['issue_2_local_1', '先の向き']);
+    delete gap.point;
+    return { ...message, content: JSON.stringify(part) };
+  });
+  const previous = { ...frozen, cases: [{ ...frozen.cases[0], requestSha256: requestSha256(beforePoint) }] };
+  assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(previous), true), /request_hash:X-2-4/u);
   const otherRequest = { ...frozen, cases: [{ ...frozen.cases[0], requestSha256: '0'.repeat(64) }] };
   assert.throws(() => prepareRealPlan(join(dir, 'plan.json'), write(otherRequest), true), /request_hash:X-2-4/u);
   const otherImage = { ...frozen, sources: { X: { ...source, boardSha256: '0'.repeat(64) } } };

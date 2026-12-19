@@ -29,14 +29,19 @@ export const B_REPEATS = 2;
 
 const quote = (turns: readonly Turn[], turn: number) => `q_${turn}_0_${turns[turn - 1].text.length}` as QuoteId;
 const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
-function response(gaps: Row[]): Row {
-  return { target: { figures: [left], center: left, comparisonFigures: [] }, references: [], observations: [], replies: [],
+function response(gaps: [ReturnType<typeof gap>]): Row {
+  // These single-issue scenes discuss the figure itself. The two middle-figure cases and the unlocated tip
+  // must not inherit the left figure from the opening of the other scenes.
+  const [current] = gaps;
+  const figureId = current.figures[0] ?? null;
+  return { target: { figures: current.figures, center: figureId, comparisonFigures: [] }, references: [], observations: [], replies: [],
     naming: [], proposeNamesFor: [], parentCoverage: [], gaps, movement: stay,
-    initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue' };
+    initiative: { lead: 'unknown', quoteIds: [] }, figurePass: { figures: [], quoteId: null },
+    work: { figureId, quoteId: figureId === null ? null : current.quoteId }, close: 'continue' };
 }
 function gap(turns: readonly Turn[], now: number, kind: V41GapKind, views: [string, string, string],
-  { issue = 'tip' as string | null, figures = [left] as readonly string[], correctReferent = false, evidence = [] as number[] } = {}): Row {
-  return { existingIssueId: issue, quoteId: quote(turns, now), figures, correctReferent, aspect: 'whole', gap: kind,
+  { newPoint = null as string | null, figures = [left] as readonly string[], correctReferent = false, evidence = [] as number[] } = {}) {
+  return { existingIssueId: newPoint === null ? 'tip' : null, point: newPoint, quoteId: quote(turns, now), figures, correctReferent, aspect: 'whole', gap: kind,
     ownView: views[0], partnerView: views[1], discrepancy: views[2],
     evidence: [quote(turns, now), ...evidence.map(t => quote(turns, t))], status: 'open', humanLed: 'none', humanLedQuoteId: null };
 }
@@ -82,7 +87,7 @@ function filler(count: number): string[] {
 
 export function bCases(): BCase[] {
   const cases: BCase[] = [];
-  const add = (id: string, publicTurns: Turn[], prior: TrialMemory, gaps: Row[], expected: BExpected) =>
+  const add = (id: string, publicTurns: Turn[], prior: TrialMemory, gaps: [ReturnType<typeof gap>], expected: BExpected) =>
     cases.push({ id: 'bcase-' + id, repeats: B_REPEATS, publicTurns, prior, response: response(gaps), expected });
   const comparable = ['narrowed', 'unchanged', 'widened', 'unknown'];
 
@@ -106,7 +111,8 @@ export function bCases(): BCase[] {
   add('undetermined-to-gap', t, memory(t, 1, { kind: 'undetermined', attempt: false }), [gap(t, 3, 'explicit', ['上の先端が左に尖っている', '上の先端が右に尖っている', '上の先端が尖る向きが左右逆'])],
     { basis: 'undetermined', allowedTransition: ['not_applicable'], transition: 'not_applicable' });
   t = dialogue(['真ん中の図形から話そうか。', 'はい、真ん中の図形ですね。'], '真ん中のは、下が平らで台みたいだよ。');
-  add('new-issue', t, createTrialMemory(), [gap(t, 3, 'suspected', ['下がすぼまった器のように見える', '下が平らな台に見える', '下が平らかどうかが違うかもしれない'], { issue: null, figures: [middle] })],
+  add('new-issue', t, createTrialMemory(), [gap(t, 3, 'suspected', ['下がすぼまった器のように見える', '下が平らな台に見える', '下が平らかどうかが違うかもしれない'],
+    { newPoint: '真ん中の図形の下辺は平らか', figures: [middle] })],
     { basis: 'new_issue', allowedTransition: ['not_applicable'], transition: 'not_applicable' });
   t = dialogue(['尖ってるやつ、先が右向きだよね？', 'どの図形のことか分かりませんが、こちらの尖った先は左向きです。'], 'どれのことかはまだ言えないけど、尖ってる先は右向き。');
   add('target-unconfirmed', t, memory(t, 1, { figures: [] }), [gap(t, 3, 'explicit', ['尖った先が左向き', '尖った先が右向き', '尖った先の向きが左右逆'], { figures: [] })],

@@ -31,13 +31,15 @@ function history(index: number) {
 }
 const quote = (index: number) => `q_${index * 2 + 1}_0_${humans[index].length}` as const;
 function gap(index: number, kind: string, existingIssueId: string | null = null, discrepancy = '先端の向きが違う', figures = [a]) {
-  return { existingIssueId, quoteId: quote(index), figures, correctReferent: false, aspect: 'whole', gap: kind,
+  return { existingIssueId, point: existingIssueId === null ? '鳥の先端はどちらを向いているか' : null,
+    quoteId: quote(index), figures, correctReferent: false, aspect: 'whole', gap: kind,
     ownView: '先端が下向き', partnerView: '先端が上向き', discrepancy, evidence: [quote(index)],
     status: 'open', humanLed: 'none', humanLedQuoteId: null };
 }
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
   replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay,
-  initiative: { lead: 'unknown', quoteIds: [] }, close: 'continue' };
+  initiative: { lead: 'unknown', quoteIds: [] }, figurePass: { figures: [], quoteId: null },
+  work: { figureId: null, quoteId: null }, close: 'continue' };
 const material = (request: Pick<VisualDecisionRequest, 'messages'>) =>
   Object.assign({}, ...request.messages.filter(m => typeof m.content === 'string' && m.content.startsWith('{'))
     .map(m => JSON.parse(m.content as string)));
@@ -60,9 +62,8 @@ async function run(fixture: Row, index: number, prior: TrialMemory, options: {
     async decideVisual(request) {
       calls.push(request);
       if (request.stage === options.fail) throw Error('unavailable');
-      const result = stagedDecision(request, { ...base, ...fixture }, options.assess);
-      return JSON.stringify(request.stage === 'selection'
-        ? { ...result, handling: (result.handling as Row[]).map(h => ({ ...h, action: 'repair_now' })) } : result);
+      const gaps = (fixture.gaps ?? []).map((g: Row) => ({ ...g, action: g.gap === 'undetermined' ? 'gather' : 'repair_now' }));
+      return JSON.stringify(stagedDecision(request, { ...base, work: { figureId: a, quoteId: quote(index) }, ...fixture, gaps }, options.assess));
     },
     async generate() { return 'そうなんだ。'; },
   }, { agreedFixes: true, disableAutoMerge: true,
@@ -76,6 +77,8 @@ async function run(fixture: Row, index: number, prior: TrialMemory, options: {
 test('first gap, first undetermined and a later gap on the same issue: only a prior gap is compared', async () => {
   // Turn 1: A first finds an undetermined point. There is nothing earlier to compare.
   const first = await run({ gaps: [gap(0, 'undetermined', null, '鳥かどうかまだ判断できない')] }, 0, createTrialMemory());
+  assert.deepEqual(first.stages, ['recognition', 'evaluation', 'selection']);
+  assert.equal(first.trace.selection.status, 'ok');
   const [row] = material(first.B!).priorRecognitions as V41PriorRecognition[];
   assert.deepEqual(row, { id: first.trace.gaps[0].issueId, basis: 'new_issue', previous: null, now: 'undetermined',
     allowed: { progress: withExchange, transition: ['not_applicable'] } });
@@ -117,8 +120,10 @@ test('unrelated turns, B failure and C failure keep A records apart from B evalu
   const id = first.memory.issues[0].id;
   const recorded = first.memory.issues[0].latestRecognition;
   // An unrelated turn (an ordinary question about another figure) leaves the record and B untouched.
-  const unrelated = await run({ replies: [{ quoteId: quote(1), kind: 'answer' }] }, 1, first.memory);
+  const unrelated = await run({ target: { figures: [b], center: b, comparisonFigures: [] },
+    work: { figureId: b, quoteId: quote(1) }, replies: [{ quoteId: quote(1), kind: 'answer' }] }, 1, first.memory);
   assert.deepEqual(unrelated.stages, ['recognition']);
+  assert.deepEqual(unrelated.trace.work, { figureId: b, quoteId: quote(1) });
   assert.deepEqual(unrelated.memory.issues[0].latestRecognition, recorded);
   // Turn 5 compares with the turn-1 record, not with anything inferred from turn 3.
   const again = await run({ gaps: [gap(2, 'suspected', id)] }, 2, unrelated.memory);
@@ -215,10 +220,12 @@ test('the B decoder enforces the offered cases with a repair hint, and a boundar
   const [untouched] = stageRows<V41PriorRecognition>(boundary.evaluation!.request.messages, 'priorRecognitions');
   assert.deepEqual([untouched.id, untouched.basis, untouched.now], ['tip', 'gap', 'not_recognized']);
   assert.deepEqual(untouched.allowed, { progress: ['not_applicable'], transition: ['not_applicable'] });
-  // The same work, still on figure a, is not a revisit: no B at the boundary.
-  assert.equal(prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
-    prior: memory, previousAttention: null }).decode(JSON.stringify({ ...base,
-    movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } })).evaluation, undefined);
+  // Work still on figure a and a turn without work both leave this issue off the revisit route.
+  for (const work of [{ figureId: a, quoteId: quote(1) }, base.work]) {
+    assert.equal(prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns: history(1), own, observationMemo,
+      prior: memory, previousAttention: null }).decode(JSON.stringify({ ...base, work,
+      movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } })).evaluation, undefined);
+  }
   // v41 C: a legacy issue without a saved recognition cannot show a current mismatch, so it is never a P2 target and the
   // boundary calls no B (the B rule "no exchange now takes priority over unrecorded" stays in the instruction below).
   const legacy = createTrialMemory({ newIssues: [{ id: 'tip', figures: [a], point: '先端', evidence: [quote(0)],
@@ -258,13 +265,43 @@ test('A input is unchanged by saved recognitions; B alone gets them; C gets six 
   assert.equal('priorRecognitions' in material(C), false);
   assert.deepEqual(Object.keys(material(C).issues[0]), Object.keys(issue));
   // Past B evaluations stay at most two and are paired with the AI action they followed.
-  const third = await run({ gaps: [gap(3, 'explicit', id)] }, 3, second.memory);
+  // Only B's six items and their pairing belong on the wire, even when an in-memory row carries other fields.
+  const annotated = structuredClone(second.memory);
+  const latest = annotated.issues[0].evaluations![1];
+  Object.assign(latest, { privateNote: 'row-only' });
+  Object.assign(latest.attempt!, { privateNote: 'attempt-only' });
+  const third = await run({ gaps: [gap(3, 'explicit', id)] }, 3, annotated);
+  for (const request of [third.B!, third.C!]) {
+    assert.deepEqual(material(request).issues[0].evaluations, second.memory.issues[0].evaluations);
+    assert.doesNotMatch(JSON.stringify(request.messages), /privateNote|row-only|attempt-only/u);
+  }
   assert.deepEqual(material(third.B!).issues[0].evaluations.map((e: Row) => [e.turn, e.attempt]),
     [[1, null], [5, { kind: 'repair_now', turn: 2 }]]);
   assert.deepEqual(third.memory.issues[0].evaluations?.map(e => e.turn), [5, 7]);
 });
 
-test('putting back the 1218996a B and C parts restores the 1218996a request bytes; A is unchanged', () => {
+// Restore the two blocks of definitions and the gap shape from 8c9c1508. Leave initiative, figurePass and work intact.
+function beforePoint(request: VisualDecisionRequest) {
+  const [system, ...rest] = request.messages;
+  const field = '"point":' + JSON.stringify(prompts.V41_RECOGNITION_SHAPE.gaps[0].point) + ',';
+  const content = String(system.content);
+  assert.equal(content.split(field).length, 2);
+  const lines = content.replace(field, '').split('\n');
+  const definitions = lines.findIndex(line => line.startsWith('まず、相手の今回の発話と文脈、入力の issues から'));
+  assert.ok(definitions >= 0 && lines[definitions + 4].startsWith('説明や見え方の違いは、'));
+  lines.splice(definitions, 5,
+    '認識の状態は次の三つに区分します。ずれなし：現在の相互理解に問題が認められない。まだ共同作業に必要な情報を得ていない通常の情報交換も含む。判断未確定：相手が提示した対象・特徴・見立てと自分の認識が一致するか食い違うか、現時点では判断できない。ずれあり：対象・特徴・見立て・呼び名について、相手の発話系列と自分の見え方や理解の食い違いが確認できる、または具体的な根拠から疑われる。',
+    '食い違いを確認できないことだけを理由にずれなしとしない。通常の情報不足と判断未確定を区別する。普通の情報質問、名前の採否の質問、単にまだ聞いていない情報だけでは、ずれありや判断未確定としません。直接答えればよい問いと、相手との理解のずれを区別してください。',
+    '明示的な否定がなくても、同じ対象と思っている候補や特徴の対応に具体的な食い違いがあれば、ずれの可能性として扱えます。自分側の画像と公開の根拠を挙げ、材料が省略されたことを不一致や解消の根拠にしないでください。');
+  const gaps = lines.findIndex(line => line.startsWith('gaps には判断未確定とずれありの判定対象を記し'));
+  assert.ok(gaps >= 0 && lines[gaps + 1].includes('point=null'));
+  lines.splice(gaps, 2,
+    'gaps には判断未確定とずれありの論点を記し、ずれなしは記さない。gaps[].gap は、ずれありのうち食い違いが確認できるものを explicit、具体的な根拠から疑われるものを suspected、判断未確定を undetermined とする。undetermined は認識のずれを認定したことを意味しない。discrepancy には差を推測で補わず、ずれありなら具体的な差を、判断未確定なら何の一致・食い違いが判断できないかを記す。普通の質問、まだ尋ねていない情報、相手の提示に基づかない自分だけの迷い、説明の途中の一言や相槌だけでは、新しい論点を起こさない。',
+    '入力の issues にある未解決の論点について、今回の相手の発話が新しい情報を加えたり、説明を続けたりした場合は、existingIssueId にその論点の ID を指定して gaps に記し、gap の種類は公開対話の根拠から今回の時点の状態に更新する。論点の解消は下の status=resolved の条件に従う。待つか、答えるか、修復するかは後の段階で選ぶ。');
+  return { ...request, messages: [{ ...system, content: lines.join('\n') }, ...rest] };
+}
+
+test('reversing the point change restores 8c9c1508 A, then reversing the B and C changes restores 1218996a', () => {
   // Same fixture as tests/v41-a-recognition.test.ts, with the seventh field in the saved B row as 1218996a wrote it.
   const texts = ['鳥に見えるけど、どう？', '鳥かあ、どうだろう。', 'あと、下の角が細くて、まだ続きがあるよ。'];
   const publicTurns = texts.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const, text }));
@@ -275,12 +312,12 @@ test('putting back the 1218996a B and C parts restores the 1218996a request byte
     evidence: [q1], gap: { origin: 'suspected', gapLabel: 'undetermined', quoteId: q1, aspect: 'whole' } }] }),
   { evaluations: [{ id: 'beak', turn: 1, ...oldRow } as unknown as V41Evaluation & { turn: number }] }),
   { attempts: [{ issueId: 'beak', attempt: { id: 'beak@2', turn: 2, kind: 'hold', origin: { kind: 'ai' }, evidence: [q1] } }] });
-  const fixture = { ...base, gaps: [{ existingIssueId: 'beak', quoteId: q3, figures: [a], correctReferent: false, aspect: 'whole',
+  const fixture = { ...base, gaps: [{ existingIssueId: 'beak', point: null, quoteId: q3, figures: [a], correctReferent: false, aspect: 'whole',
     gap: 'undetermined', ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [q3],
     action: 'hold', origin: 'ai', originQuoteId: null, actual: 'unknown', continueHere: 'yes', benefitElsewhere: 'no' }] };
   const A = prepareVisualDecision({ task: '共同命名', publicTurns, own, observationMemo, prior, previousAttention: null, participantV41: true });
-  // A gained only the initiative, figure-pass and work lines and fields (tests/v41-a-recognition.test.ts proves the removal restores f4f8ad76…).
-  assert.equal(sha(A.request), '3c2c3a52028f7ebddf411018a1da3a1380e3659409113475d8eafab0bc843bd7');
+  assert.equal(sha(A.request), 'f91c1167d05e483d531d7e10ae9ada557519e37de069005e59d0affdbe0d0809');
+  assert.equal(sha(beforePoint(A.request)), '3c2c3a52028f7ebddf411018a1da3a1380e3659409113475d8eafab0bc843bd7');
   const evaluated = A.decode(JSON.stringify(stagedDecision(A.request, fixture))).evaluation!;
   const B = structuredClone(evaluated.request) as Row;
   const C = structuredClone(evaluated.decode(JSON.stringify({ evaluations: [{ id: 'beak', ...evaluation, transition: 'unknown' }] })).request) as Row;
@@ -294,7 +331,15 @@ test('putting back the 1218996a B and C parts restores the 1218996a request byte
     });
   };
   // The saved 1218996a row still holds the seventh field in memory; neither B nor C receives it.
-  for (const request of [B, C]) assert.doesNotMatch(JSON.stringify(request), /ownExplanationChange/u);
+  for (const request of [B, C]) {
+    assert.doesNotMatch(JSON.stringify(request), /ownExplanationChange/u);
+    edit(request, 'recognized', ({ recognized }) => {
+      assert.deepEqual(recognized.gaps.map((g: Row) => [g.id, g.point]), [['beak', '鳥の見立て']]);
+      delete recognized.gaps[0].point;
+    });
+  }
+  assert.equal(sha(B), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
+  assert.equal(sha(C), '5f3df7188fee35169dce774a43d5384c36d3fe342f2643ca2de84aab760c46df');
   const restoreSaved = (part: Row) => { part.issues = part.issues.map((issue: Row) => issue.id !== 'beak' ? issue
     : { ...issue, evaluations: [{ id: 'beak', turn: 1, ...oldRow, attempt: issue.evaluations[0].attempt }] }); };
   const fieldsNow = 'partnerContinuation（相手の補足）、continuation（継続）';

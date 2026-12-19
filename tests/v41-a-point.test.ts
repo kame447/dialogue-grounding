@@ -22,6 +22,7 @@ const quoteOf = (turn: number, text: string) => `q_${turn}_0_${text.length}` as 
 function response(quoteId: string, gap: Row) {
   return { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [], replies: [],
     naming: [], proposeNamesFor: [], parentCoverage: [], movement: stay, close: 'continue',
+    initiative: { lead: 'human', quoteIds: [quoteId] }, figurePass: { figures: [], quoteId: null }, work: { figureId: a, quoteId },
     gaps: [{ existingIssueId: null, point: '双方は同じ図形を指しているか', quoteId, figures: [a], correctReferent: false,
       aspect: 'whole', gap: 'undetermined', ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '同じ図形かまだ判断できない',
       evidence: [quoteId], status: 'open', humanLed: 'none', humanLedQuoteId: null, action: 'hold', ...gap }] };
@@ -103,7 +104,8 @@ test('v40 decoding is unchanged: no point field, and a new issue keeps its discr
   const row: Row = { ...response(q, { gap: 'suspected' }).gaps[0], action: 'in_progress', origin: 'ai',
     originQuoteId: null, actual: 'unknown', continueHere: 'unknown', benefitElsewhere: 'unknown' };
   delete row.point;
-  const decision = prepared.decode(JSON.stringify({ ...response(q, {}), gaps: [row] })).decision;
+  const { initiative, figurePass, work, ...v40 } = response(q, {});
+  const decision = prepared.decode(JSON.stringify({ ...v40, gaps: [row] })).decision;
   assert.equal(decision.selected.plan.issues[0]!.subject.point, '同じ図形かまだ判断できない');
   assert.equal(Object.hasOwn(decision.trace.gaps[0]!, 'point'), false);
 });
@@ -149,6 +151,9 @@ test('a new point is saved, survives a snapshot restore, reaches the next A inpu
   const trace1 = first.traces[0]!.research.visualDecision;
   const id = trace1.gaps[0]!.issueId;
   assert.equal(trace1.gaps[0]!.point, saved);
+  assert.deepEqual(trace1.initiative, { lead: 'human', quoteIds: [q2] });
+  assert.deepEqual(trace1.work, { figureId: a, quoteId: q2 });
+  assert.equal(trace1.selection.status, 'ok');
   for (const call of first.calls.slice(1, 3)) {
     assert.deepEqual(field(call.messages, 'recognized').gaps.map((g: Row) => [g.id, g.point]), [[id, saved]], call.stage);
   }
@@ -160,19 +165,70 @@ test('a new point is saved, survives a snapshot restore, reaches the next A inpu
   const q4 = quoteOf(4, human2);
   const second = runtimeFor((call, attempt) => stagedDecision(call as never, response(q4, { existingIssueId: id,
     // The first answer tries to restate the point; the repair keeps the saved one.
-    point: attempt === 1 && call.stage === 'recognition' ? '角の数は同じか' : null, gap: 'explicit', discrepancy: '角の数が違う' })));
+    point: attempt === 1 && call.stage === 'recognition' ? '角の数は同じか' : null, gap: 'explicit', discrepancy: '角の数が違う', action: 'repair_now' })));
   const privateState = second.runtime.restorePrivateState(snapshot, events2.slice(0, 3), researchHash(observationMemo));
   assert.deepEqual(privateState.trialState!.memory.issues.map(i => [i.id, i.point]), [[id, saved]]);
+  assert.deepEqual(privateState.trialState!.workHistory, [{ turn: 3, figureId: a }]);
   await second.runtime.runAiTurn({ events: events2, lastEventId: 'event-4', requestSeq: 2, privateState });
+  assert.deepEqual(second.calls.map(c => c.stage), ['recognition', 'recognition', 'evaluation', 'selection', 'generation']);
   const [rejected, repaired] = second.calls.filter(c => c.stage === 'recognition');
   assert.ok(rejected && repaired, 'one A repair');
   assert.deepEqual(field(rejected.messages, 'issues').map((i: Row) => [i.id, i.point]), [[id, saved]]);
   assert.match(String(repaired.messages.at(-1)!.content), /既存論点では gaps\[\]\.point=null/u);
   const trace2 = second.traces.at(-1)!.research.visualDecision;
   assert.deepEqual(trace2.gaps.map(g => [g.issueId, g.point, g.gap]), [[id, saved, 'explicit']]);
+  assert.deepEqual(trace2.work, { figureId: a, quoteId: q4 });
+  assert.equal(trace2.selection.status, 'ok');
   for (const call of second.calls.filter(c => c.stage === 'evaluation' || c.stage === 'selection')) {
     assert.deepEqual(field(call.messages, 'recognized').gaps.map((g: Row) => [g.id, g.point]), [[id, saved]], call.stage);
     assert.deepEqual(field(call.messages, 'issues').map((i: Row) => [i.id, i.point]), [[id, saved]], call.stage);
+  }
+});
+
+test('cold restore keeps a pre-point discrepancy, evaluations and attempts, with or without a saved recognition', async () => {
+  const events = [{ seq: 1, id: 'event-1', speaker: 'ai', text: 'どれから話そう？', nonReferential: true },
+    { seq: 2, id: 'event-2', speaker: 'human', text: '鳥に見えるけどどうかな？' }] as const;
+  const q2 = quoteOf(2, events[1].text);
+  const first = runtimeFor(call => stagedDecision(call as never, response(q2, {})));
+  const output = await first.runtime.runAiTurn({ events, lastEventId: 'event-2', requestSeq: 1,
+    privateState: await first.runtime.initializePrivateState() });
+  const next = [...events, { seq: 3, id: 'event-3', speaker: 'ai', text: output.text },
+    { seq: 4, id: 'event-4', speaker: 'human', text: 'やっぱり同じ鳥かな？' }] as const;
+  const q4 = quoteOf(4, next[3].text);
+  for (const recorded of [true, false]) {
+    // Keep the current profile pin. Only the durable issue and work history have their earlier shapes.
+    const snapshot = JSON.parse(JSON.stringify(first.runtime.snapshot(output.privateState as CandidateState)));
+    const trial = snapshot.state.trialState;
+    delete trial.workHistory;
+    const old = trial.memory.issues[0];
+    old.point = old.latestRecognition.discrepancy;
+    if (!recorded) delete old.latestRecognition;
+    assert.equal(old.point, '同じ図形かまだ判断できない');
+    assert.equal(old.evaluations.length, 1);
+    assert.equal(old.attempts[0].kind, 'hold');
+    const second = runtimeFor(call => stagedDecision(call as never, response(q4,
+      { existingIssueId: old.id, point: null, evidence: [q4, q2], discrepancy: '鳥の対応を確認中', action: 'gather' })));
+    const privateState = second.runtime.restorePrivateState(snapshot, next.slice(0, 3), researchHash(observationMemo));
+    assert.deepEqual(privateState.trialState!.memory.issues, [old]);
+    const result = await second.runtime.runAiTurn({ events: next, lastEventId: 'event-4', requestSeq: 2, privateState });
+    assert.deepEqual(second.calls.map(c => c.stage), ['recognition', 'evaluation', 'selection', 'generation']);
+    const [A, B, C] = second.calls;
+    assert.equal(field(A.messages, 'issues')[0].point, old.point);
+    assert.deepEqual(field(B.messages, 'priorRecognitions')[0].previous, old.latestRecognition ?? null);
+    assert.equal(field(B.messages, 'priorRecognitions')[0].basis, recorded ? 'undetermined' : 'unrecorded');
+    for (const call of [B, C]) {
+      const [issue] = field(call.messages, 'issues');
+      assert.deepEqual([issue.point, issue.evaluations, issue.attempts], [old.point, old.evaluations, old.attempts]);
+      const [gap] = field(call.messages, 'recognized').gaps;
+      assert.deepEqual([gap.id, gap.point, gap.evidence], [old.id, old.point, [q4, q2]]);
+      assert.equal(field(call.messages, 'evidence').quotes[q2].text, events[1].text);
+    }
+    const saved = (result.privateState as CandidateState).trialState!.memory.issues;
+    assert.deepEqual(saved.map(i => [i.id, i.point]), [[old.id, old.point]]);
+    assert.deepEqual(saved[0].attempts.slice(0, 1), old.attempts);
+    assert.equal(saved[0].attempts[1].kind, 'gather');
+    assert.deepEqual(saved[0].evaluations, [...old.evaluations,
+      { ...field(C.messages, 'evaluations')[0], turn: 4, attempt: { kind: 'hold', turn: 3 } }]);
   }
 });
 
