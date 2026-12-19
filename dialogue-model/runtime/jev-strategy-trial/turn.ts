@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41HeldNamingFigures, v41ProposesMove, v41SettleNaming } from "./generation.ts";
+import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41HeldNamingFigures, v41SettleNaming } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -226,9 +226,10 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     : root.kind;
   const { arrival } = plan;
   const after = execution.arrival;
-  // v41: the plan is C's choice and stays as it was. What D was told to do about it is recorded on the execution only.
-  const moveExecution = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit")
-    ? v41ProposesMove(generationContext, execution) ? "proposed_not_executed" as const : "executed" as const : undefined;
+  // v41: the move D was told to show is the execution plan's root. Whether the partner followed it is not decided on this
+  // turn; it stays "unconfirmed" until A's next recognition. The plan is C's choice and stays as it was.
+  const moveEstablishment = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit")
+    ? "unconfirmed" as const : undefined;
   // v41: the naming operations of the plan that the held naming judgment removed from the execution (v41SettleNaming).
   // An adoption replaced by a keep is still an adoption that was not carried out.
   const heldFigures = generationContext?.participantV41 ? v41HeldNamingFigures(execution) : new Set<string>();
@@ -249,7 +250,7 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
       arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
     },
     execution: {
-      root: execution.root, movement: movement(execution.root), ...(moveExecution && { moveExecution }),
+      root: execution.root, movement: movement(execution.root), ...(moveEstablishment && { moveEstablishment }),
       ...(namingSettled.length && { namingSettled }),
       ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
       issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
@@ -304,7 +305,6 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   const raised = new Set<string>();
   const attempts: NonNullable<TrialUpdates["attempts"]>[number][] = [];
   const resolutions: NonNullable<TrialUpdates["resolutions"]>[number][] = [];
-  const proposedMoves: NonNullable<TrialUpdates["proposedMoves"]>[number][] = [];
   const evidenceUpdates = new Map<string, Set<QuoteId>>();
   const root = execution.root;
   const destination = root.kind === "stay" ? null : root.destination;
@@ -317,11 +317,6 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     const ids = evidenceUpdates.get(issueId) ?? new Set<QuoteId>();
     for (const id of quoteIds) ids.add(id);
     evidenceUpdates.set(issueId, ids);
-  }
-
-  // v41: a proposed move is kept apart from the attempts (the work C counts as done).
-  function addProposal(issueId: string, kind: "carry" | "revisit", destination: NonNullable<typeof memoryDestination>, quoteIds: readonly QuoteId[]): void {
-    proposedMoves.push({ issueId, move: { id: `proposal_${turn}_${proposedMoves.length + 1}`, turn, evidence: quoteIds, kind, destination } });
   }
 
   function addAttempt(issueId: string, action: Omit<Extract<TrialAttempt, { kind: "hold" }>, "id" | "turn" | "evidence"> |
@@ -351,9 +346,6 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     if (action.kind === "resolve") {
       resolutions.push({ issueId: id, resolution: { turn, evidence: action.evidence } });
       addEvidence(id, action.evidence);
-    } else if (action.kind === "carry" && memoryDestination && action.origin.kind === "ai" && v41ProposesMove(generationContext, execution)) {
-      // v41: the partner leads the work, so D only proposed the move. It is not recorded as a carry that took place.
-      addProposal(id, "carry", memoryDestination, sources);
     } else if (action.kind === "carry" && memoryDestination) {
       const citations = [...sources, ...(action.correctBefore ? [action.correctBefore] : []),
         ...(destination?.kind === "public_topic" ? [destination.quoteId] : [])];
@@ -392,10 +384,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   }
   if (destinationId && (prior.issues.some(issue => issue.id === destinationId) || newIssues.has(destinationId))) {
     const sources = root.kind === "human" ? root.origin.evidence : [];
-    if (root.kind === "revisit" && memoryDestination && v41ProposesMove(generationContext, execution)) {
-      // v41: a proposed return is not a revisit that took place; A's next recognition settles it.
-      addProposal(destinationId, "revisit", memoryDestination, sources);
-    } else addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
+    addAttempt(destinationId, { kind: root.kind === "revisit" ? "revisit" : "in_progress",
       ...(generationContext.v38 && root.kind === "human" && { origin: root.origin }) }, sources);
   }
   if (execution.arrival?.kind === "issue") record(execution.arrival.issue);
@@ -454,7 +443,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       newIssues: [...newIssues.values()].map(issue => issue.gap?.origin === "suspected" && raised.has(issue.id)
         ? { ...issue, gap: { ...issue.gap, publiclyDisclosedTurn: turn } } : issue),
       disclosures: [...raised].filter(id => !newIssues.has(id)).map(issueId => ({ issueId, turn })),
-      attempts, resolutions, parentCoverage, ...(proposedMoves.length && { proposedMoves }),
+      attempts, resolutions, parentCoverage,
       ...(prepared.visualDecision?.trace.evaluation?.status === "ok" && {
         evaluations: prepared.visualDecision.trace.evaluation.evaluations.map(row => ({ ...row, turn: evidence.throughTurn })),
       }),

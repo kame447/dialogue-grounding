@@ -221,13 +221,6 @@ export const V41_REPAIR_DIRECTIVE = '認定されたこのずれの具体的な�
 export const V41_REVISIT_APPROACH = '以前に認識のずれが生じ、いったん離れていた問題に、今のやり取りの区切りで戻ってください。行き先の「過去の認定」は以前の時点の記録で、今も同じとは限りません。以前の見え方を手掛かりに対象を相手に伝え、今回の公開対話を踏まえて、必要な自分の見え方・説明し直し・訂正・確認を選んでください。戻ることが相手に伝わる自然な橋渡しは構いませんが、宣言や決まった言い回しは必要ありません。';
 export const V41_REVISIT_AFTER_CARRY_APPROACH = '今扱っている点は未解決のまま残したうえで、' + V41_REVISIT_APPROACH;
 
-/**
- * When the partner leads the current work, the AI's move to other work is a proposal or consultation, not a move. A later
- * public reply and A's next recognition decide whether it was accepted, refused or actually started.
- */
-export const V41_CARRY_PROPOSAL = 'この点は未解決のまま残し、別の作業へ移ることを相手に提案または相談してください。相手が応じるまでは実際に移らず、相手が進めている今の作業を尊重してください。';
-export const V41_MOVE_PROPOSAL_APPROACH = '別の作業へ移ることは、相手への提案・相談として示してください。この発話では実際に始めません。移る先を一つ具体的に示して構いません。';
-
 // Functions D's common instruction adds in v41 stage 2. Removing exactly these lines restores the ffed53b9 bytes.
 export const V41_D_FUNCTION_LINES = [
   'ずれが認定されていなくても、共同命名に必要な情報は、自分から質問したり説明したりして構いません。普通の情報収集を、ずれの修復として扱わないでください。',

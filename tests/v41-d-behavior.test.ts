@@ -115,10 +115,11 @@ test('P1 repair uses the function text and keeps the agreed P1 lines; P3 keeps i
   assert.ok(holdRow.endsWith(prompts.V41_GENERATION_LINES.hold));
 });
 
-test('P4 is executed unless the partner leads the work; a human-led P4 is a proposal and unknown initiative is not read as AI-led', async () => {
+test('P4 is carried out whoever leads the work: the partner\'s lead no longer turns it into a proposal', async () => {
   const fixture = { gaps: [{ ...gap(1, 'explicit', 'carry', 'ears') }], movement: advance };
   const options = { prior: answered, index: 1 };
-  for (const initiative of [undefined, { lead: 'unknown', quoteIds: [] }, { lead: 'ai', quoteIds: [quote(1)] }, { lead: 'joint', quoteIds: [quote(1)] }]) {
+  for (const initiative of [undefined, { lead: 'unknown', quoteIds: [] }, { lead: 'ai', quoteIds: [quote(1)] }, { lead: 'joint', quoteIds: [quote(1)] },
+    { lead: 'human', quoteIds: [quote(1)] }]) {
     const result = await run({ ...fixture, ...(initiative && { initiative }) }, options);
     assert.equal(result.execution.issues[0].action.kind, 'carry');
     assert.match(result.payload.論点への指示[0].指示, /後で戻る予定を宣言する必要はありません/);
@@ -126,12 +127,12 @@ test('P4 is executed unless the partner leads the work; a human-led P4 is a prop
     // Only a recognized AI or joint lead is shown; unknown is absent and does not change the instruction.
     assert.equal(result.payload.作業の主導 === undefined, !initiative || initiative.lead === 'unknown');
   }
-  const proposal = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
-  assert.equal(proposal.execution.issues[0].action.kind, 'carry');
-  assert.ok(proposal.payload.論点への指示[0].指示.startsWith(prompts.V41_CARRY_PROPOSAL));
-  assert.ok(proposal.payload.論点への指示[0].指示.endsWith(prompts.V41_GENERATION_LINES.carry));
-  assert.equal(proposal.payload.次の作業.指示, prompts.V41_MOVE_PROPOSAL_APPROACH);
-  assert.equal(proposal.payload.作業の主導.認定, '相手が今の作業を進めている');
+  // The initiative is still shown as A recognized it, but it no longer changes what D is told to do.
+  const human = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
+  const unspecified = await run(fixture, options);
+  assert.equal(human.payload.作業の主導.認定, '相手が今の作業を進めている');
+  assert.equal(human.payload.次の作業.指示, unspecified.payload.次の作業.指示);
+  assert.deepEqual(human.payload.論点への指示, unspecified.payload.論点への指示);
 });
 
 test('an independent P2 and a P2 after P4 are different instructions; a delegated return is carried out even when the partner leads', async () => {
@@ -167,19 +168,16 @@ test('practical keeps its instruction without a naming success measure', async (
   assert.doesNotMatch(text, /提案率|必ず提案|すぐに提案/);
 });
 
-test('a human-led move is recorded as a proposal, not as a carry that took place; an AI-led one is a carry', async () => {
+test('a move is recorded as the carry it is under every lead; the partner\'s lead no longer makes it a proposal', async () => {
   const fixture = { gaps: [{ ...gap(1, 'explicit', 'carry', 'ears') }], movement: advance };
   const options = { prior: answered, index: 1 };
   const attemptsOf = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'ears')!.attempts;
   const led = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
   const ears = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'ears')!;
-  // The proposal is kept outside the attempts (the work C counts as done): no attempt is added for this turn.
-  assert.equal(ears(led.memory).proposedMoves?.at(-1)?.kind, 'carry');
-  assert.equal(ears(led.memory).proposedMoves?.at(-1)?.turn, 4);
-  assert.deepEqual(attemptsOf(led.memory), attemptsOf(answered));
-  assert.equal(attemptsOf(led.memory).some(attempt => attempt.kind === 'carry'), false);
-  // The proposal is neutral: the issue's last AI action is still the earlier repair, so no carry was counted.
-  assert.deepEqual(lastAiAttempt(led.memory.issues.find(issue => issue.id === 'ears')!), { kind: 'repair_now', turn: 2 });
+  // Nothing is written as a proposal any more; the carry is an attempt like any other.
+  assert.equal(ears(led.memory).proposedMoves, undefined);
+  assert.equal(attemptsOf(led.memory).at(-1)!.kind, 'carry');
+  assert.deepEqual(lastAiAttempt(led.memory.issues.find(issue => issue.id === 'ears')!), { kind: 'carry', turn: 4 });
   const executed = await run({ ...fixture, initiative: { lead: 'ai', quoteIds: [quote(1)] } }, options);
   assert.equal(attemptsOf(executed.memory).at(-1)!.kind, 'carry');
   assert.deepEqual(lastAiAttempt(executed.memory.issues.find(issue => issue.id === 'ears')!), { kind: 'carry', turn: 4 });
@@ -194,13 +192,12 @@ const toLegs = (stage: string, response: Row) => stage === 'selection'
   ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
 const legsAttempts = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'legs')!.attempts;
 
-test('an AI-chosen return while the partner leads is a proposal and records no revisit', async () => {
+test('an AI-chosen return while the partner leads is carried out and recorded as a revisit', async () => {
   const led = await run({ gaps: [], initiative: { lead: 'human', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
   assert.equal(led.execution.root.kind, 'revisit');
-  assert.equal(led.payload.次の作業.指示, prompts.V41_MOVE_PROPOSAL_APPROACH);
-  assert.equal(legsAttempts(led.memory).some(attempt => attempt.kind === 'revisit'), false);
-  assert.equal(led.memory.issues.find(issue => issue.id === 'legs')!.proposedMoves?.at(-1)?.kind, 'revisit');
-  assert.deepEqual(legsAttempts(led.memory), legsAttempts(settled));
+  assert.ok(led.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH));
+  assert.equal(legsAttempts(led.memory).at(-1)!.kind, 'revisit');
+  assert.equal(led.memory.issues.find(issue => issue.id === 'legs')!.proposedMoves, undefined);
   // Without a human lead the same plan is carried out and recorded as a revisit.
   const executed = await run({ gaps: [], initiative: { lead: 'ai', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
   assert.equal(legsAttempts(executed.memory).at(-1)!.kind, 'revisit');
@@ -306,19 +303,21 @@ test('F9: records written before the field existed (no proposedMoves) still work
   assert.equal(legs(applyTrialUpdates(withProposal, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] })).proposedMoves?.length, 1);
 });
 
-// F11 (audit B7-2). The research record keeps C's choice (plan) and says on the execution whether D was told to move or only to
-// propose or consult about moving.
-test('F11: a proposal-only turn is marked on the execution record while the plan keeps C\'s choice', async () => {
+// D-3 (researcher policy #31614). The research record keeps C's choice (plan). The move D showed is the execution's root; whether
+// it was established is not decided on this turn and is marked "unconfirmed" (A's next recognition judges it). The initiative
+// no longer changes what is executed or recorded.
+test('D-3: a shown move is marked unconfirmed on the execution record, under every lead, while the plan keeps C\'s choice', async () => {
   const fixture = { gaps: [{ ...gap(1, 'explicit', 'carry', 'ears') }], movement: advance };
   const options = { prior: answered, index: 1 };
   const led = await run({ ...fixture, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
-  assert.equal(led.record!.execution.moveExecution, 'proposed_not_executed');
+  assert.equal(led.record!.execution.moveEstablishment, 'unconfirmed');
   // C's original choice is not rewritten: the plan still shows the movement C chose.
   assert.equal(led.record!.plan.movement, 'start_independent_work');
   assert.equal(led.record!.execution.movement, 'start_independent_work');
   const executed = await run({ ...fixture, initiative: { lead: 'ai', quoteIds: [quote(1)] } }, options);
-  assert.equal(executed.record!.execution.moveExecution, 'executed');
+  assert.equal(executed.record!.execution.moveEstablishment, 'unconfirmed');
+  assert.equal((executed.record!.execution as Row).moveExecution, undefined);
   // No move at all: the field is absent.
   const stayed = await run({ gaps: [] }, { index: 1 });
-  assert.equal(stayed.record!.execution.moveExecution, undefined);
+  assert.equal(stayed.record!.execution.moveEstablishment, undefined);
 });

@@ -64,7 +64,7 @@ export type TrialIssue = EvidenceIssue & Readonly<{
   latestRecognition?: V41SavedRecognition;
   targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
-  /** v41: proposals to move away from or back to this issue. Absent on records that predate the field. */
+  /** Proposals to move away from or back to this issue. Only records written before researcher policy #31614 carry it (read, never written). */
   proposedMoves?: readonly ProposedMove[];
   adjustments?: readonly V38Judgment[];
   resolution: IssueResolution | null;
