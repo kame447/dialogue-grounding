@@ -149,7 +149,10 @@ test('only a boundary evaluates untouched work, with no mandatory handling for a
   assert.ok(result.payload.次の作業.指示.endsWith(prompts.V41_GENERATION_LINES.revisit));
   // The v39 approach ("戻ること自体の宣言は不要です") is replaced for v41 by one that separates the earlier recognition.
   assert.match(result.payload.次の作業.指示, /宣言や決まった言い回しは必要ありません/);
-  assert.match(result.payload.次の作業.指示, /過去の認定/);
+  // The reminder that the past recognition is only a record is said once, in the common instruction (round 6, K2/K3).
+  assert.doesNotMatch(result.payload.次の作業.指示, /過去の認定/);
+  assert.match(prompts.V41_PARTICIPANT_INSTRUCTIONS, /行き先の「過去の認定」は以前の時点の記録で、今も同じとは限らない/);
+  assert.ok(result.payload.次の作業.行き先.過去の認定);
   assert.deepEqual((await run({ gaps: [], movement: { ...movement, choose: 'none', figureId: b } },
     { prior: waitingGap, index: 1 })).stages, ['recognition']);
   // Without an open mismatch in its latest recognition the untouched issue is not a P2 target, and no B/C is called.
@@ -232,7 +235,7 @@ test('initial and consecutive AI holds remain C choices, with intervention only 
     assert.ok('previousAiHold' in item && item.previousAiHold === (index > 0));
     const text = first.payload.論点への指示[0].指示;
     assert.ok(text.endsWith(prompts.V41_GENERATION_LINES.hold));
-    assert.equal(text.match(/・人「/gu)?.length, 5);
+    assert.equal(text.match(/・人「/gu)?.length, 6);
     const replaced = repair.payload.論点への指示[0].指示;
     assert.ok(replaced.endsWith(prompts.V41_GATHER_DIRECTIVE));
     assert.ok(!replaced.includes(prompts.V41_GENERATION_LINES.hold));
@@ -276,7 +279,7 @@ test('long material preserves D instructions and examples and is sent in full', 
   assert.equal(payload.論点への指示.length, gaps.length);
   for (const [index, { 指示, 今回の認定 }] of payload.論点への指示.entries()) {
     assert.ok(指示.endsWith(prompts.V41_GENERATION_LINES.hold));
-    assert.equal(指示.match(/・人「/gu)?.length, 5);
+    assert.equal(指示.match(/・人「/gu)?.length, 6);
     assert.equal(今回の認定.違い, gaps[index].discrepancy);
   }
 });
@@ -294,7 +297,7 @@ test('long material at its original size arrives in full with no character targe
   for (const [index, row] of payload.論点への指示.entries()) {
     assert.equal(row.今回の認定.違い, gaps[index].discrepancy);
     assert.ok(row.指示.endsWith(prompts.V41_GENERATION_LINES.hold));
-    assert.equal(row.指示.match(/・人「/gu)?.length, 5);
+    assert.equal(row.指示.match(/・人「/gu)?.length, 6);
     assert.ok(row.要点 && row.公開根拠.length > 0, 'point and public grounds travel with the row');
   }
 });

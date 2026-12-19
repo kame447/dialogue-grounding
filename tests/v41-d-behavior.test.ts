@@ -110,7 +110,7 @@ test('P1 repair uses the function text and keeps the agreed P1 lines; P3 keeps i
   assert.match(row, /特徴の一部の差だけで別の図形と断定しない/);
   const hold = await run({ gaps: [gap(0, 'undetermined', 'hold')] });
   const holdRow = hold.payload.論点への指示[0].指示 as string;
-  assert.equal(holdRow.match(/・人「/gu)?.length, 5);
+  assert.equal(holdRow.match(/・人「/gu)?.length, 6);
   assert.match(holdRow, /保留する点には追加の特徴や質問を足さないでください/);
   assert.ok(holdRow.endsWith(prompts.V41_GENERATION_LINES.hold));
 });
@@ -320,4 +320,81 @@ test('D-3: a shown move is marked unconfirmed on the execution record, under eve
   // No move at all: the field is absent.
   const stayed = await run({ gaps: [] }, { index: 1 });
   assert.equal(stayed.record!.execution.moveEstablishment, undefined);
+});
+
+// ---- Fix round 6 (researcher decision #31722): the adopted H0 text, and the duplicated D instructions (K1–K5) ---------------
+const H0_METHOD = ['相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。',
+  '',
+  '自分の認識状態やそれまでの会話に応じて表現を選んでください。部分的な理解や図形を探そうとする姿勢を自然に伝えても構いません。ただし、理解や一致が成立したように伝えたり、相手に確認や追加説明を求めたりしないでください。',
+  '',
+  '以下は応答の方向性を示す例です。特定の言い回しや形式に固定せず、実際の会話に合わせて表現してください。',
+  ''];
+
+test('round 6: the v41 hold instruction carries the researcher\'s six replies, with the one line feed, after the unchanged method text', async () => {
+  const hold = await run({ gaps: [gap(0, 'undetermined', 'hold')] });
+  const row = hold.payload.論点への指示[0].指示 as string;
+  const expected = [...H0_METHOD,
+    '・人「白鳥が首を伸ばしてるみたいに見える。」→「白鳥かぁ、どうだろう」',
+    '・人「猫が座ってこっち見てるみたいだな。」→「あー、なんとなく分かるかも」',
+    '・人「この出っ張りがくちばしに見えるんだよね。」→「くちばしか\nなるほど？」',
+    '・人「なんとなく鳥っぽい気もするけど。」→「鳥っぽい形ねぇ、うーん」',
+    '・人「横向きのウサギみたいな形があるよ。」→「それっぽいの探してみるわ」',
+    '・人「じゃあ多分それかな？」→「多分それっぽいかも？」'].join('\n');
+  assert.equal(prompts.V41_HOLD_H0, expected);
+  assert.ok(row.startsWith(expected + '\n保留する点には追加の特徴や質問を足さないでください。'));
+  assert.ok(row.endsWith(prompts.V41_GENERATION_LINES.hold));
+  // In the request JSON the line feed inside the third reply is the escape \n, like every other line break.
+  assert.ok(hold.request.messages.some((m: { content: unknown }) => typeof m.content === 'string' && m.content.includes('「くちばしか\\nなるほど？」')));
+  // The earlier (v38–v40) replies are gone from v41 only.
+  assert.doesNotMatch(row, /どうだろうな|方向性は分かるんだけど|鳥かぁ うーん/);
+});
+
+test('round 6 K1/K2/K4: the repair, return and gather instructions no longer repeat what the common and agreed lines say', async () => {
+  assert.equal(prompts.V41_REPAIR_DIRECTIVE, '認定されたこのずれの具体的な点（今回の認定の違い）を扱ってください。質問だけに偏らないでください。自分の側にそれらしい図形が見当たらないことは認識差の候補として扱えますが、特徴の一部の差だけで別の図形と断定しないでください。');
+  assert.equal(prompts.V41_REVISIT_APPROACH, '以前に認識のずれが生じ、いったん離れていた問題に戻ってください。以前の見え方を手掛かりに対象を相手に伝え、今回の公開対話を踏まえて扱ってください。戻ることが相手に伝わる自然な橋渡しは構いませんが、宣言や決まった言い回しは必要ありません。');
+  assert.equal(prompts.V41_REVISIT_AFTER_CARRY_APPROACH, '今扱っている点は未解決のまま残したうえで、' + prompts.V41_REVISIT_APPROACH);
+  assert.ok(prompts.V41_GATHER_DIRECTIVE.endsWith('食い違いがあると決めつけないでください。'));
+  assert.doesNotMatch(prompts.V41_GATHER_DIRECTIVE, /修復として扱ったり/);
+  // The function stated by the lines that remain: answering first, the agreed P1/P2 choices, and "no repair of ordinary gathering".
+  const D = prompts.V41_PARTICIPANT_INSTRUCTIONS;
+  assert.match(D, /相手の質問や依頼には、求められた内容を答えてください/);
+  assert.match(D, /普通の情報収集を、ずれの修復として扱わないでください/);
+  assert.match(D, /行き先の「過去の認定」は以前の時点の記録で、今も同じとは限らない/);
+  const repair = await run({ gaps: [gap(0, 'explicit', 'repair_now')], replies: [{ quoteId: quote(0), kind: 'answer' }] });
+  const row = repair.payload.論点への指示[0].指示 as string;
+  assert.ok(row.startsWith(prompts.V41_REPAIR_DIRECTIVE) && row.endsWith(prompts.V41_GENERATION_LINES.repair_now));
+  assert.doesNotMatch(row, /聞かれたことには先に答え|必要な一点の確認/);
+  assert.match(repair.payload.直接の返答[0].指示, /先に分かる範囲で直接答える/);
+});
+
+test('round 6 K3: every input field the common line used to explain says the same thing in the field itself', async () => {
+  const D = prompts.V41_PARTICIPANT_INSTRUCTIONS;
+  for (const removed of ['「作業の主導」は今の作業を誰が進めているかの認定です', '「移行の依頼」の依頼者と、任された後に作業を進める人は別です',
+    '「作業の主導」に「移譲」がある場合', '「離れる論点」は相手が明示的に離れるよう求めた範囲で']) assert.ok(!D.includes(removed), removed);
+  // What stays: the explanation of the present and past recognition.
+  assert.match(D, /入力の「今回の認定」は、この手番で相手の発話から認定された状態/);
+  assert.match(D, /論点を扱うときはその具体的な点を使ってください/);
+  // The field texts. Every lead value says whose work it is; the hand-over field says who leads after it, that the earlier
+  // recognition is the pre-hand-over work, who chose the destination and the scope; the request field says who leads after.
+  for (const lead of ['ai', 'human', 'joint'] as const) {
+    const result = await run({ gaps: [], initiative: { lead, quoteIds: [quote(0)] } });
+    assert.match(result.payload.作業の主導.認定, /今の作業を進めている/);
+  }
+  const handed = await run(asked('ai'), { prior: waitingGap, index: 1, respond: returnToLegs });
+  assert.equal(handed.payload.作業の主導.移譲.依頼者, '相手');
+  assert.match(handed.payload.作業の主導.移譲.移譲後の作業の主導, /次の作業と次の応答はAIが主導する。上の認定は任される前の作業のもの/);
+  assert.match(handed.payload.作業の主導.移譲.移動の求め.範囲, /今の論点を手放す求めではない/);
+  assert.match(handed.payload.移行の依頼.求め, /次の作業の選択をAIに任せる（任された後の作業はAIが主導する）/);
+  // A hand-over without A's lead recognition still carries its own meaning (no "上の認定" is needed to read it).
+  const noLead = await run({ ...asked('ai'), initiative: { lead: 'unknown', quoteIds: [] } }, { prior: waitingGap, index: 1, respond: returnToLegs });
+  assert.equal(noLead.payload.作業の主導.認定, undefined);
+  assert.match(noLead.payload.作業の主導.移譲.移譲後の作業の主導, /^AI（次の作業と次の応答はAIが主導する/);
+});
+
+test('round 6 K5: only v41 drops the sentence the common instruction already says; the private-line permission is unchanged', async () => {
+  const result = await run({ gaps: [gap(0, 'undetermined', 'hold')], proposeNamesFor: [a] });
+  const prompt = JSON.stringify(result.request.messages);
+  assert.ok(prompt.includes('私用行「##見送り 引用ID」を付けても構いません。その引用の採用・合意・撤回を同時に申告しないでください。'));
+  assert.ok(!prompt.includes('見送る場合は理由の説明は不要です'));
+  assert.match(prompts.V41_PARTICIPANT_INSTRUCTIONS, /確認や見送りの理由を説明する必要はありません/);
 });

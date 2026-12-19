@@ -87,7 +87,7 @@ export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   decideVisual?: VisualDecisionPort;
   participantV41?: true;
-  /** D-only comparison harness only (v41): a candidate hold instruction in place of the provisional default. Never set in production. */
+  /** D-only comparison harness only (v41): a candidate hold instruction in place of the adopted default (H0). Never set in production. */
   v41HoldVariant?: V41HoldVariant;
   /** Optional research telemetry; it never supplies evidence or changes the selected answer. */
   onJevInputBudget?: (entry: JevInputBudgetTrace) => void;

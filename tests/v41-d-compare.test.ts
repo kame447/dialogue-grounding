@@ -64,13 +64,13 @@ function execute(plan: DPlan, extra: { proxy?: ReturnType<typeof mockProxy>; pla
 }
 const sceneOf = async (id: string, action = 'hold') => record(id, action);
 
-test('H0 keeps the provisional text; H1 and H2 replace only the hold instruction text', async () => {
+test('H0 is the adopted text; H1 and H2 replace only the hold instruction text', async () => {
   const scene = await record('p3-a', 'hold');
   const [h0, h1, h2] = await Promise.all((['H0', 'H1', 'H2'] as DMethod[]).map(m => buildDRequest(scene, m)));
   assert.deepEqual(h0.actions, ['hold']);
   const rows = [h0, h1, h2].map(r => holdRow(r.messages));
-  // H0: the example-bearing provisional text, unchanged.
-  assert.equal(rows[0].match(/・人「/gu)?.length, 5);
+  // H0: the adopted example-bearing text (researcher decision #31722), exactly V41_HOLD_H0.
+  assert.equal(rows[0].match(/・人「/gu)?.length, 6);
   assert.match(rows[0], /以下は応答の方向性を示す例です/);
   assert.ok(rows[0].startsWith(V41_HOLD_H1.split('\n\n特定の言い回し')[0]));
   // H1: function only; H2: function plus examples of varied form. Both are followed by the same lines as H0.

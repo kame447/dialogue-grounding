@@ -734,6 +734,8 @@ test('v40 sends common instructions before projection and keeps the P3 examples 
       if (result.status !== 'published') continue;
       const prompt = JSON.stringify(result.generationRequest.messages);
       for (const sentence of common) assert.ok(prompt.includes(sentence));
+      // Round 6 (K5) changed the v41 naming message only: v40 keeps both sentences, byte for byte.
+      assert.ok(prompt.includes('見送る場合は理由の説明は不要です。私用行「##見送り 引用ID」を付けても構いません。その引用の採用・合意・撤回を同時に申告しないでください。'));
       if (action === 'practical') {
         assert.match(prompt, /この手番で名前を決める必要はありません/);
         assert.deepEqual(result.generationRequest.requiredNameFigures, []);

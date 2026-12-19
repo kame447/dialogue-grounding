@@ -17,7 +17,7 @@ import type { V38SeverityReason } from "./severity-v38.ts";
 import type { TrialMemory } from "./memory.ts";
 import type { V41GapKind, V41Handover, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
 import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS,
-  V41_HOLD_VARIANTS, V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH, type V41HoldVariant } from "./v41-instructions.ts";
+  V41_HOLD_H0, V41_HOLD_VARIANTS, V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH, type V41HoldVariant } from "./v41-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -97,7 +97,7 @@ export type GenerationContext = Readonly<{
   participantV41?: true;
   /** v41 only: A's recognition of this turn and the saved earlier ones. Never B's evaluation or C's choice. */
   v41Input?: V41GenerationInput;
-  /** D-only comparison harness only: a candidate hold instruction in place of the provisional default (H0). Never set in production. */
+  /** D-only comparison harness only: a candidate hold instruction in place of the adopted default (H0, researcher decision #31722). Never set in production. */
   v41HoldVariant?: V41HoldVariant;
   /** Selected visual findings from the same turn; full rotation/comparison archives are not resent. */
   visualSummary?: Readonly<Record<string, unknown>>;
@@ -366,6 +366,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
       instruction = action.origin.kind === "human"
         ? "この点の判断を置きたいという相手の求めに応じてください。"
         : v41 && holdVariant ? V41_HOLD_VARIANTS[holdVariant]
+        : v41 && v38?.variant.expression === "provisional" ? V41_HOLD_H0
         : v38?.variant.expression === "provisional"
         ? [
           "相手の発言を受け止めつつ、理解や対応がまだ定まっていないことが自然に伝わる反応を返してください。テキストでの対話を前提とし、相手が自発的に情報を補足できる余地を残してください。",
@@ -712,7 +713,9 @@ export function captureGeneration(
     `新たな合意の確定：${execution.naming.some(action => action.kind === "agree") || adoptionFigures.length ? "可（指定の合意・採用のみ）" : "不可"}。`,
     `名称の撤回：${execution.naming.some(action => action.kind === "retract") ? "可（指定された名称のみ）" : "不可"}。`,
     "対象や根拠が示されていない命名操作は発話でも行わないでください。提案や採用のタイミングは会話に沿って選び、判定の説明を相手にする必要はありません。",
-    ...(context.participantV40 ? ["見送る場合は理由の説明は不要です。私用行「##見送り 引用ID」を付けても構いません。その引用の採用・合意・撤回を同時に申告しないでください。"] : []),
+    // v41 drops the first sentence ("見送る場合は理由の説明は不要です。"): the common instruction already says it.
+    ...(context.participantV40 ? [(context.participantV41 ? "" : "見送る場合は理由の説明は不要です。") +
+      "私用行「##見送り 引用ID」を付けても構いません。その引用の採用・合意・撤回を同時に申告しないでください。"] : []),
     permittedNameFigures.length || adoptionFigures.length || namingActions.length
       ? "実際に行った命名操作だけを、発話と同じ応答の私用行に記録してください。提案だけでは合意にせず、相手がこちらの案を受諾済みなら復唱せず合意を記録して構いません。私用行は発話の後の独立行に記してください。"
       : "私用行は不要です。",
