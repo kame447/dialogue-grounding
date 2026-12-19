@@ -20,17 +20,19 @@ export function readAgreed(path: string) {
   return bytes.toString('utf8').split('\n').slice(0, 190);
 }
 
-// Inclusive, one-based ranges. Exceptions are the ONLY rows allowed in A or D.
+// Inclusive, one-based ranges. A gets only shared blocks. D also gets the executed actions' directives.
 type Range = readonly [number, number];
-type Block = readonly [number, number, 'shared' | 'selection' | 'evaluation' | 'excluded', Range?, (readonly [Action, ...Range])?];
+type Block = readonly [number, number, 'shared' | 'selection' | 'evaluation' | 'excluded', (readonly [Action, ...Range])?];
 const blocks: readonly Block[] = [
   [1, 12, 'shared'], [14, 27, 'shared'], [29, 36, 'shared'], [38, 46, 'selection'],
-  [48, 57, 'selection', [49, 51], ['repair_now', 53, 55]],
-  [59, 70, 'selection', undefined, ['revisit', 68, 70]],
-  [72, 93, 'selection', [73, 75], ['hold', 77, 77]],
-  [95, 108, 'selection', undefined, ['carry', 108, 108]],
-  [110, 115, 'selection', undefined, ['practical', 115, 115]],
-  [117, 127, 'shared'], [129, 169, 'excluded'], [170, 176, 'evaluation'], [178, 190, 'excluded'],
+  [48, 57, 'selection', ['repair_now', 53, 55]],
+  [59, 70, 'selection', ['revisit', 68, 70]],
+  [72, 93, 'selection', ['hold', 77, 77]],
+  [95, 108, 'selection', ['carry', 108, 108]],
+  [110, 115, 'selection', ['practical', 115, 115]],
+  [117, 127, 'shared'], [129, 169, 'excluded'],
+  // B evaluates six items. The question about changing one's own explanation is excluded at every stage.
+  [170, 172, 'evaluation'], [173, 173, 'excluded'], [174, 176, 'evaluation'], [178, 190, 'excluded'],
 ];
 
 // Decode escaped newlines in structured materials. Never concatenate separate fields to make a match.
@@ -67,10 +69,10 @@ export function audit(lines: readonly string[], request: Capture) {
     !Array.isArray(request.actions) || request.actions.some(a => !executable.includes(a)) ||
     (request.stage !== 'generation' && request.actions.length)) throw Error('audit_input');
   const fields = messageTexts(request.messages);
-  const rows = blocks.map(([start, end, rule, a, d]) => {
+  const rows = blocks.map(([start, end, rule, d]) => {
     const stage = request.stage;
     const required: Range | undefined = rule === 'shared' || rule === stage ? [start, end]
-      : stage === 'recognition' ? a : stage === 'generation' && d && request.actions.includes(d[0]) ? [d[1], d[2]] : undefined;
+      : stage === 'generation' && d && request.actions.includes(d[0]) ? [d[1], d[2]] : undefined;
     const directive = stage === 'generation' && rule === 'selection';
     const block = required && lines.slice(required[0] - 1, required[1]).join('\n');
     const missing = !!block && !fields.some(f => f.system !== directive && f.value.includes(block + '\n') &&
