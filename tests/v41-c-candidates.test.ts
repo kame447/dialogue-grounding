@@ -913,6 +913,25 @@ test('re-audit 4: a neutral turn after an AI hold does not reset the repeated-P3
   assert.deepEqual(candidates.handling.map(h => [h.previousAiHold, h.actions]), [[true, ['gather', 'carry']]]);
 });
 
+test('#31685: a held existing issue is not a P4 source; the figure pass, handover and P2 still reach C and Jev', async () => {
+  // 1–2 legs on b, 3–4 tip on a; 5 "この図は飛ばして、次は任せるよ。" with the existing tip still explicit (and, as a
+  // control, a new issue on a in its place).
+  const pass = { figurePass: { figures: [a], quoteId: quote(1) }, movement: handedOver };
+  for (const held of [gap('explicit', 'tip'), gap('explicit')]) {
+    const { B, C, candidates, material } = stages(withLegs, { gaps: [held], ...pass });
+    assert.deepEqual(stageRows<string>(B.request.messages, 'evaluate').includes('legs'), true);
+    assert.deepEqual([material.decide, candidates.movement], [[], { kinds: ['stay', 'revisit'], revisit: ['legs'] }], JSON.stringify(held.existingIssueId));
+    const viaJev = await jevAnswering({ movement: 'revisit_1' }).run(C.request!.messages);
+    assert.ok('text' in viaJev);
+    const { plan } = (C.decode(viaJev.text) as VisualDecision).selected;
+    for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+      const { execution } = projectExecution(plan, strategy, plainRepair);
+      assert.deepEqual([execution.root.kind, execution.root.kind !== 'stay' && execution.root.destination, execution.issues.map(i => i.action.kind),
+        execution.requestDirection?.kind], ['revisit', { kind: 'issue', issueId: 'legs' }, ['in_progress'], 'advance'], strategy);
+    }
+  }
+});
+
 test('audit #31569: the selection trace records the issues C answers; the Jev arm accepts C requests with held issues', async () => {
   const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
   const can = () => ({ namingImpact: 'can_proceed' as const });

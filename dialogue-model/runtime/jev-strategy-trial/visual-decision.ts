@@ -919,8 +919,10 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       // The advance destinations, per issue that may be carried: another unnamed figure, or another aspect of its figure.
       // Offered wherever the AI chooses the next work: an advance without a partner move, or stay after a handover (which
       // goes on to the delegated new figure).
-      const newFigure = carryIds.filter(advanceFrom).map(issueId => ({ issueId, figureIds: newFigureOf(issueId) }));
-      const aspects = carryIds.flatMap(aspectsFrom);
+      // Only rows C can still carry (held and practical-only rows are not sources).
+      const carriable = handling.filter(h => h.actions.includes('carry')).map(h => h.id);
+      const newFigure = carriable.filter(advanceFrom).map(issueId => ({ issueId, figureIds: newFigureOf(issueId) }));
+      const aspects = carriable.flatMap(aspectsFrom);
       const kinds: V41Candidates['movement']['kinds'] = movement.kind === 'stay'
         ? ['stay', ...newFigure.length || aspects.length ? ['advance' as const] : [], ...offerRevisit ? ['revisit' as const] : []]
         : ['stay', ...requestedNext && offerRevisit ? ['revisit' as const] : []];
