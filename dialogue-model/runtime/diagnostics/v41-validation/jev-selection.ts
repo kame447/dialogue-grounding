@@ -169,8 +169,8 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   verify(audit(record.lines, { stage: 'selection', actions: [], messages: wire }).pass);
   // Only the caller knows the scene ID or the withheld historical events.
   record.check(wire);
-  const canAdvance = offered.movement.kinds.includes('advance');
-  return { request, decide, candidates, newFigure, aspects, canAdvance };
+  const advanceToFigure = !state.handover && offered.movement.kinds.includes('advance');
+  return { request, decide, candidates, newFigure, aspects, advanceToFigure };
 }
 
 const probability = (n: unknown) => typeof n === 'number' && n >= 0 && n <= 1;
@@ -195,7 +195,7 @@ function usageOf(value: unknown): Usage | null {
 
 export async function selectWithJev(proxy: JevProxy, expectedModel: string, messages: Capture['messages'],
   record: JevRecorder): Promise<JevResult> {
-  const { request, decide, candidates, newFigure, aspects, canAdvance } = prepare(messages, record);
+  const { request, decide, candidates, newFigure, aspects, advanceToFigure } = prepare(messages, record);
   const body = JSON.stringify(request);
   if (request.state.length > 40_000 || Object.keys(request.questions).length > 128 || candidates.length > 255 ||
       Buffer.byteLength(body) > 1024 * 1024) return { unusable: 'jev_request_limit' };
@@ -220,11 +220,12 @@ export async function selectWithJev(proxy: JevProxy, expectedModel: string, mess
   const issueId = candidates.find((_, i) => answers.movement?.choice === revisitKey(i)) ?? null;
   const toAspect = aspects.find((_, i) => answers.movement?.choice === aspectKey(i)) ?? null;
   // A carry without a chosen move goes to another unnamed figure only where a figure common to the newFigure rows of all
-  // the carried issues remains: as an advance with choose=ai, or as stay after a handover (no advance is offered then). An aspect label belongs to its own source issue, which must be carried. Any
+  // the carried issues remains: as an advance with choose=ai, or as stay after a handover even when an aspect advance
+  // is offered. An aspect label belongs to its own source issue, which must be carried. Any
   // other combination is an inconsistent answer: recorded as a diagnostic failure, never converted into a C answer.
   const rows = carried.map(id => newFigure.get(id) ?? []);
   const remains = !issueId && !toAspect && carried.length > 0 && rows[0].some(f => rows.every(r => r.includes(f)));
-  const advance = remains && canAdvance;
+  const advance = remains && advanceToFigure;
   if (toAspect && !carried.includes(toAspect.issueId) || !issueId && !toAspect && carried.length && !remains) {
     await record.write({ ...row, answers, unusable: 'jev_inconsistent_answer' });
     return { unusable: 'jev_inconsistent_answer' };

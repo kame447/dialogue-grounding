@@ -187,8 +187,9 @@ test('P4 to an independent aspect of the same figure is a candidate with the exi
   assert.equal(rejection(() => two.C.decode(select(both, toContrast))).message, 'invalid_v41_selection:outside_candidates');
   const onB = (two.C.decode(select(both, { ...toContrast, figureId: b })) as VisualDecision).selected.plan.root;
   assert.deepEqual(onB.kind !== 'stay' && onB.destination, { kind: 'aspect', figureId: b, aspect: 'contrast' });
-  // A partner's own move or a handover offers no aspect: the AI does not choose the move itself there.
-  assert.equal(stages(answered, { gaps: [gap('explicit', 'tip')], movement: handedOver }).candidates.movement.aspects, undefined);
+  // A handover alone leaves the AI the same choice of independent aspects (#31541).
+  assert.deepEqual(stages(answered, { gaps: [gap('explicit', 'tip')], movement: handedOver }).candidates.movement.aspects,
+    candidates.movement.aspects);
 });
 
 // BreezyKoch #31665 (researcher #31666): bugs in the P4 destinations and the boundary P2.
@@ -365,7 +366,7 @@ test('#31680: a delegated P4 shares the new-figure feasibility in C and Jev; wit
   // Item 1: a, b and c unnamed; tip on a carried after the partner hands over the next work.
   const one = stages(answered, { gaps: [gap('explicit', 'tip')], movement: handedOver, ...pass },
     () => ({ progress: 'none', continuation: 'low', benefitElsewhere: 'high' }));
-  assert.deepEqual([one.candidates.movement.kinds, one.candidates.movement.newFigure], [['stay'], [{ issueId: 'tip', figureIds: [b, c] }]]);
+  assert.deepEqual([one.candidates.movement.kinds, one.candidates.movement.newFigure], [['stay', 'advance'], [{ issueId: 'tip', figureIds: [b, c] }]]);
   const carry = [{ id: 'tip', action: 'carry' }];
   const { plan } = (one.C.decode(select(carry, stay)) as VisualDecision).selected;
   assert.deepEqual(plan.root.kind === 'human' && plan.root.destination, { kind: 'ai_choice', figures: [b, c] });

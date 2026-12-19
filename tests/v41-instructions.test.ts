@@ -46,7 +46,7 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   // proven against the ffed53b9/1218996a digests in the next test.
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   assert.equal(digest(B), '3cdc021ed6f1c22dac38c2fa807391b774537bd8fcc613885674abef2b8eb6e8');
-  assert.equal(digest(C), '6f7282c1d9b39ef90d9024bc3a9fa702d3bd4bc2a2cfbb452d68cc6bdfa4f7e0');
+  assert.equal(digest(C), '02fd480a0e8c3ac1f5b2496b511d7cbb5fc5f84332cfe257ec83440a2f6b49b8');
   assert.equal(digest(previousC(C)), '068691ce5a47bc2c42244377829bff0f02ada04ca2da36f2e9ce1122bef275c7');
   // D differs from ffed53b9 by the stage-2 function lines and the replaced naming lock line only (proof below).
   // The ffed53b9 general naming lock line ("修復を指示された図形は…命名は見送って", introduced by 6f2564dd) was removed in the

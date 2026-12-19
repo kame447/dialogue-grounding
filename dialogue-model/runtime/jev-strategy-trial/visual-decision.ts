@@ -895,12 +895,12 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     /**
      * P4 to an independent sub-problem of the same figure (researcher #31653: the figure and its sub-problems are the same
      * unit for P4): the existing aspect destination, on the carried issue's own unnamed figure and another aspect than its
-     * own. Only where the AI chooses the move itself (no partner move).
+     * own. A handover alone also leaves this choice to the AI (#31541).
      */
     const ASPECTS: readonly V41Aspect[] = ['whole', 'contrast', 'orientation', 'naming'];
     const aspectsFrom = (id: string): V41Candidates['movement']['aspects'] & {} => {
       const { figures: [figureId, ...others], gap } = subjectOf(id);
-      return movement.kind !== 'stay' || !figureId || others.length || !unnamed.includes(figureId) || figurePass?.figures.includes(figureId) ? []
+      return !aiChooses || explicitLeave || !figureId || others.length || !unnamed.includes(figureId) || figurePass?.figures.includes(figureId) ? []
         : [{ issueId: id, figureId, aspects: ASPECTS.filter(a => a !== gap?.aspect) }];
     };
     /**
@@ -944,15 +944,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       });
       const offerRevisit = revisitEvaluated;
       // The advance destinations, per issue that may be carried: another unnamed figure, or another aspect of its figure.
-      // Offered wherever the AI chooses the next work: an advance without a partner move, or stay after a handover (which
-      // goes on to the delegated new figure).
+      // After a handover only the new figure uses stay. An independent aspect still uses advance.
       // Only rows C can still carry (held and practical-only rows are not sources).
       const carriable = handling.filter(h => h.actions.includes('carry')).map(h => h.id);
       const newFigure = carriable.filter(advanceFrom).map(issueId => ({ issueId, figureIds: newFigureOf(issueId) }));
       const aspects = carriable.flatMap(aspectsFrom);
-      const kinds: V41Candidates['movement']['kinds'] = movement.kind === 'stay'
-        ? ['stay', ...newFigure.length || aspects.length ? ['advance' as const] : [], ...offerRevisit ? ['revisit' as const] : []]
-        : ['stay', ...requestedNext && offerRevisit ? ['revisit' as const] : []];
+      const kinds: V41Candidates['movement']['kinds'] = ['stay',
+        ...aspects.length || movement.kind === 'stay' && newFigure.length ? ['advance' as const] : [],
+        ...(movement.kind === 'stay' || requestedNext) && offerRevisit ? ['revisit' as const] : []];
       return { handling, movement: { kinds, revisit: kinds.includes('revisit') ? revisitTargets : [],
         ...(newFigure.length && { newFigure }), ...(aspects.length && { aspects }) } };
     }
@@ -963,10 +962,14 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       // An advance goes where a row C actually carries can go, whatever the order of the rows: another unnamed figure
       // (choose=ai) offered for that row, or an aspect offered for that row that no carried row on the figure is about.
       const carried = handling.filter(h => h.action === 'carry').map(h => h.id);
-      const newFigureShape = move.issueId == null && move.figureId == null && move.aspect == null && move.choose === 'ai';
+      const noTarget = move.issueId == null && move.figureId == null && move.aspect == null;
+      const newFigureShape = !handover && noTarget && move.choose === 'ai';
       const aspectShape = move.figureId != null && move.aspect != null && move.issueId == null && move.choose === 'none';
-      const shape = kind === 'stay' || (kind === 'advance' ? newFigureShape || aspectShape
-        : move.figureId == null && move.aspect == null && move.choose === 'none');
+      // A delegated stay may name the AI as the chooser only when proceeding to the delegated work.
+      const handoverWaits = !!handover && handling.some(h => WAITS_FOR_PARTNER.has(h.action));
+      const shape = kind === 'stay' ? noTarget && (move.choose === 'none' || !!handover && !handoverWaits && move.choose === 'ai')
+        : kind === 'advance' ? newFigureShape || aspectShape
+        : move.figureId == null && move.aspect == null && move.choose === 'none';
       if (handling.some(h => !offered.get(h.id)?.includes(h.action)) || !candidates.movement.kinds.includes(kind) || !shape ||
           kind === 'revisit' && !candidates.movement.revisit.includes(move.issueId as string)) throw new TypeError(selectionOutsideCandidates);
       const carries = carried.length > 0;
@@ -987,7 +990,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const actions = issues.map(i => chosen.get(i.subject.id) ?? i.action.kind);
       // After a handover the move to the next work is AI-led too: carrying an issue there while the AI waits on another is
       // contradictory work in one turn. A partner-led hold is the partner's own request and does not count here.
-      const waits = handover ? handling.some(h => WAITS_FOR_PARTNER.has(h.action)) : actions.some(a => WAITS_FOR_PARTNER.has(a));
+      const waits = handover ? handoverWaits : actions.some(a => WAITS_FOR_PARTNER.has(a));
       if ((kind === 'advance' || kind === 'revisit' || handover && carries) && waits) throw new TypeError(selectionConflict);
     }
 
@@ -1014,7 +1017,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         const selected = fields(row(response.movement), VISUAL_SELECTION_SHAPE.movement);
         const kind = one(selected.kind, ['stay', 'advance', 'revisit']);
         one(selected.choose, ['none', 'ai', 'human']);
-        const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit';
+        const useSelected = movement.kind === 'stay' || requestedNext && kind === 'revisit' || !!handover && kind === 'advance';
         const result = { ...scope, decide: chosen, status: 'ok' as const, inputBudget: trace.inputBudget, movement: kind };
         const selection: V41SelectionTrace | VisualSelectionTrace = v41
           ? { ...notSelected, ...result, ...(candidates && { candidates }), ...(held.length && { held }),

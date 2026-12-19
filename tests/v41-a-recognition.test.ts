@@ -87,10 +87,10 @@ test('B and C keep the full history in the original field order; only the B six-
   // A point (072e29a1) adds only the saved point to recognized.gaps of B and C; removing it gives back the 8c9c1508 bytes.
   assert.equal(sha(withoutGapPoint(B, '鳥の見立て')), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
   // The C commit adds candidates/gather/initiative to C; removing exactly those restores the 71c6f32b C bytes.
-  assert.equal(sha(withoutGapPoint(C, '鳥の見立て')), '5f3df7188fee35169dce774a43d5384c36d3fe342f2643ca2de84aab760c46df');
+  assert.equal(sha(withoutGapPoint(C, '鳥の見立て')), '993b10f2a67fff90ee6865ca7ef6f5619cd9668559b663ee8295ff1132f7b87a');
   assert.equal(sha(withoutC(withoutGapPoint(C, '鳥の見立て'))), '2a2873981e40c916a6d92e45fe101f579d7c3368c9afa7dab6f09bd8801b5cae');
   assert.equal(sha(B), '7e0199897df113cec76f11a54752759fc7733505126cf8727adad986f27dcc0b');
-  assert.equal(sha(C), '9e6cd362db8fabb7fbb740085761f9a902d7edbbadb6fc2c773140ad948d3cae');
+  assert.equal(sha(C), '9b88c855e959eae84157da0e32ef965dbbe3229beda9d957cd0a23b51f46d879');
   assert.notEqual(sha(A), 'b974bf0471acac39d78ae32099528421f480cfe0ba74456327d41573587957c4');
   // The point contract (072e29a1) changes only A's instructions (messages[0]); the rest still matches dea46729 and 8c9c1508.
   assert.equal(A.messages[0]!.content, prompts.V41_RECOGNITION_INSTRUCTIONS);
@@ -242,12 +242,12 @@ test('requests within the old budget match 3839ea57 except for the B six-item ch
   // recognized.gaps; removing it gives back the 8c9c1508 bytes.
   const point = memory.issues[0]!.point;
   assert.equal(sha(withoutGapPoint(B.request, point)), '82c5120cff89fb74a2f0c6452ba479bbc8e079b716fed7c8cceccd65ec858259');
-  assert.equal(sha(withoutGapPoint(C, point)), 'a8b2948e32b460bf44287a8541b289d48239a813e8150a15a8265b3d7e14b334');
+  assert.equal(sha(withoutGapPoint(C, point)), '8984c05338637fa159f65f01b4f23bdf435770a2aa29cff2324720026de3690f');
   // tail and wing have no saved recognition, so they are no longer P2 targets; 71c6f32b listed them as open and untouched.
   assert.deepEqual(stageRows<string>(C.messages, 'revisitCandidates'), []);
   assert.equal(sha(withoutC(withoutGapPoint(C, point), ['tail', 'wing'])), '3299e47c2f650c1dabfbfb092192369379e688ed43c889726b6b8b70a583ea5a');
   assert.equal(sha(B.request), 'd6cba486023bb537ba6233ce0641f258fc62acdb37b543ac99c36f5805bbd849');
-  assert.equal(sha(C), '9818418db05c5af3a14afc2f74a716fbcdeab2d996a0312719403bf787974d6c');
+  assert.equal(sha(C), '2060eae2bde2a5b9e0625acfa025dc0179bc79773fd0a40a438f997c5e3c0e15');
 });
 
 test('F4: a quote A used from turn 3 of 91 resolves to its public text in A, B and C', () => {

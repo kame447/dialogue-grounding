@@ -339,7 +339,7 @@ test('reversing the point change restores 8c9c1508 A, then reversing the B and C
     });
   }
   assert.equal(sha(B), '908d2ae616ded372238bc617e8ed573ec4aeae8941737770cd87534bed701161');
-  assert.equal(sha(C), '5f3df7188fee35169dce774a43d5384c36d3fe342f2643ca2de84aab760c46df');
+  assert.equal(sha(C), '993b10f2a67fff90ee6865ca7ef6f5619cd9668559b663ee8295ff1132f7b87a');
   const restoreSaved = (part: Row) => { part.issues = part.issues.map((issue: Row) => issue.id !== 'beak' ? issue
     : { ...issue, evaluations: [{ id: 'beak', turn: 1, ...oldRow, attempt: issue.evaluations[0].attempt }] }); };
   const fieldsNow = 'partnerContinuation（相手の補足）、continuation（継続）';

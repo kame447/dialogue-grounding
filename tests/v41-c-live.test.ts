@@ -27,10 +27,32 @@ test('the fixed C cases are checked before any call: C only, the intended candid
   assert.throws(() => prepareCCases([{ ...first, offered: { ...first.offered, kinds: ['stay'] } }]), /case_mismatch/);
 });
 
-test('each C choice resolves to the right point and dropping just A’s added points restores the frozen C requests', () => {
-  const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// Restore only the changed handover guidance and the newly offered aspect move in the one affected case.
+function beforeFix1(id: string, messages: Messages) {
+  const [system, payload] = messages;
+  const now = '今の作業を続けるときも、任された新しい未命名図形へ進むときも movement は stay（figureId・issueId・aspect は null、choose は none。新しい図形へ進むときだけ ai でもよい）。advance は carry する論点と同じ図形の独立した別の側面へ移ること、';
+  const before = 'movement の stay は任された次の作業（新しい未命名図形）へ進むこと、';
+  assert.equal(String(system.content).split(now).length, 2, id);
+  const oldSystem = { ...system, content: String(system.content).replace(now, before) };
+  if (id !== 'ccase-handover') return [oldSystem, payload];
+  const state = JSON.parse(String(payload.content));
+  const { movement } = state.candidates;
+  assert.deepEqual(movement.kinds, ['stay', 'advance', 'revisit']);
+  assert.deepEqual(movement.aspects, [{ issueId: 'tip', figureId: 's-1001', aspects: ['contrast', 'orientation', 'naming'] }]);
+  movement.kinds = ['stay', 'revisit'];
+  delete movement.aspects;
+  return [oldSystem, { ...payload, content: JSON.stringify(state) }];
+}
+
+const planBeforeFix1 = (prepared: ReturnType<typeof prepareCCases>) => sha(prepared.map(({ c, request }) =>
+  ({ id: c.id, repeats: c.repeats, messages: beforeFix1(c.id, request.messages) })));
+
+test('each C choice resolves to the right point and reversing the handover and point changes restores the frozen requests', () => {
   const prepared = prepareCCases(selectedCCases());
-  assert.equal(cPlanSha256(prepared), '1b99a3c01b91088e63c5e19d7c7c60109a67f66697fcd568cbabbcd87032e1f9');
+  assert.equal(cPlanSha256(prepared), '738e9a2fa11945f46916ff72bf75c2fefe4665d58972da6e3d15e6c3e1eabe86');
+  assert.equal(planBeforeFix1(prepared), '1b99a3c01b91088e63c5e19d7c7c60109a67f66697fcd568cbabbcd87032e1f9');
   const unchanged: string[] = [];
   const restored = prepared.map(({ c, request, messagesSha256, requestSha256 }) => {
     const { messages } = request;
@@ -67,7 +89,7 @@ test('each C choice resolves to the right point and dropping just A’s added po
     }
     for (const id of movement.revisit) assert.ok(state.revisitCandidates.includes(id) && state.evaluate.includes(id), c.id);
     if (!gaps.length) unchanged.push(c.id);
-    return { id: c.id, repeats: c.repeats, messages: [system, { ...payload, content: JSON.stringify(state) }] };
+    return { id: c.id, repeats: c.repeats, messages: beforeFix1(c.id, [system, { ...payload, content: JSON.stringify(state) }]) };
   });
   assert.deepEqual(unchanged, ['ccase-figure-pass', 'ccase-boundary-p2']);
   // Original C-only run at 1152f90f, in case order. Keep the plan and initial RPC digests independent of private logs.
@@ -80,7 +102,8 @@ test('P3 contrasts are opt-in and keep both hold and gather available on the fir
   const ids = ['ccase-p3-new-high', 'ccase-p3-new-cue', 'ccase-p3-new-cue-high', 'ccase-p3-repeat-cue'];
   const contrasts = prepareCCases(selectedCCases([...ids].reverse().join(',')));
   assert.deepEqual(contrasts.map(p => p.c.id), ids);
-  assert.equal(cPlanSha256(contrasts), 'fbc71ce6963cee5d9e08adc7caf8b9a12de4b06ce7b3fcdf9c90b3a97306cec0');
+  assert.equal(cPlanSha256(contrasts), '9bfcebb7c2b48bf4dd4181f3f906fcaeb0a4418bcf4c94d47590f7acc9edecdb');
+  assert.equal(planBeforeFix1(contrasts), 'fbc71ce6963cee5d9e08adc7caf8b9a12de4b06ce7b3fcdf9c90b3a97306cec0');
   for (const list of ['', 'unknown', [ids[0], ids[0]].join(',')]) {
     assert.throws(() => selectedCCases(list), /unknown_or_duplicate_case/);
   }

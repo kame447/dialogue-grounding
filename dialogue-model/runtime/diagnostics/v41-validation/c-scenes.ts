@@ -135,7 +135,8 @@ export function cCases({ includeP3Contrasts = false } = {}): CCase[] {
     '対象共有済みで命名に進める：P5 が候補に加わる。', id => id === 'tip' ? { ...plain, namingImpact: 'can_proceed' } : plain);
   add('handover', [...legsAndTip, 'うーん、右に尖ってると思う。次お願い。'], legsAndTipMemory,
     t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], movement: delegate(t, now), work: work(t, now) }),
-    { actions: [['repair_now', 'carry']], kinds: ['stay', 'revisit'], revisit: ['legs'], newFigure: [{ issueId: 'tip', figureIds: [middle, right] }] },
+    { actions: [['repair_now', 'carry']], kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'],
+      newFigure: [{ issueId: 'tip', figureIds: [middle, right] }], aspects: [{ issueId: 'tip', figureId: left, aspects: ['contrast', 'orientation', 'naming'] }] },
     '次の作業を任された（#31541）：今の論点を手放す求めではない。');
   add('explicit-leave', [...legsAndTip, '先の向きはもういいや。次お願い。'], legsAndTipMemory,
     t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip', humanLed: 'carry' })], movement: delegate(t, now) }),
