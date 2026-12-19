@@ -25,7 +25,7 @@ const text = '鳥に見えるけど、どう？';
 const quote = `q_1_0_${text.length}` as const;
 type Row = Record<string, unknown>;
 const gap = (figure: string, kind: string, action: string) => ({ existingIssueId: null, quoteId: quote, figures: [figure], correctReferent: false,
-  aspect: 'whole', gap: kind, ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てが違う', evidence: [quote],
+  aspect: 'whole', gap: kind, point: 'この図形をどう見立てるか', ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てが違う', evidence: [quote],
   action, origin: 'ai', originQuoteId: null });
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
   replies: [], naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay, close: 'continue' };
@@ -41,6 +41,7 @@ async function run(fixture: Row, publicTurns: readonly { turn: number; speaker: 
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
   const result = await runtime.runTurn({ task: '共同命名', publicTurns, prior }, strategy);
   assert.equal(result.status, 'published');
+  if (fixture.gaps) assert.equal(result.prepared.visualDecision!.trace.status, 'ok', 'a rejected gap must not look like a naming restriction');
   const request = result.generationRequest;
   const contents = request.messages.flatMap(m => typeof m.content === 'string' ? [m.content] : []);
   return { request, system: contents.at(-1)!, all: contents.join('\n'), result };
@@ -101,7 +102,9 @@ const turns = [{ turn: 1, speaker: 'human' as const, text: earlier }, { turn: 2,
   { turn: 3, speaker: 'human' as const, text: offer }, { turn: 4, speaker: 'human' as const, text: extra }];
 const q4 = `q_4_0_${extra.length}`, q3 = `q_3_0_${offer.length}`;
 const adopt = { kind: 'propose', quoteId: q3, figureId: a, name: '折れ耳', priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
-const heldOn = (quoteId: string, aspect: string, figure: string = a) => ({ ...gap(figure, 'undetermined', 'hold'), quoteId, evidence: [quoteId], aspect });
+const namingGap = (figure: string) => ({ ...gap(figure, 'undetermined', 'hold'), aspect: 'naming', point: 'この図形の名前をどうするか' });
+const heldOn = (quoteId: string, aspect: 'whole' | 'naming', figure: string = a) => ({
+  ...aspect === 'naming' ? namingGap(figure) : gap(figure, 'undetermined', 'hold'), quoteId, evidence: [quoteId] });
 const adoption = (system: string, all: string) => ({ allowed: /相手案の採用：可/.test(system), section: /相手の案の採用/.test(all) });
 
 test('F2: an AI hold on the same naming judgment removes the adoption of that proposal for the turn', async () => {
@@ -117,7 +120,7 @@ test('F2: an AI hold on the same naming judgment removes the adoption of that pr
   assert.equal(agreed.result.state.memory.naming.agreements.length, 1);
 });
 
-test('F2 controls: another aspect, another quote or no hold keep the adoption', async () => {
+test('F2 controls: another aspect or figure keeps the adoption, another quote on the same naming judgment does not', async () => {
   const none = await run({ naming: [adopt] }, turns);
   assert.deepEqual(adoption(none.system, none.all), { allowed: true, section: true });
   // Same quote but the held judgment is not about naming.
@@ -156,6 +159,28 @@ test('F2 record: the replaced adoption is recorded on the execution, and the pla
   assert.equal(plain.execution.namingSettled, undefined);
 });
 
+test('both conditions publish the public utterance alone and record the adoption according to the executed naming permission', async () => {
+  const fixture = { naming: [adopt], gaps: [heldOn(q3, 'naming')] };
+  const reply = 'うん、「折れ耳」にしよう。\n##採用 ' + q3 + ' ' + a + ' 折れ耳';
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+    const { result, system } = await run(fixture, turns, reply, createTrialMemory(), strategy);
+    const record = v38DecisionTrace(result.selected, result.projection, result.prepared.generationContext);
+    const holds = strategy === 'bypass-enabled';
+    assert.deepEqual(result.published, { turn: 5, speaker: 'ai', text: 'うん、「折れ耳」にしよう。' });
+    assert.equal(record.plan.issues[0].action.kind, 'hold');
+    assert.equal(record.execution.issues[0].action.kind, holds ? 'hold' : 'gather');
+    assert.equal(/相手案の採用：可/.test(system), !holds);
+    assert.equal(record.execution.namingSettled?.[0].reason, holds ? 'held_same_judgment' : undefined);
+    assert.equal(result.state.memory.naming.agreements.length, holds ? 0 : 1);
+    if (!holds) {
+      const { proposal } = result.state.memory.naming.agreements[0];
+      assert.equal(proposal.figureId, a);
+      assert.equal(proposal.quoteId, q3);
+      assert.equal(proposal.name, '折れ耳');
+    }
+  }
+});
+
 // ---- Fix round 2 (re-audit R2-1, R2-2) ------------------------------------------------------------------------------------------
 const quoteOf = (turn: number, body: string) => `q_${turn}_0_${body.length}`;
 
@@ -163,7 +188,7 @@ test('G1: the held judgment must be about the adopted figure; a proposal on anot
   const both = '最初の方の名前はまだ考え中で、隣の方は「折れ耳」にしない？';
   const q = quoteOf(1, both);
   const adoptB = { kind: 'propose', quoteId: q, figureId: b, name: '折れ耳', priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
-  const held = (figure: string) => ({ ...gap(figure, 'undetermined', 'hold'), quoteId: q, evidence: [q], aspect: 'naming' });
+  const held = (figure: string) => heldOn(q, 'naming', figure);
   const turn = [{ turn: 1, speaker: 'human' as const, text: both }];
   const reply = `最初の方はまだ迷うね。隣は「折れ耳」でいいよ。\n##採用 ${q} ${b} 折れ耳`;
   // The audit's counterexample: holding a's name must not remove the adoption of b's name.
@@ -176,7 +201,7 @@ test('G1: the held judgment must be about the adopted figure; a proposal on anot
   assert.equal(same.result.state.memory.naming.agreements.length, 0);
 });
 
-test('G1: a reconfirmation of the same proposal is held as well, matched through the held issue\'s evidence', async () => {
+test('G1: a reconfirmation on the same figure stays held even without the earlier quote in the issue evidence', async () => {
   const first = '「折れ耳」はどう？';
   const q1 = quoteOf(1, first), later = 'さっきの「折れ耳」でいいかな？', q3r = quoteOf(3, later);
   const keep = { kind: 'propose', quoteId: q1, figureId: a, name: '折れ耳', priorQuoteId: null, handling: 'keep', mode: 'full', correctReferent: false };
@@ -184,7 +209,7 @@ test('G1: a reconfirmation of the same proposal is held as well, matched through
   const history = [{ turn: 1, speaker: 'human' as const, text: first }, { turn: 2, speaker: 'ai' as const, text: 'うーん。' },
     { turn: 3, speaker: 'human' as const, text: later }];
   const reconfirm = { kind: 'reconfirm', quoteId: q3r, figureId: a, name: null, priorQuoteId: q1, handling: 'adopt', mode: 'full', correctReferent: false };
-  const held = { ...gap(a, 'undetermined', 'hold'), quoteId: q3r, evidence: [q1, q3r], aspect: 'naming' };
+  const held = { ...namingGap(a), quoteId: q3r, evidence: [q1, q3r] };
   const reply = `うーん、まだ決めかねる。\n##採用 ${q1} ${a} 折れ耳`;
   const holding = await run({ naming: [reconfirm], gaps: [held] }, history, reply, one.result.state.memory);
   assert.deepEqual(adoption(holding.system, holding.all), { allowed: false, section: false });
@@ -209,7 +234,7 @@ test('G2: a rename that is held takes its retraction of the old name with it; a 
   const history = [{ turn: 1, speaker: 'human' as const, text: first }, { turn: 2, speaker: 'ai' as const, text: 'いいね。' },
     { turn: 3, speaker: 'human' as const, text: 'うん。' }, { turn: 4, speaker: 'human' as const, text: rename }];
   const renameAct = { kind: 'rename', quoteId: q4, figureId: a, name: '折れ耳', priorQuoteId: null, handling: 'adopt', mode: 'full', correctReferent: false };
-  const held = { ...gap(a, 'undetermined', 'hold'), quoteId: q4, evidence: [q4], aspect: 'naming' };
+  const held = heldOn(q4, 'naming');
   const retract = `まだ決めかねる。\n##撤回 ${q4} ${a} 鳥`;
   const prior = one.result.state.memory;
   const holding = await run({ naming: [renameAct], gaps: [held] }, history, retract, prior);
@@ -244,7 +269,7 @@ test('H1/H2: holding a target correction removes both halves of it; the agreemen
   const correct = { kind: 'correct', quoteId: q3, figureId: b, name: null, priorQuoteId: q1, handling: 'adopt', mode: 'full', correctReferent: true };
   const reconfirm = { kind: 'reconfirm', quoteId: q5, figureId: b, name: null, priorQuoteId: q1, handling: 'adopt', mode: 'full', correctReferent: false };
   const target = { target: { figures: [b], center: b, comparisonFigures: [a] } };
-  const heldB = { ...gap(b, 'undetermined', 'hold'), quoteId: q3, evidence: [q1, q3], aspect: 'naming' };
+  const heldB = { ...namingGap(b), quoteId: q3, evidence: [q1, q3] };
   const one = await run({ naming: [agree] }, [{ turn: 1, speaker: 'human', text: first }], `うん、「鳥」でいいね。\n##採用 ${q1} ${a} 鳥`);
   assert.equal(one.result.state.memory.naming.agreements.length, 1);
   const history3 = [{ turn: 1, speaker: 'human' as const, text: first }, { turn: 2, speaker: 'ai' as const, text: 'うん、「鳥」でいいね。' },
@@ -264,8 +289,9 @@ test('H1/H2: holding a target correction removes both halves of it; the agreemen
     assert.equal(held.result.projection.execution.naming.length, 0, 'both halves of the correction are out of the execution');
     const record = v38DecisionTrace(held.result.selected, held.result.projection, held.result.prepared.generationContext);
     assert.deepEqual(record.execution.namingSettled?.map(row => row.from).sort(), ['adopt_human_proposal', 'retract']);
-    // Then an ordinary reconfirmation for b does not make a second agreement from the same proposal.
+    // Reconfirming an already adopted source on b fails A's pending-proposal contract and cannot create a second agreement.
     const next = await run({ ...target, naming: [reconfirm] }, history5, `うん、「鳥」でいいよ。\n##採用 ${q1} ${b} 鳥`, memory(held, restore));
+    assert.equal(next.result.prepared.visualDecision!.trace.fallbackReason, 'invalid_response');
     assert.equal(next.result.state.memory.naming.agreements.length, 1);
     assert.equal(next.result.state.memory.naming.agreements[0].proposal.figureId, a);
   }

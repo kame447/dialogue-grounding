@@ -3,7 +3,7 @@ import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
 import { applyTrialUpdates, createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
-import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
+import { createTrialTurns, v38DecisionTrace } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
@@ -30,7 +30,8 @@ const history = (index: number) => exchanges.slice(0, index + 1).flatMap((text, 
 const quote = (index: number) => `q_${index * 2 + 1}_0_${exchanges[index].length}` as const;
 type Row = Record<string, unknown>;
 const gap = (index = 0, kind = 'undetermined', action = 'hold', existingIssueId: string | null = null) => ({
-  existingIssueId, quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: kind,
+  existingIssueId, point: existingIssueId === null ? 'この図形が鳥に見えるか' : null,
+  quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: kind,
   ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [quote(index)],
   action, origin: 'ai', originQuoteId: null });
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
@@ -43,6 +44,7 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
   return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
 }
 async function run(fixture: Row = {}, options: { index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
+  turns?: ReturnType<typeof history>;
   assess?: Parameters<typeof stagedDecision>[2]; respond?: (stage: VisualDecisionRequest['stage'], response: Row) => Row } = {}) {
   const runtime = createTrialTurns(trial, {
     participantV41: true,
@@ -54,18 +56,20 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
     async generate() { return '鳥かあ、どうだろう。'; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
-  const result = await runtime.runTurn({ task: '共同命名', publicTurns: history(options.index ?? 0), prior: options.prior },
+  const result = await runtime.runTurn({ task: '共同命名', publicTurns: options.turns ?? history(options.index ?? 0), prior: options.prior },
     options.strategy ?? 'bypass-enabled');
   assert.equal(result.status, 'published');
+  assert.equal(result.prepared.visualDecision!.trace.status, 'ok', 'A must recognize the fixture even when B or C fails');
   return { result, execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest),
     trace: result.prepared.visualDecision!.trace };
 }
 
 test('D receives this turn\'s recognition as its own field, apart from the point and the instruction', async () => {
   const { payload, trace } = await run({ gaps: [gap(0, 'undetermined'), { ...gap(0, 'explicit', 'repair_now'),
-    ownView: '角が三つ', partnerView: '角が二つ', discrepancy: '角の数が違う' }] });
+    point: '角はいくつあるか', ownView: '角が三つ', partnerView: '角が二つ', discrepancy: '角の数が違う' }] });
   assert.equal(payload.論点への指示.length, 2);
   const [first, second] = payload.論点への指示;
+  assert.deepEqual([first.要点, second.要点], ['この図形が鳥に見えるか', '角はいくつあるか']);
   assert.deepEqual(first.今回の認定, { 状態: '判断未確定（一致か食い違いかをまだ判断できない。ずれの認定ではない）',
     自分の見え方: '角が二つ', 相手の見え方: '鳥に見える', 違い: '見立てをまだ判断できない', 根拠の引用: quote(0) });
   assert.equal(second.今回の認定.状態, 'ずれあり（食い違いを確認できている）');
@@ -98,13 +102,102 @@ test('initiative is passed as A recognized it and is absent when unknown', async
   assert.deepEqual(led.payload.作業の主導.公開根拠.map((row: Row) => row.id), [quote(0)]);
 });
 
+// #31613: the request to pass a figure may have a different public source from the request to choose the next one.
+const leave = 'この図形はいったん飛ばそう。';
+const delegate = '次はそっちで選んでね。';
+const moveTurns = [...history(0), { turn: 2, speaker: 'ai' as const, text: '角は二つに見えるよ。' },
+  { turn: 3, speaker: 'human' as const, text: leave }, { turn: 4, speaker: 'human' as const, text: delegate }];
+const passQuote = `q_3_0_${leave.length}`, moveQuote = `q_4_0_${delegate.length}`;
+const pass = { figures: [a], quoteId: passQuote };
+const handedOver = { ...stay, kind: 'human', choose: 'ai', quoteId: moveQuote };
+const undecided = { ...gap(1), quoteId: passQuote, evidence: [quote(0), passQuote] };
+
+test('passing a figure with a hand-over keeps the whole-figure scope, the held point and the two distinct public grounds', async () => {
+  const fixture = { gaps: [undecided], movement: handedOver, figurePass: pass, work: null };
+  const first = await run(fixture, { turns: moveTurns, strategy: 'bypass-enabled' });
+  const other = await run(fixture, { turns: moveTurns, strategy: 'repair-first' });
+  assert.deepEqual(first.request.messages, other.request.messages);
+  for (const { payload, trace, execution, result } of [first, other]) {
+    assert.deepEqual(trace.handover?.moveRequest, { by: 'human', quoteId: moveQuote, leave: [], figures: [a] });
+    assert.deepEqual('held' in trace.selection && trace.selection.held, [trace.gaps[0].issueId]);
+    assert.equal(execution.root.kind, 'human');
+    const record = v38DecisionTrace(result.selected, result.projection, result.prepared.generationContext);
+    assert.equal(record.execution.movement, 'human');
+    assert.equal(record.execution.moveEstablishment, undefined);
+    assert.equal(execution.issues[0].action.kind, 'in_progress');
+    assert.deepEqual(payload.次の作業.行き先, { kind: 'ai_choice', 候補: slots.filter(id => id !== a) });
+    const scope = payload.作業の主導.移譲.移動の求め;
+    assert.equal(scope.公開根拠.id, moveQuote);
+    assert.equal(scope.離れる論点, undefined);
+    assert.equal(scope.範囲, undefined, 'a figure pass is not a bare hand-over');
+    assert.deepEqual(payload.移行の依頼.離れる図形.対象, [a]);
+    assert.equal(payload.移行の依頼.離れる図形.公開根拠.id, passQuote);
+    assert.equal(payload.移行の依頼.離れる図形.公開根拠.text, leave);
+    const [row] = payload.論点への指示;
+    assert.equal(row.指示, undefined);
+    assert.match(row.対応, /方略の指示はありません/);
+    assert.equal(row.要点, undecided.point);
+    assert.equal(row.今回の認定.違い, undecided.discrepancy);
+    assert.doesNotMatch(JSON.stringify(payload), /主導権を任されただけ|previousAiHold|candidates|partnerContinuation|held/u);
+  }
+});
+
+test('a whole-figure pass and a separate issue leave both reach D without restricting the move to just the listed issue', async () => {
+  const also = '隣の図形の端の話もあとにしよう。次はそっちで選んでね。';
+  const quoteId = 'q_4_0_' + also.length;
+  const turns = [...moveTurns.slice(0, -1), { turn: 4, speaker: 'human' as const, text: also }];
+  const carry = { ...undecided, figures: [b], point: '隣の図形の端はどんな形か', quoteId, evidence: [quoteId],
+    action: 'carry', origin: 'human', originQuoteId: quoteId };
+  const { payload, trace } = await run({ gaps: [undecided, carry], movement: { ...handedOver, quoteId }, figurePass: pass }, { turns });
+  assert.deepEqual(trace.handover?.moveRequest.leave, [trace.gaps[1].issueId]);
+  assert.deepEqual(payload.移行の依頼.離れる図形.対象, [a]);
+  assert.deepEqual(payload.作業の主導.移譲.移動の求め.離れる論点, [{ 対象: [b], 要点: carry.point }]);
+  assert.doesNotMatch(JSON.stringify(payload), /主導権を任されただけ|それ以外の論点を手放す求めではない/);
+});
+
+test('the partner choosing the next work does not identify the passed figure or its quote by itself', async () => {
+  const partner = '次はこっちで選ぶね。';
+  const turns = [...moveTurns.slice(0, -1), { turn: 4, speaker: 'human' as const, text: partner }];
+  const movement = { ...handedOver, choose: 'human', quoteId: `q_4_0_${partner.length}` };
+  const first = await run({ gaps: [], movement, figurePass: pass }, { turns });
+  const second = await run({ gaps: [], movement, figurePass: { ...pass, figures: [b] } }, { turns });
+  assert.deepEqual(first.payload.次の作業, second.payload.次の作業);
+  assert.equal(first.payload.作業の主導, undefined);
+  assert.notDeepEqual(first.payload.移行の依頼, second.payload.移行の依頼);
+  assert.deepEqual(first.payload.移行の依頼.離れる図形.対象, [a]);
+  assert.deepEqual(second.payload.移行の依頼.離れる図形.対象, [b]);
+});
+
+test('bare delegation and a per-issue leave remain distinct with no figure pass', async () => {
+  const one = '鳥に見えるかはあとで考えよう。';
+  const quoteId = 'q_3_0_' + one.length;
+  const carry = { ...undecided, quoteId, evidence: [quote(0), quoteId], action: 'carry', origin: 'human', originQuoteId: quoteId };
+  for (const figurePass of [undefined, { figures: [], quoteId: null }]) {
+    for (const gaps of [[], [carry]]) {
+      const turns = moveTurns.map(t => t.turn === 3 ? { ...t, text: gaps.length ? one : 'なるほどね。' } : t);
+      const { payload } = await run({ gaps, movement: handedOver, figurePass }, { turns });
+      const scope = payload.作業の主導.移譲.移動の求め;
+      assert.equal(payload.移行の依頼.離れる図形, undefined);
+      if (gaps.length) {
+        assert.match(scope.範囲, /相手が明示的に離れるよう求めた論点/);
+        assert.deepEqual(scope.離れる論点, [{ 対象: [a], 要点: carry.point }]);
+      } else {
+        assert.match(scope.範囲, /主導権を任されただけ/);
+        assert.equal(scope.離れる論点, undefined);
+      }
+    }
+  }
+});
+
 test('a revisit separates the earlier recognition from this turn\'s recognition', async () => {
   const movement = { ...stay, kind: 'revisit', issueId: 'legs' };
-  const { payload, execution } = await run({ gaps: [], movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } },
+  const { payload, execution } = await run({ gaps: [], work: { figureId: a, quoteId: quote(1) },
+    movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } },
     { prior: waitingGap, index: 1, assess: () => ({ ...evaluation, progress: 'not_applicable', transition: 'not_applicable' }),
       respond: (stage, response) => stage === 'selection' ? { handling: [], movement } : response });
   assert.equal(execution.root.kind, 'revisit');
   const destination = payload.次の作業.行き先;
+  assert.equal(destination.point, '足の本数');
   assert.equal(destination.過去の認定.手番, 1);
   assert.equal(destination.過去の認定.自分の見え方, '足が二本');
   assert.equal(destination.今回の認定, undefined);
@@ -114,10 +207,11 @@ test('condition names, B/C material and the refused choice never reach D; the re
   const fixture = { gaps: [gap(0, 'undetermined', 'hold')], initiative: { lead: 'ai', quoteIds: [quote(0)] } };
   const first = await run(fixture, { strategy: 'bypass-enabled' });
   const other = await run(fixture, { strategy: 'repair-first' });
-  // A hold that was refused changes the executed plan; only equal executed plans must give equal requests.
-  if (JSON.stringify(first.execution) === JSON.stringify(other.execution)) {
-    assert.deepEqual(first.request.messages, other.request.messages);
-  }
+  assert.deepEqual([first.execution.issues[0].action.kind, other.execution.issues[0].action.kind], ['hold', 'gather']);
+  assert.deepEqual([first.payload.論点への指示[0].要点, other.payload.論点への指示[0].要点], [fixture.gaps[0].point, fixture.gaps[0].point]);
+  const gathered = await run({ ...fixture, gaps: [gap(0, 'undetermined', 'gather')] }, { strategy: 'bypass-enabled' });
+  assert.deepEqual(gathered.execution, other.execution);
+  assert.deepEqual(gathered.request.messages, other.request.messages);
   for (const { request } of [first, other]) {
     const text = JSON.stringify(request.messages);
     assert.doesNotMatch(text, /repair-first|bypass-enabled|manipulation|strategy|ifRefused|candidates|partnerContinuation|benefitElsewhere|namingImpact|previousAiHold|p3_p4/u);
@@ -133,20 +227,23 @@ const failing = (stage: 'evaluation' | 'selection') => ({ respond: (at: VisualDe
 
 test('F3: when B or C does not complete, A\'s recognized issue still reaches D without a strategy instruction', async () => {
   for (const stage of ['evaluation', 'selection'] as const) {
-    const { execution, payload } = await run(earsFixture, failing(stage));
+    const { execution, payload, trace } = await run(earsFixture, failing(stage));
+    assert.equal(trace[stage]?.status, 'unavailable', stage);
+    assert.equal(execution.root.kind, 'stay', 'delegation alone does not leave undecided issues');
     assert.equal(execution.issues[0].action.kind, 'in_progress', stage);
     assert.equal(payload.論点への指示.length, 1, stage);
     const [row] = payload.論点への指示;
     assert.equal(row.指示, undefined);
     assert.match(row.対応, /未評価/);
+    assert.equal(row.要点, earsFixture.gaps[0].point);
     assert.equal(row.今回の認定.状態, 'ずれあり（食い違いを確認できている）');
     assert.equal(row.今回の認定.自分の見え方, '角が二つ');
     assert.deepEqual(row.公開根拠.map((quoteRow: Row) => quoteRow.id), [quote(0)]);
-    // The partner's request itself (A's) and the direct question still arrive. The hand-over field is shown only when C's
-    // trace carries it (it does when only the selection failed, not when the evaluation failed); D does not rebuild it.
+    // C preserves the hand-over on the fallback path whether B or C failed.
     assert.equal(payload.移行の依頼.求め, '次の作業の選択をAIに任せる（任された後の作業はAIが主導する）');
     assert.equal(payload.作業の主導.認定, '相手が今の作業を進めている');
-    assert.equal(payload.作業の主導.移譲?.依頼者, stage === 'selection' ? '相手' : undefined);
+    assert.equal(trace.handover?.requestedBy, 'human');
+    assert.equal(payload.作業の主導.移譲.依頼者, '相手');
     assert.equal(payload.直接の返答.length, 1);
     // Neither B nor C material is mentioned.
     assert.doesNotMatch(JSON.stringify(payload), /ifRefused|candidates|partnerContinuation|previousAiHold|held/u);
@@ -182,6 +279,7 @@ test('F7: after a target correction the destination uses the corrected figures a
   assert.equal(destination.今回の認定.自分の見え方, '角が二つ');
   // The issue row and the destination agree.
   assert.deepEqual(payload.論点への指示[0].対象, [a]);
+  assert.equal(payload.論点への指示[0].要点, '足の本数', 'the saved point survives a correction and A’s null');
 });
 
 test('F7 control: without a correction the destination keeps the issue\'s figures', async () => {
@@ -193,9 +291,12 @@ test('F7 control: without a correction the destination keeps the issue\'s figure
 });
 
 test('F3: a partner-led carry row still arrives with its instruction when B or C does not complete', async () => {
-  const carried = { ...gap(0, 'explicit', 'carry'), origin: 'human', originQuoteId: quote(0), humanLed: 'carry' };
+  // The carry itself is decided by the partner. The independent P2 candidate makes B and C reachable.
+  const carried = { ...gap(1, 'explicit', 'carry'), origin: 'human', originQuoteId: quote(1) };
+  const fixture = { gaps: [carried], work: { figureId: a, quoteId: quote(1) }, movement: { ...delegation, quoteId: quote(1) } };
   for (const stage of ['evaluation', 'selection'] as const) {
-    const { payload } = await run({ ...earsFixture, gaps: [carried] }, failing(stage));
+    const { payload, trace } = await run(fixture, { index: 1, prior: waitingGap, ...failing(stage) });
+    assert.equal(trace[stage]?.status, 'unavailable', stage);
     assert.match(payload.論点への指示[0].指示, /相手の求めた範囲でこの点を未決のまま残してください/, stage);
     assert.equal(payload.移行の依頼.依頼者, '相手');
   }

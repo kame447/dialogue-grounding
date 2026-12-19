@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { buildDRequest, blindedTable, estimateInput, executeDCompare, isDRequest, leakFindings, loadDPlan, loadDSources, mockProxy, prepareDPlan, requestSha256, runDCompare,
-  sceneMaterial, withoutHoldInstructions, withoutIssueInstructions, D_MODEL, type DMethod, type DPlan, type DScene } from '../dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts';
+  sceneMaterial, withoutHoldInstructions, withoutIssueInstructions, validateDPlan, publicSpeech, D_MODEL, type DMethod, type DPlan, type DScene } from '../dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts';
+import { chooseH0, h0Candidates, h0Overlaps, previousH0, H0_BEFORE, H0_SEED, H0_RULES } from '../dialogue-model/runtime/diagnostics/v41-validation/d-h0-selection.ts';
+import { H0_PROTOCOL, updateBefore } from '../dialogue-model/runtime/diagnostics/v41-validation/d-h0-pair.ts';
+import { blindH0, countSpeech, h0Pairs, measureH0, type H0Result } from '../dialogue-model/runtime/diagnostics/v41-validation/d-h0-measures.ts';
 import { evaluate, recognize, select } from '../dialogue-model/runtime/diagnostics/v41-validation/mock-worker.ts';
 import { harness } from '../dialogue-model/runtime/diagnostics/v41-validation/runtime.ts';
 import { createTrialV2, modelView, trialStimulusV2 } from '../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { mechanismBoard, validationScenes, VALIDATION_SLOTS } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
-import { V41_HOLD_H1, V41_HOLD_H2, V41_GENERATION_LINES } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
+import { V41_HOLD_H0, V41_HOLD_H1, V41_HOLD_H2, V41_GENERATION_LINES, V41_D_FUNCTION_LINES } from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 
 // v41 D stage 4: the D-only comparison harness. Everything runs on a mock proxy; no real API is called.
 const focus = VALIDATION_SLOTS[1];
@@ -504,4 +507,110 @@ test('E2: a long scene split into fragments is compared after it is rebuilt; onl
   const prepared = await prepareDPlan(planOf([scene]), false);
   assert.equal(prepared.jobs.length, 6);
   assert.equal((await execute(planOf([scene]))).status, 'complete');
+});
+
+// #31746. These tests use synthetic turns and the published instructions. No private dialogue or archive is needed in CI.
+const exchange = (turn: number, text: string) => [{ turn, speaker: 'human' as const, text },
+  { turn: turn + 1, speaker: 'ai' as const, text: '応答の例' }];
+
+test('the H0 screen covers both sides of a cutoff, both speakers, and the earlier and current replies', () => {
+  const turns = [...exchange(1, '右端に三角がある'), ...exchange(3, 'じゃあ多分それかな？'),
+    { turn: 5, speaker: 'ai' as const, text: '鳥かぁ うーん' }, { turn: 6, speaker: 'ai' as const, text: 'くちばしか、 なるほど！' }];
+  assert.deepEqual(h0Overlaps(turns), [{ turn: 3, speaker: 'human', match: 'exact' },
+    { turn: 5, speaker: 'ai', match: 'exact' }, { turn: 6, speaker: 'ai', match: 'normalized' }]);
+  const screen = h0Candidates('R', turns, []);
+  assert.ok(screen.candidates.every(r => r.excluded.includes('record_overlap')));
+  assert.deepEqual(h0Overlaps(exchange(1, 'じゃあ　多分それかな。')).map(r => r.match), ['normalized']);
+  const clean = exchange(1, '上側に小さい丸が見える');
+  assert.ok(h0Candidates('N', clean, []).candidates[0].excluded.includes('source'));
+  assert.ok(h0Candidates('R', clean, [1]).candidates[0].excluded.includes('previous_scene'));
+  assert.ok(h0Candidates('H', exchange(1, 'じゃあ多分それかも'), []).candidates[0].excluded.includes('near_example'));
+  assert.ok(h0Candidates('R', exchange(1, 'その図形だと思う'), []).candidates[0].excluded.includes('confirmation_only'));
+});
+
+test('the predeclared ranking keeps records distinct when possible and never skips an earlier unreviewed row', () => {
+  const r = h0Candidates('R', [...exchange(1, '右の先から下に伸びている'), ...exchange(3, '両端が丸くなっている')], []).candidates;
+  const h = h0Candidates('H', exchange(1, '左の端から上に伸びている'), []).candidates;
+  const review = { 'R:1': 'include', 'R:3': 'include', 'H:1': 'include' };
+  assert.equal(new Set(chooseH0([...r, ...h], review).map(x => x.source)).size, 2);
+  assert.deepEqual(chooseH0([...h, ...r], { ...review, 'H:1': 'excluded' }), r);
+  assert.throws(() => chooseH0(r, {}), /review_missing/);
+});
+
+test('the earlier D is accepted only as part of a pinned pair and only the stated instruction changes reconstruct H0', async () => {
+  const scene = await sceneOf('p3-compare');
+  const pair: DScene = { ...scene, methods: ['H0-before', 'H0'], repeats: 3 };
+  assert.throws(() => validateDPlan(planOf([pair])), /plan_scene/);
+  const plan: DPlan = { ...planOf([pair]), seed: H0_SEED, sources: {},
+    h0Pair: { phase: 'first', before: H0_BEFORE, rules: H0_RULES, protocol: H0_PROTOCOL } };
+  assert.throws(() => validateDPlan(plan), /pair_scenes/);
+  assert.throws(() => validateDPlan({ ...plan, seed: 1 }), /pair_shape/);
+  await assert.rejects(buildDRequest(scene, 'H0-before'), /pair_required/);
+  const current = (await buildDRequest(scene, 'H0')).messages;
+  const line = V41_D_FUNCTION_LINES[2];
+  const oldLine = line + '「作業の主導」は今の作業を誰が進めているかの認定です。「移行の依頼」の依頼者と、任された後に作業を進める人は別です。「作業の主導」に「移譲」がある場合、相手は次の作業の選択を任せており、次の作業と次の応答はAIが主導します（「認定」は任される前の作業の主導者のままです）。「離れる論点」は相手が明示的に離れるよう求めた範囲で、それ以外の論点を手放す求めではありません。';
+  const old = current.map((m, i) => {
+    if (typeof m.content !== 'string') return m;
+    if (i === 0) return { ...m, content: m.content.replace(line, oldLine) };
+    if (i === current.length - 1) return { ...m, content: m.content.replace('私用行「##見送り', '見送る場合は理由の説明は不要です。私用行「##見送り') };
+    if (i !== current.length - 2) return m;
+    const part = JSON.parse(m.content);
+    part.論点への指示[0].指示 = part.論点への指示[0].指示.replace(V41_HOLD_H0, previousH0);
+    return { ...m, content: JSON.stringify(part) };
+  });
+  assert.equal(isDRequest(old), false);
+  assert.equal(isDRequest(old, 'H0-before'), true);
+  assert.equal(isDRequest(current, 'H0-before'), false);
+  assert.deepEqual(updateBefore(old, '', 'p3'), current);
+  const changed = old.map((m, i) => i !== old.length - 2 ? m : { ...m, content: JSON.stringify({
+    ...JSON.parse(m.content as string), 課題: '別の課題' }) });
+  assert.notDeepEqual(updateBefore(changed, '', 'p3'), current);
+  assert.throws(() => updateBefore(current, '', 'p3'), /pair_common/);
+});
+
+function syntheticPairs(delta: number[], repeats: 3 | 5) {
+  const hashes = new Map<string, string>();
+  const rows: H0Result[] = [];
+  for (const [i, difference] of delta.entries()) for (let repeat = 1; repeat <= repeats; repeat++) {
+    const scene = 'hidden-' + i;
+    for (const method of ['H0-before', 'H0']) {
+      const key = JSON.stringify([scene, method]);
+      const sha = createHash('sha256').update(key).digest('hex');
+      hashes.set(key, sha);
+      const length = 4 + (method === 'H0' ? repeat === 1 ? -difference : difference : 0);
+      rows.push({ scene, method, repeat, requestSha256: sha, publicText: publicSpeech('字'.repeat(length) + '\n##提案 なし') });
+    }
+  }
+  return { rows, hashes };
+}
+
+test('paired measures count public code points and punctuation and extend all scenes once only when the rule applies', () => {
+  assert.deepEqual(countSpeech('  𠮷！\n次?？  '), { characters: 6, sentences: 2, questionMarks: 1, empty: false });
+  assert.deepEqual(countSpeech(publicSpeech('##見送り q_1_0_3')), { characters: 0, sentences: 0, questionMarks: 0, empty: true });
+  for (const [delta, unclear] of [
+    [[1, 1, 1, -1], false], [[-1, -1, -1, 0], false], [[1, 1, -1, -1], true], [[0, 0, 0, 0], true],
+  ] as const) {
+    for (const n of [3, 5] as const) {
+      const { rows, hashes } = syntheticPairs([...delta], n);
+      const stats = measureH0(h0Pairs(rows.reverse(), hashes, n));
+      assert.deepEqual(stats.scenes.map(s => s.medianDifference.characters), delta);
+      assert.equal(stats.unclear, unclear);
+      assert.equal(stats.addTwoPairsPerScene, n === 3 && unclear);
+    }
+  }
+});
+
+test('blind H0 pairs keep only the last three public turns, omit the key and reject a missing, repeated or different request', () => {
+  const { rows, hashes } = syntheticPairs([1, 0, -1, 0], 3);
+  const pairs = h0Pairs(rows, hashes, 3);
+  const turns = () => [...exchange(1, '表示範囲の外'), ...exchange(3, '末尾の発話')];
+  const { key, table } = blindH0(pairs, turns);
+  assert.equal(key.length, 12);
+  assert.equal(table.match(/末尾の発話/gu)?.length, 12);
+  assert.doesNotMatch(table, /表示範囲の外|H0|hidden-|私用|##提案|sha256|repeat/);
+  assert.deepEqual(blindH0([...pairs].reverse(), turns), { key, table });
+  assert.deepEqual(new Set(key.map(k => k.left)), new Set(['H0', 'H0-before']));
+  assert.throws(() => h0Pairs(rows.slice(1), hashes, 3), /pair_results/);
+  assert.throws(() => h0Pairs([...rows.slice(1), rows[1]], hashes, 3), /pair_results/);
+  assert.throws(() => h0Pairs([{ ...rows[0], requestSha256: 'changed' }, ...rows.slice(1)], hashes, 3), /pair_results/);
 });

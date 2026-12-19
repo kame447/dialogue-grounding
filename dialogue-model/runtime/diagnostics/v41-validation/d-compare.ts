@@ -1,11 +1,12 @@
 // D-only comparison runner for v41: utterance generation alone, with A/B/C replayed from saved responses.
-// It compares the hold (P3) instruction methods H0 (provisional default), H1 (function only) and H2 (function plus varied
-// examples), and runs D-only verification scenes (P1/P2/P4/P5/gather/human-led) through the same path.
+// It compares the hold (P3) instructions H0, H1 and H2, or the pre-#31722 D and the current D with identical A/B/C.
+// D-only verification scenes (P1/P2/P4/P5/gather/human-led) use the same path.
 // Nothing here is connected to production. Only the dry run on a mock proxy is approved; live execution needs the parent's order.
 //
 // node dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts --plan <plan.json> <sha256>
 // node dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts --dry-run d-dry-YYYYMMDD-HHMMSS --plan <plan.json> <sha256>
 // node dialogue-model/runtime/diagnostics/v41-validation/d-compare.ts --execute-live d-live-YYYYMMDD-HHMMSS --tree <tree> --plan <plan.json> <sha256>
+// For phase "more" append --first <first-run-directory-name>. No extension is sent automatically.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ import type { ObservationInput, ObservationMemo } from '../../observation/contra
 import type { Attention } from '../../jev-strategy-trial/attention.ts';
 import type { TrialMemory } from '../../jev-strategy-trial/memory.ts';
 import { directiveIssues, readTrialGeneration } from '../../jev-strategy-trial/generation.ts';
-import type { TrialTurnPorts } from '../../jev-strategy-trial/turn.ts';
+import type { TrialTurnPorts, TrialTurnState } from '../../jev-strategy-trial/turn.ts';
 import { V41_PARTICIPANT_INSTRUCTIONS, type V41HoldVariant } from '../../jev-strategy-trial/v41-instructions.ts';
 import type { RequestMessage, PublicTurn } from '../../v26/contract.ts';
 import { v26Events, v26PublicTurns } from '../../v26/state.ts';
@@ -27,9 +28,12 @@ import { publicPrefix } from './b-real-cases.ts';
 import { mechanismBoard } from '../v40-vision-validation/cases.ts';
 import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError, type ValidationProxy } from '../v40-vision-validation/transport.ts';
 import { v41CallOptions, visible } from './pair.ts';
-import { harness, task } from './runtime.ts';
+import { harness, task, v41SceneState } from './runtime.ts';
+import { beforeSystem, checkH0Sources, loadBefore, updateBefore, validateH0Pair, type H0Pair } from './d-h0-pair.ts';
+import { H0_PREVIOUS_PLAN } from './d-h0-selection.ts';
+import { blindH0, h0Pairs, measureH0, type H0Result } from './d-h0-measures.ts';
 
-export type DMethod = 'H0' | V41HoldVariant;
+export type DMethod = 'H0' | V41HoldVariant | 'H0-before';
 /**
  * A real dialogue record kept in the private area (never in the repository). The same checks as the B real cases: the file's
  * SHA-256, the record ID, and the SHA-256 of the restored AI-side PNG (required before any live call).
@@ -37,7 +41,7 @@ export type DMethod = 'H0' | V41HoldVariant;
 export type DSource = { path: string; sha256: string; trialIndex: number | null; recordId: string; board: 'restore_v41' | 'scatter_v2'; boardSha256?: string };
 export type DScene = {
   id: string;
-  /** p3: compared across methods and shown to the researcher blind. verify: D-only behaviour scene, H0 only. */
+  /** p3: shown blind. verify: D-only behaviour scene, H0 (both versions for a paired check). */
   group: 'p3' | 'verify';
   methods: DMethod[];
   /** bypass-enabled executes C's choice as saved. repair-first applies the condition manipulation. */
@@ -50,6 +54,8 @@ export type DScene = {
   cutoff?: number;
   previousAttention: Attention | null;
   prior: TrialMemory;
+  /** Reconstructed A work records, separate from the destination or an attempt to revisit it. */
+  workHistory?: TrialTurnState['workHistory'];
   /** Raw A, B and C replies as saved. Replayed, never re-requested. */
   saved: { recognition: string; evaluation?: string; selection?: string };
   /** verify scenes: the executed action kinds this scene must produce, in order. */
@@ -60,20 +66,25 @@ export type DScene = {
   requestSha256?: Partial<Record<DMethod, string>>;
 };
 export type DLimits = Readonly<{ calls: number; input: number; output: number; timeoutMs: number; outputReserve: number }>;
-export type DPlan = { version: 'v41_d_compare_v1'; model: string; limits: DLimits; seed: number; scenes: DScene[]; sources?: Record<string, DSource> };
+export type DPlan = { version: 'v41_d_compare_v1'; model: string; limits: DLimits; seed: number; scenes: DScene[];
+  sources?: Record<string, DSource>; h0Pair?: H0Pair };
 export const D_MODEL = 'gpt-6.1-terra';
 /** No verifiable unit price for the pinned Terra model is recorded in this repository. */
 export const D_PRICE = 'unknown';
 export const dPrivateRoot = join(homedir(), 'Research/dialogue-grounding/private-runs/v41-d-generation-20261219/runs');
+const outputRoot = (plan: DPlan) => plan.h0Pair
+  ? join(homedir(), 'Research/dialogue-grounding/private-runs/v41-integration-20261220/runs') : dPrivateRoot;
 
 function stop(code: string): never { throw new ValidationTransportError(code); }
 const sha256 = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
 export const requestSha256 = (messages: readonly unknown[]) => sha256(JSON.stringify(messages));
 
 /** Only D may be sent: D's fixed common instruction first, and exactly the AI's own image. */
-export function isDRequest(messages: readonly RequestMessage[]): boolean {
+export function isDRequest(messages: readonly RequestMessage[], method: DMethod = 'H0'): boolean {
   const images = messages.flatMap(m => typeof m.content === 'string' ? [] : m.content.filter(p => p.type === 'image_url'));
-  return messages[0]?.role === 'system' && messages[0].content === V41_PARTICIPANT_INSTRUCTIONS && images.length === 1;
+  const system = messages[0]?.content;
+  return messages[0]?.role === 'system' && typeof system === 'string' && images.length === 1 &&
+    (method === 'H0-before' ? beforeSystem(system) : system === V41_PARTICIPANT_INSTRUCTIONS);
 }
 
 const SCENE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
@@ -101,14 +112,15 @@ export function validateDPlan(plan: DPlan): void {
     const turnsOk = s.source === undefined ? Array.isArray(s.publicTurns) && s.publicTurns.length > 0 && s.cutoff === undefined
       : s.publicTurns === undefined && Object.hasOwn(sources, s.source) && Number.isSafeInteger(s.cutoff) && s.cutoff! >= 1;
     const bad = !turnsOk || ids.has(s.id) || !['p3', 'verify'].includes(s.group) || !Array.isArray(s.methods) || !s.methods.length ||
-      s.methods.some(m => !['H0', 'H1', 'H2'].includes(m)) || new Set(s.methods).size !== s.methods.length ||
+      s.methods.some(m => !['H0', 'H1', 'H2'].includes(m) && !(plan.h0Pair && m === 'H0-before')) || new Set(s.methods).size !== s.methods.length ||
       !Number.isSafeInteger(s.repeats) || s.repeats < 1 ||
-      (s.group === 'verify' && (s.methods.length !== 1 || s.methods[0] !== 'H0' || !Array.isArray(s.expectActions) ||
+      (s.group === 'verify' && (!plan.h0Pair && (s.methods.length !== 1 || s.methods[0] !== 'H0') || !Array.isArray(s.expectActions) ||
         !s.expectActions.every(a => typeof a === 'string'))) ||
       (s.failureStage !== undefined && (s.group !== 'verify' || !['recognition', 'evaluation', 'selection'].includes(s.failureStage)));
     if (bad) stop('plan_scene:' + s.id);
     ids.add(s.id);
   }
+  if (plan.h0Pair) validateH0Pair(plan, plan.h0Pair);
 }
 
 export function loadDPlan(path: string, planSha256: string): DPlan {
@@ -163,7 +175,9 @@ export function sceneMaterial(scene: DScene, sources?: ReadonlyMap<string, DSour
 }
 
 /** Rebuild the D request of one scene and method from the saved A/B/C replies. No network and no model call. */
-export async function buildDRequest(scene: DScene, method: DMethod, sources?: ReadonlyMap<string, DSourceMaterial>) {
+export async function buildDRequest(scene: DScene, method: DMethod, sources?: ReadonlyMap<string, DSourceMaterial>,
+  before?: Awaited<ReturnType<typeof loadBefore>>) {
+  if (method === 'H0-before') stop('pair_required');
   const { board, publicTurns } = sceneMaterial(scene, sources);
   const image = board.own.ownImage!;
   const url = 'data:' + image.mimeType + ';base64,' + image.base64;
@@ -179,9 +193,20 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
     async generate({ messages }) { captured = messages; return 'mock'; },
     ...(method !== 'H0' && { v41HoldVariant: method }),
   };
-  const turns = harness('v41', D_MODEL, board)(ports);
-  const prepared = await turns.prepareTurn({ task, publicTurns, prior: structuredClone(scene.prior),
-    previousAttention: scene.previousAttention });
+  // A synthetic checkpoint requires one validated region per anchor. Older scatter records have no observation notes.
+  // Record their absence explicitly. No synthetic descriptions, rotation memories or parts are inferred.
+  const observationMemo = scene.workHistory !== undefined && !board.observationMemo.figures.length
+    ? { observedAt: board.observationMemo.observedAt, figures: board.own.ownAnchors.map(({ id, bbox }) => ({
+      id, region: bbox, holistic: [], analytic: { shapes: [], composition: '観察記録なし', relations: [] },
+      unknowns: [], reobservations: [],
+    })) } : board.observationMemo;
+  const turns = harness('v41', D_MODEL, { own: board.own, observationMemo })(ports);
+  const memory = structuredClone(scene.prior);
+  const previous = scene.workHistory === undefined ? { prior: memory, previousAttention: scene.previousAttention } : {
+    priorState: v41SceneState(D_MODEL, observationMemo, { memory, attention: scene.previousAttention,
+      turn: [...publicTurns].reverse().find(t => t.speaker === 'ai')?.turn ?? 0, workHistory: scene.workHistory }),
+  };
+  const prepared = await turns.prepareTurn({ task, publicTurns, ...previous });
   const visual = prepared.visualDecision;
   if (!visual) stop('no_visual_decision');
   const { projection } = await turns.stages.generateStagedTurn(prepared, visual.selected, scene.strategy);
@@ -195,10 +220,19 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
   const stages = { recognition: trace.status, evaluation: trace.evaluation?.status ?? 'not_called', selection: trace.selection.status };
   const selectionHold = trace.selection.status === 'ok' && trace.selection.handling.some(h => h.action === 'hold');
   const context = prepared.generationContext;
+  // The old D must accept the very same generation context and execution. No older decision code or adaptation.
+  const beforeMessages = before?.capture(context, execution).messages;
+  if (beforeMessages) {
+    visible('generation', beforeMessages, scene.id, url);
+    if (!isDRequest(beforeMessages, 'H0-before')) stop('stage_refused');
+  }
+  const offeredHold = 'candidates' in trace.selection && trace.selection.candidates?.handling.some(h =>
+    h.gap === 'undetermined' && h.actions.includes('hold') && trace.selection.handling.some(c => c.id === h.id && c.action === 'hold'));
   const rows = directiveIssues(execution, context);
   const holds = execution.issues.filter(i => i.action.kind === 'hold');
   const arrival = execution.arrival?.kind === 'issue' ? execution.arrival : null;
-  return { messages: captured, replayed, actions: execution.issues.map(i => i.action.kind), root: execution.root.kind, stages, selectionHold,
+  return { messages: captured, beforeMessages, replayed, actions: execution.issues.map(i => i.action.kind), root: execution.root.kind, stages,
+    selectionHold, offeredHold,
     executedAiHold: [...holds, ...(arrival?.issue.action.kind === 'hold' ? [arrival.issue] : [])].some(i => i.action.kind === 'hold' && i.action.origin.kind === 'ai'),
     humanHold: [...holds, ...(arrival?.issue.action.kind === 'hold' ? [arrival.issue] : [])].some(i => i.action.kind === 'hold' && i.action.origin.kind === 'human'),
     holdRows: rows.flatMap((issue, index) => issue.action.kind === 'hold' ? [index] : []),
@@ -281,18 +315,24 @@ export function leakFindings(messages: readonly RequestMessage[], scene: DScene,
 
 export async function prepareDPlan(plan: DPlan, frozen = false) {
   validateDPlan(plan);
-  const sources = loadDSources(plan, frozen);
+  const sources = loadDSources(plan, frozen || !!plan.h0Pair);
+  const controls = plan.h0Pair ? checkH0Sources(plan, loadDPlan(join(dPrivateRoot, 'plan-live-2.json'), H0_PREVIOUS_PLAN), sources) : undefined;
+  const before = plan.h0Pair ? await loadBefore() : undefined;
   const jobs: Job[] = [];
+  const offset = plan.h0Pair?.phase === 'more' ? 3 : 0;
   for (let repeat = 1; repeat <= Math.max(...plan.scenes.map(s => s.repeats)); repeat++)
-    for (const scene of plan.scenes) if (repeat <= scene.repeats) for (const method of scene.methods) jobs.push({ scene, method, repeat });
+    for (const scene of plan.scenes) if (repeat <= scene.repeats) for (const method of scene.methods) jobs.push({ scene, method, repeat: repeat + offset });
   if (jobs.length > plan.limits.calls) stop('plan_budget');
   const requests = new Map<string, { messages: readonly RequestMessage[]; sha256: string; chars: number; textChars: number; imageChars: number;
     boardSha256: string; actions: string[]; root: string }>();
   for (const scene of plan.scenes) {
     const built: Record<string, Awaited<ReturnType<typeof buildDRequest>>> = {};
     const material = sceneMaterial(scene, sources);
+    const shared = before && await buildDRequest(scene, 'H0', sources, before);
     for (const method of scene.methods) {
-      const row = built[method] = await buildDRequest(scene, method, sources);
+      const row = built[method] = shared
+        ? method === 'H0-before' ? { ...shared, messages: shared.beforeMessages! } : shared
+        : await buildDRequest(scene, method, sources);
       const leaks = leakFindings(row.messages, scene, plan, material.later, material.publicTurns.map(t => t.text));
       if (leaks.length) stop('leak:' + scene.id + ':' + method + ':' + leaks.join(','));
       // Every replayed stage must have completed, unless the scene says that stage is meant to fail. A missing or unusable saved reply is not a normal scene.
@@ -301,6 +341,7 @@ export async function prepareDPlan(plan: DPlan, frozen = false) {
         if (stage === scene.failureStage ? status === 'ok' : status !== 'ok' && status !== 'not_called') stop('stage_' + (stage === scene.failureStage ? 'not_failed:' : 'failed:') + scene.id + ':' + stage);
       }
       const sha = requestSha256(row.messages);
+      if (method === 'H0-before' && scene.group === 'verify' && controls?.get(scene.id) !== sha) stop('control_hash:' + scene.id);
       const pinned = scene.requestSha256?.[method];
       if (pinned === undefined ? frozen : pinned !== sha) stop('request_hash:' + scene.id + ':' + method);
       const textChars = textOf(row.messages).length, chars = JSON.stringify(row.messages).length;
@@ -310,8 +351,13 @@ export async function prepareDPlan(plan: DPlan, frozen = false) {
         boardSha256: material.boardSha256, actions: row.actions, root: row.root });
     }
     const [first, ...rest] = scene.methods.map(m => built[m]);
-    // Same dialogue, same replayed A/B/C, same executed plan; only the hold rows' instruction text may differ.
-    if (rest.some(r => withoutHoldInstructions(r.messages, r) !== withoutHoldInstructions(first.messages, first) ||
+    if (before) {
+      const adjusted = updateBefore(first.messages, before.revisit, scene.group);
+      if (JSON.stringify(adjusted) !== JSON.stringify(built.H0.messages)) stop('pair_material:' + scene.id);
+      if (scene.group === 'p3' && (!first.offeredHold || first.actions.length !== 1 || first.root !== 'stay' ||
+          Object.values(first.stages).some(status => status !== 'ok'))) stop('pair_hold:' + scene.id);
+      if (scene.group === 'verify' && first.root !== 'revisit') stop('pair_revisit:' + scene.id);
+    } else if (rest.some(r => withoutHoldInstructions(r.messages, r) !== withoutHoldInstructions(first.messages, first) ||
         JSON.stringify(r.actions) !== JSON.stringify(first.actions))) stop('methods_differ:' + scene.id);
     if (scene.group === 'p3') {
       // A P3 comparison is about the AI's own hold that C chose and that was executed. A partner-requested hold is not one.
@@ -377,7 +423,7 @@ export async function runDCompare(options: { plan: DPlan; prepared: Awaited<Retu
     if (limits.output - budget.output() < limits.outputReserve) stop('output_budget_next');
     const request = prepared.requests.get(requestKey(job.scene.id, job.method))!;
     // The request is exactly the frozen one. A failure ends the run: nothing is ever sent a second time.
-    if (!isDRequest(request.messages)) stop('stage_refused');
+    if (!isDRequest(request.messages, job.method)) stop('stage_refused');
     // What is about to be sent must be the request that was frozen for this scene and method.
     if (requestSha256(request.messages) !== request.sha256 ||
         prepared.frozen && job.scene.requestSha256?.[job.method] !== request.sha256) stop('request_hash:' + job.scene.id + ':' + job.method);
@@ -385,10 +431,13 @@ export async function runDCompare(options: { plan: DPlan; prepared: Awaited<Retu
     const reply = await send(request.messages);
     log('results.jsonl', { scene: job.scene.id, group: job.scene.group, method: job.method, repeat: job.repeat, requestSha256: request.sha256,
       elapsedMs: Date.now() - started, model: reply.model, finishReason: reply.finishReason, usage: reply.usage, text: reply.text,
+      ...(plan.h0Pair && { serviceTier: reply.serviceTier }),
       publicText: publicSpeech(reply.text), actions: request.actions, root: request.root });
     // Check this response now, the last one included: an unknown usage, a cut-off reply or an overshoot ends the run as incomplete.
     if (reply.usage.inputTokens === null || reply.usage.outputTokens === null || budget.unknown() > 0) stop('unknown_usage');
     if (reply.finishReason === 'length') stop('finish_length');
+    if (plan.h0Pair && (reply.model !== plan.model || reply.finishReason !== 'stop' ||
+        reply.serviceTier.requested !== 'fast' || reply.serviceTier.served !== 'fast')) stop('pair_reply');
     if (budget.input() > limits.input || budget.output() > limits.output) stop('over_budget');
     results.push({ job, text: reply.text });
   }
@@ -406,9 +455,32 @@ export function mockProxy(model = D_MODEL): ValidationProxy {
     } };
 }
 
+/** Match the initial run by mode, model, tree and exact request hashes, and recalculate the predeclared trigger. */
+function initialRows(options: { privateRoot: string; firstDirectory?: string; mode: 'dry-run' | 'live'; tree?: string; plan: DPlan },
+  hashes: ReadonlyMap<string, string>): H0Result[] {
+  const { plan, mode, firstDirectory } = options;
+  if (plan.h0Pair?.phase !== 'more') {
+    if (firstDirectory !== undefined) stop('unexpected_first');
+    return [];
+  }
+  if (!firstDirectory || !/^d-(?:live|dry)-\d{8}-\d{6}$/u.test(firstDirectory)) stop('first_required');
+  const root = join(options.privateRoot, firstDirectory);
+  const summary = JSON.parse(readFileSync(join(root, 'summary.json'), 'utf8'));
+  if (summary.status !== 'complete' || summary.mode !== mode || summary.phase !== 'first' || summary.model !== plan.model ||
+      summary.limits.timeoutMs !== plan.limits.timeoutMs || summary.tree !== options.tree || summary.calls !== 24) stop('first_run');
+  const prior = readFileSync(join(root, 'results.jsonl'), 'utf8').trim().split('\n').map(line => {
+    const row = JSON.parse(line);
+    if (row.model !== plan.model || row.finishReason !== 'stop' || row.serviceTier?.served !== 'fast' ||
+        row.serviceTier?.requested !== 'fast' || row.publicText !== publicSpeech(row.text)) stop('first_reply');
+    return row as H0Result;
+  });
+  if (!measureH0(h0Pairs(prior, hashes, 3)).addTwoPairsPerScene) stop('extension_not_needed');
+  return prior;
+}
+
 /** One run into a new private directory. mode=dry-run uses the mock proxy; mode=live additionally needs the clean reviewed tree. */
 export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan: DPlan; planPath: string; planSha256: string;
-  privateRoot: string; directory: string; tree?: string; proxy?: ValidationProxy }) {
+  privateRoot: string; directory: string; tree?: string; proxy?: ValidationProxy; firstDirectory?: string }) {
   const { mode, plan, privateRoot, directory } = options;
   // The plan that runs is the file whose hash was approved, whoever calls this.
   const approved = loadDPlan(options.planPath, options.planSha256);
@@ -418,6 +490,10 @@ export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan:
         execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) stop('tree');
   }
   const prepared = await prepareDPlan(plan, mode === 'live');
+  const hashes = new Map([...prepared.requests].map(([k, r]) => [k, r.sha256]));
+  const prior = initialRows(options, hashes);
+  const pairedRun = plan.h0Pair ? { ...plan.h0Pair, seed: plan.seed, tree: options.tree, firstDirectory: options.firstDirectory,
+    ...(mode === 'live' && { commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() }) } : undefined;
   mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
   if (realpathSync(privateRoot) !== privateRoot) stop('private_directory');
   const root = join(privateRoot, directory);
@@ -426,6 +502,7 @@ export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan:
     writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
   const log: Log = (file, row) => appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
   log('requests.jsonl', { mode, plan: { path: options.planPath, sha256: options.planSha256 }, limits: plan.limits, price: D_PRICE, fixedOutputReserve: plan.limits.outputReserve,
+    pairedRun,
     jobs: prepared.jobs.map(j => ({ scene: j.scene.id, method: j.method, repeat: j.repeat,
       requestSha256: prepared.requests.get(requestKey(j.scene.id, j.method))!.sha256,
       boardSha256: prepared.requests.get(requestKey(j.scene.id, j.method))!.boardSha256 })), estimate: estimateInput(prepared) });
@@ -435,7 +512,8 @@ export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan:
   const started = Date.now();
   const write = (status: string, extra: object = {}) => writeFileSync(join(root, 'summary.json'),
     JSON.stringify({ status, mode, model: remote.model, price: D_PRICE, limits: plan.limits, elapsedMs: Date.now() - started,
-      calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null, ...extra }, null, 2) + '\n', { mode: 0o600 });
+      calls: ledger?.calls ?? 0, usage: ledger?.usage ?? null,
+      ...pairedRun, ...extra }, null, 2) + '\n', { mode: 0o600 });
   try {
     if (remote.model !== plan.model) stop('model');
     ledger = createValidationTransport({ proxy: remote.proxy, expectedModel: remote.model, maxCalls: plan.limits.calls,
@@ -453,9 +531,19 @@ export async function executeDCompare(options: { mode: 'dry-run' | 'live'; plan:
     // A response that is missing from the books never ends as a complete run. (The transport's own stopped flag also marks an
     // ordinary budget reached on the last call, so it is not used here; the per-response checks above cover the overshoot.)
     if (api.usage.unknownUsage) stop('unknown_usage');
-    const { table, key } = blindedTable(results, plan.seed, scene => sceneMaterial(scene, prepared.sources).publicTurns);
-    writeFileSync(join(root, 'researcher-table.md'), table, { flag: 'wx', mode: 0o600 });
-    writeFileSync(join(root, 'key.json'), JSON.stringify(key, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    const saveTable = ({ table, key }: { table: string; key: unknown }) => {
+      writeFileSync(join(root, 'researcher-table.md'), table, { flag: 'wx', mode: 0o600 });
+      writeFileSync(join(root, 'key.json'), JSON.stringify(key, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    };
+    const turnsOf = (scene: DScene) => sceneMaterial(scene, prepared.sources).publicTurns;
+    if (!plan.h0Pair) saveTable(blindedTable(results, plan.seed, turnsOf));
+    else if (plan.h0Pair.phase !== 'checks') {
+      const rows = results.map(({ job, text }) => ({ scene: job.scene.id, method: job.method, repeat: job.repeat,
+        publicText: publicSpeech(text), requestSha256: hashes.get(requestKey(job.scene.id, job.method))! }));
+      const pairs = h0Pairs([...prior, ...rows], hashes, prior.length ? 5 : 3);
+      saveTable(blindH0(pairs, id => turnsOf(plan.scenes.find(s => s.id === id)!)));
+      writeFileSync(join(root, 'metrics.json'), JSON.stringify({ mode, ...measureH0(pairs) }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    }
     write('complete', { jobs: prepared.jobs.length });
     return { status: 'complete' as const, calls: api.calls, usage: api.usage, root };
   } catch (error) {
@@ -477,16 +565,18 @@ async function main(args: string[]) {
         boardSha256: r.boardSha256, actions: r.actions, root: r.root })) }));
     return;
   }
+  const firstDirectory = args.at(-2) === '--first' ? args.at(-1) : undefined;
+  if (firstDirectory !== undefined) args = args.slice(0, -2);
   if (args.length === 5 && args[0] === '--dry-run' && /^d-dry-\d{8}-\d{6}$/u.test(args[1]) && args[2] === '--plan') {
     const plan = loadDPlan(args[3], sha(args[4]));
-    console.log(JSON.stringify(await executeDCompare({ mode: 'dry-run', plan, planPath: args[3], planSha256: args[4], privateRoot: dPrivateRoot, directory: args[1] })));
+    console.log(JSON.stringify(await executeDCompare({ mode: 'dry-run', plan, planPath: args[3], planSha256: args[4], privateRoot: outputRoot(plan), directory: args[1], firstDirectory })));
     return;
   }
   const [mode, directory, treeFlag, tree, planFlag, planPath, planSha256] = args;
   if (args.length !== 7 || mode !== '--execute-live' || !/^d-live-\d{8}-\d{6}$/u.test(directory) || treeFlag !== '--tree' ||
       !/^[0-9a-f]{40}$/u.test(tree) || planFlag !== '--plan') stop('explicit_mode');
   const plan = loadDPlan(planPath, sha(planSha256));
-  console.log(JSON.stringify(await executeDCompare({ mode: 'live', plan, planPath, planSha256, privateRoot: dPrivateRoot, directory, tree })));
+  console.log(JSON.stringify(await executeDCompare({ mode: 'live', plan, planPath, planSha256, privateRoot: outputRoot(plan), directory, tree, firstDirectory })));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

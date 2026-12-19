@@ -15,7 +15,7 @@ import type { InputBudgetReport } from "./input-budget.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38SeverityReason } from "./severity-v38.ts";
 import type { TrialMemory } from "./memory.ts";
-import type { V41GapKind, V41Handover, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
+import type { V41FigurePass, V41GapKind, V41Handover, V41Initiative, V41SavedRecognition, VisualDecision } from "./visual-contract.ts";
 import { V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_PARTICIPANT_INSTRUCTIONS,
   V41_HOLD_H0, V41_HOLD_VARIANTS, V41_REPAIR_DIRECTIVE, V41_REVISIT_AFTER_CARRY_APPROACH, V41_REVISIT_APPROACH, type V41HoldVariant } from "./v41-instructions.ts";
 
@@ -116,6 +116,8 @@ export type V41GenerationInput = Readonly<{
   initiative?: V41Initiative;
   /** The hand-over of the next step ("次お願い") that A recognized and C kept. It is not C's choice or candidate. */
   handover?: V41Handover;
+  /** A's whole-figure leave can be separate from the request to choose the next work. */
+  figurePass?: V41FigurePass;
 }>;
 
 /** Take only A's recognition, A's initiative and the saved recognitions. Nothing of B or C is read. */
@@ -129,7 +131,8 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
   }
   const past: Record<string, V41SavedRecognition> = {};
   for (const issue of prior.issues) if (issue.latestRecognition) past[issue.id] = issue.latestRecognition;
-  return { current, past, ...(trace.initiative && { initiative: trace.initiative }), ...(trace.handover && { handover: trace.handover }) };
+  return { current, past, ...(trace.initiative && { initiative: trace.initiative }), ...(trace.handover && { handover: trace.handover }),
+    ...(trace.figurePass && { figurePass: trace.figurePass }) };
 }
 
 /**
@@ -589,6 +592,7 @@ export function captureGeneration(
     return rows.map(row => ({ ...row, ...(extra && "指示" in row && { 指示: String(row.指示) + "\n" + extra }),
       ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }) }));
   };
+  const figurePass = v41Input?.figurePass;
   const v41Direction = (() => {
     const direction = execution.requestDirection;
     if (!v41 || direction.kind !== "advance" && direction.kind !== "close") return undefined;
@@ -596,6 +600,7 @@ export function captureGeneration(
     if (direction.kind === "close") return { 依頼者: "相手", 求め: "課題を終えたいという相手の意向", 公開根拠: quote };
     const work = direction.requestedWork;
     return { 依頼者: "相手", 公開根拠: quote,
+      ...(figurePass && { 離れる図形: { 対象: figurePass.figures, 公開根拠: evidence.quotes[figurePass.quoteId] } }),
       求め: work.kind === "delegate_to_ai" ? "次の作業の選択をAIに任せる（任された後の作業はAIが主導する）"
         : work.kind === "human_selects_next" ? "次の作業は相手が自分で選ぶ（相手が主導する）"
         : work.kind === "specified" ? "相手が次の作業を指定した（行き先は「次の作業」を参照）"
@@ -610,7 +615,9 @@ export function captureGeneration(
     ...(handover && { 移譲: {
       依頼者: "相手", 移譲後の作業の主導: "AI（次の作業と次の応答はAIが主導する。上の認定は任される前の作業のもの）", 行き先の選択者: "AI",
       移動の求め: { 公開根拠: evidence.quotes[handover.moveRequest.quoteId],
-        範囲: handover.moveRequest.leave.length ? "相手が明示的に離れるよう求めた論点（それ以外の論点を手放す求めではない）"
+        // Both old descriptions limit the request to the listed issues (or none). A whole-figure pass also leaves
+        // the unlisted sub-issues of that figure. Keep the explicit issue list alongside the figure fact above.
+        範囲: figurePass ? undefined : handover.moveRequest.leave.length ? "相手が明示的に離れるよう求めた論点（それ以外の論点を手放す求めではない）"
           : "主導権を任されただけで、今の論点を手放す求めではない",
         ...(handover.moveRequest.leave.length && { 離れる論点: handover.moveRequest.leave.map(id => {
           const subject = execution.issues.find(issue => issue.subject.id === id)?.subject;

@@ -369,7 +369,7 @@ test('two repair pairs without progress never force a movement or override the n
   }
 });
 
-// P4 needs an earlier AI response on the issue: the AI has already tried to work on it here.
+// P4 requires an existing issue. This example also has an earlier repair.
 const answered = createTrialMemory({ newIssues: [{ id: 'ears', figures: [a], point: '耳の形', evidence: [quote(0)],
   gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } }],
   attempts: [{ issueId: 'ears', attempt: { id: 'ears@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] });
@@ -419,13 +419,21 @@ test('G4: with long material, the AI\'s own observation (target, comparison figu
   const fixture = { target: { figures: [b], center: b, comparisonFigures: [a] },
     observations: [{ figureId: b, shapeFacts: [feature], uncertain: [] }, { figureId: a, shapeFacts: ['上に二つの角'], uncertain: [] }] };
   for (const repeat of [800, 1600]) {
-    const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(repeat) + i }));
-    const { generation, payload } = await run({ ...fixture, gaps });
+    // A's short point is no longer a second copy of the discrepancy. Give A an independently long observation.
+    const gaps = [1, 2, 3].map(i => ({ ...gap(), ownView: '輪郭の形'.repeat(repeat) + i, discrepancy: '判断材料'.repeat(repeat) + i }));
+    const { generation, payload } = await run({ ...fixture, gaps, work: { figureId: b, quoteId: quote(0) } });
     assert.equal(generation.inputBudget, undefined);
     assert.ok(JSON.stringify(payload).length > 16_000, `above the former target at ${repeat}`);
     // The audit's counterexample: the field and its features were gone and the report said nothing was missing.
     assert.ok(payload.自側の観察, `自側の観察 is sent at ${repeat}`);
     assert.match(JSON.stringify(payload.自側の観察), new RegExp(feature));
+    assert.match(JSON.stringify(payload.自側の観察), /上に二つの角/);
+    assert.equal(payload.論点への指示.length, gaps.length);
+    for (const [i, row] of payload.論点への指示.entries()) {
+      assert.equal(row.要点, gaps[i].point);
+      assert.equal(row.今回の認定.自分の見え方, gaps[i].ownView);
+      assert.equal(row.今回の認定.違い, gaps[i].discrepancy);
+    }
   }
   // Control: the same turn at ordinary length sends the same field.
   const short = await run({ ...fixture, gaps: [gap()] });

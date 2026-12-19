@@ -3,13 +3,13 @@ import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
 import { applyTrialUpdates, createTrialMemory, lastAiAttempt } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
-import { createTrialTurns, v38DecisionTrace } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
+import { createTrialTurns, v38DecisionTrace, type TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
-import { stagedDecision, evaluation } from './support/v41-staged-decision.ts';
+import { stagedDecision, evaluation, stageRows } from './support/v41-staged-decision.ts';
 
 // v41 D stage 2: behaviour-specific instructions. The selection conditions stay with C; D realizes the executed action.
 const [a, b] = slots;
@@ -31,7 +31,8 @@ const history = (index: number) => exchanges.slice(0, index + 1).flatMap((text, 
 const quote = (index: number) => `q_${index * 2 + 1}_0_${exchanges[index].length}` as const;
 type Row = Record<string, unknown>;
 const gap = (index = 0, kind = 'undetermined', action = 'hold', existingIssueId: string | null = null) => ({
-  existingIssueId, quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: kind,
+  existingIssueId, point: existingIssueId === null ? 'この図形が鳥に見えるか' : null,
+  quoteId: quote(index), figures: [a], correctReferent: false, aspect: 'whole', gap: kind,
   ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [quote(index)],
   action, origin: 'ai', originQuoteId: null });
 const base = { target: { figures: [a], center: a, comparisonFigures: [] }, references: [], observations: [],
@@ -39,7 +40,7 @@ const base = { target: { figures: [a], center: a, comparisonFigures: [] }, refer
 const waiting = createTrialMemory({ newIssues: [{ id: 'legs', figures: [b], point: '足の本数', evidence: [quote(0)] }] });
 const waitingGap = applyTrialUpdates(waiting, { recognitions: [{ issueId: 'legs', turn: 1, gap: 'explicit', status: 'open',
   figures: [b], quoteId: quote(0), evidence: [quote(0)], ownView: '足が二本', partnerView: '足が三本', discrepancy: '足の本数' }] });
-// P4 needs an earlier AI response on the issue.
+// P4 requires an existing issue. This one has an earlier AI response.
 const answered = createTrialMemory({ newIssues: [{ id: 'ears', figures: [a], point: '耳の形', evidence: [quote(0)],
   gap: { origin: 'explicit', quoteId: quote(0), aspect: 'whole' } }],
   attempts: [{ issueId: 'ears', attempt: { id: 'ears@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] });
@@ -50,7 +51,7 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
 async function run(fixture: Row = {}, options: { index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
   respond?: (stage: VisualDecisionRequest['stage'], response: Row) => Row; assess?: Parameters<typeof stagedDecision>[2];
   /** Go through a saved checkpoint (JSON round trip) before generating. */
-  via?: 'checkpoint'; onRequest?: (request: VisualDecisionRequest) => void } = {}) {
+  via?: 'checkpoint'; priorState?: TrialTurnState; onRequest?: (request: VisualDecisionRequest) => void } = {}) {
   const sent: Pick<VisualDecisionRequest, 'messages'>[] = [];
   const runtime = createTrialTurns(trial, {
     participantV41: true,
@@ -63,19 +64,24 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
     async generate({ messages }) { sent.push({ messages }); return '鳥かあ、どうだろう。'; },
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
-  const input = { task: '共同命名', publicTurns: history(options.index ?? 0), prior: options.prior };
+  const input = { task: '共同命名', publicTurns: history(options.index ?? 0), prior: options.prior, priorState: options.priorState };
   const strategy = options.strategy ?? 'bypass-enabled';
   if (options.via) {
     const prepared = await runtime.prepareTurn(input);
     const saved = JSON.parse(JSON.stringify(runtime.stages.checkpointTurn(prepared)));
     const staged = runtime.stages.restoreTurn(saved, input.task, input.publicTurns);
     const generated = await runtime.stages.generateStagedTurn(staged, staged.visualDecision!.selected, strategy);
-    return { execution: generated.projection.execution, request: sent[0], payload: material(sent[0]), memory: generated.state.memory };
+    return { execution: generated.projection.execution, request: sent[0], payload: material(sent[0]), memory: generated.state.memory,
+      state: generated.state, published: generated.published, trace: staged.visualDecision!.trace };
   }
   const result = await runtime.runTurn(input, strategy);
   assert.equal(result.status, 'published');
+  const trace = result.prepared.visualDecision!.trace;
+  assert.equal(trace.status, 'ok', 'the recognition fixture must be valid');
+  assert.notEqual(trace.evaluation?.status, 'unavailable');
+  assert.notEqual(trace.selection.status, 'unavailable');
   return { execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest),
-    memory: result.state.memory,
+    memory: result.state.memory, state: result.state, published: result.published, trace,
     record: v38DecisionTrace(result.selected, result.projection, result.prepared.generationContext) };
 }
 
@@ -124,7 +130,7 @@ test('P4 is carried out whoever leads the work: the partner\'s lead no longer tu
     assert.equal(result.execution.issues[0].action.kind, 'carry');
     assert.match(result.payload.論点への指示[0].指示, /後で戻る予定を宣言する必要はありません/);
     assert.doesNotMatch(JSON.stringify(result.payload), /提案または相談|実際に始めません/);
-    // Only a recognized AI or joint lead is shown; unknown is absent and does not change the instruction.
+    // Every recognized lead is shown; unknown is absent and does not change the instruction.
     assert.equal(result.payload.作業の主導 === undefined, !initiative || initiative.lead === 'unknown');
   }
   // The initiative is still shown as A recognized it, but it no longer changes what D is told to do.
@@ -135,19 +141,28 @@ test('P4 is carried out whoever leads the work: the partner\'s lead no longer tu
   assert.deepEqual(human.payload.論点への指示, unspecified.payload.論点への指示);
 });
 
+// The second exchange adds details about a. A recognizes that work separately from the requested move.
+const workOnA = { figureId: a, quoteId: quote(1) };
 test('an independent P2 and a P2 after P4 are different instructions; a delegated return is carried out even when the partner leads', async () => {
   const movement = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
   const respond = (stage: string, response: Row) => stage === 'selection'
     ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
   const options = { prior: waitingGap, index: 1, respond };
-  const alone = await run({ gaps: [], movement }, options);
+  const alone = await run({ gaps: [], work: workOnA, movement }, options);
   assert.equal(alone.execution.root.kind, 'revisit');
   assert.ok(alone.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH));
   assert.ok(alone.payload.次の作業.指示.endsWith(prompts.V41_GENERATION_LINES.revisit));
-  const led = await run({ gaps: [], movement, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
+  const led = await run({ gaps: [], work: workOnA, movement, initiative: { lead: 'human', quoteIds: [quote(1)] } }, options);
   // The partner delegated the move: the requester and the leader of the work after the hand-over are different people.
   assert.ok(led.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH));
   assert.match(led.payload.移行の依頼.求め, /次の作業の選択をAIに任せる/);
+  const prior = { ...waitingGap, issues: [...waitingGap.issues, ...answered.issues] };
+  const afterCarry = await run({ gaps: [gap(1, 'explicit', 'carry', 'ears')], work: workOnA,
+    movement: { ...stay, kind: 'revisit', issueId: 'legs' } }, { prior, index: 1 });
+  assert.equal(afterCarry.execution.root.kind, 'revisit');
+  assert.equal(afterCarry.execution.issues[0].action.kind, 'carry');
+  assert.equal(afterCarry.payload.次の作業.指示, prompts.V41_REVISIT_AFTER_CARRY_APPROACH + '\n' + prompts.V41_GENERATION_LINES.revisit);
+  assert.deepEqual(afterCarry.payload.次の作業.行き先, alone.payload.次の作業.行き先);
 });
 
 test('the same executed plan gives the same D request in both conditions', async () => {
@@ -193,18 +208,18 @@ const toLegs = (stage: string, response: Row) => stage === 'selection'
 const legsAttempts = (memory: typeof answered) => memory.issues.find(issue => issue.id === 'legs')!.attempts;
 
 test('an AI-chosen return while the partner leads is carried out and recorded as a revisit', async () => {
-  const led = await run({ gaps: [], initiative: { lead: 'human', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
+  const led = await run({ gaps: [], work: workOnA, initiative: { lead: 'human', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
   assert.equal(led.execution.root.kind, 'revisit');
   assert.ok(led.payload.次の作業.指示.startsWith(prompts.V41_REVISIT_APPROACH));
   assert.equal(legsAttempts(led.memory).at(-1)!.kind, 'revisit');
   assert.equal(led.memory.issues.find(issue => issue.id === 'legs')!.proposedMoves, undefined);
   // Without a human lead the same plan is carried out and recorded as a revisit.
-  const executed = await run({ gaps: [], initiative: { lead: 'ai', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
+  const executed = await run({ gaps: [], work: workOnA, initiative: { lead: 'ai', quoteIds: [quote(1)] } }, { prior: settled, index: 1, respond: toLegs });
   assert.equal(legsAttempts(executed.memory).at(-1)!.kind, 'revisit');
 });
 
 // The partner asked for or delegated a move this turn while A still recognizes the partner as leading the present work.
-const asked = (choose: 'ai' | 'none') => ({ gaps: [], movement: { ...stay, kind: 'human', choose, quoteId: quote(1) },
+const asked = (choose: 'ai' | 'none') => ({ gaps: [], work: workOnA, movement: { ...stay, kind: 'human', choose, quoteId: quote(1) },
   initiative: { lead: 'human', quoteIds: [quote(1)] } });
 const returnToLegs = (stage: string, response: Row) => stage === 'selection'
   ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response;
@@ -259,37 +274,37 @@ const earlierWork = createTrialMemory({
     { issueId: 'ears', turn: 2, gap: 'explicit', status: 'open', figures: [a], quoteId: quote(0), evidence: [quote(0)], ownView: '耳が丸い', partnerView: '耳が四角い', discrepancy: '耳の形' }],
 });
 const proposalOnLegs = { id: 'proposal_4_1', turn: 4, evidence: [quote(0)], kind: 'carry' as const, destination: { kind: 'figure' as const, figureId: b } };
-async function revisitCandidatesOf(prior: typeof earlierWork) {
-  const seen: string[][] = [];
+async function revisitCandidatesOf(priorState: TrialTurnState) {
+  const seen: string[] = [];
   // The partner hands the next choice to the AI, which is when C may offer a return.
-  await run({ gaps: [], movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } }, { prior, index: 2, onRequest: request => {
-    for (const m of request.messages) {
-      if (typeof m.content !== 'string' || !m.content.startsWith('{')) continue;
-      const part = JSON.parse(m.content);
-      if (request.stage === 'selection' && part.revisitCandidates) seen.push(part.revisitCandidates);
-    }
+  await run({ gaps: [], work: null, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } }, { priorState, index: 2, onRequest: request => {
+    if (request.stage === 'selection') seen.push(...stageRows<string>(request.messages, 'revisitCandidates'));
   } });
-  return JSON.stringify(seen);
+  return seen;
 }
 
 test('F9: a recorded move proposal does not change which issues C may return to', async () => {
-  const without = await revisitCandidatesOf(earlierWork);
-  const withProposal = await revisitCandidatesOf(applyTrialUpdates(earlierWork, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] }));
-  assert.match(without, /legs/);
-  assert.doesNotMatch(without, /ears/);
-  assert.equal(withProposal, without, 'the candidates are the same with and without the proposal');
-  // The audit's counterexample: stored as an attempt, the same proposal makes C offer ears instead of legs.
-  const asAttempt = applyTrialUpdates(earlierWork, { attempts: [{ issueId: 'legs',
+  const { state } = await run({ gaps: [], work: workOnA }, { prior: earlierWork, index: 1 });
+  assert.deepEqual(state.workHistory, [{ turn: 4, figureId: a }]);
+  const without = await revisitCandidatesOf(state);
+  const withProposal = applyTrialUpdates(state.memory, { proposedMoves: [{ issueId: 'legs', move: proposalOnLegs }] });
+  assert.deepEqual(without, ['legs']);
+  assert.deepEqual(await revisitCandidatesOf({ ...state, memory: withProposal }), without);
+  // An attempt on legs at 4 resets its cutoff. Unlike the earlier C, this does not count as work on b for ears.
+  const asAttempt = applyTrialUpdates(state.memory, { attempts: [{ issueId: 'legs',
     attempt: { id: 'legs@4', turn: 4, kind: 'in_progress', evidence: [quote(0)] } }] });
-  const swapped = await revisitCandidatesOf(asAttempt);
-  assert.match(swapped, /ears/);
-  assert.notEqual(swapped, without);
+  assert.deepEqual(await revisitCandidatesOf({ ...state, memory: asAttempt }), []);
 });
 
-test('F9 control: the same turn recorded as a carry that took place does change the candidates', async () => {
+test('F9 control: a carry attempt alone is not work on another figure; A’s work recognition changes the candidates', async () => {
   const carried = applyTrialUpdates(earlierWork, { attempts: [{ issueId: 'legs',
     attempt: { id: 'legs@4', turn: 4, kind: 'carry', origin: { kind: 'ai' }, evidence: [quote(0)], destination: proposalOnLegs.destination } }] });
-  assert.notEqual(await revisitCandidatesOf(carried), await revisitCandidatesOf(earlierWork));
+  const target = { figures: [b], center: b, comparisonFigures: [] };
+  const unconfirmed = await run({ gaps: [], target, work: null }, { prior: earlierWork, index: 1 });
+  const started = await run({ gaps: [], target, work: { figureId: b, quoteId: quote(1) } }, { prior: earlierWork, index: 1 });
+  assert.deepEqual(await revisitCandidatesOf(unconfirmed.state), []);
+  assert.deepEqual(await revisitCandidatesOf({ ...unconfirmed.state, memory: carried }), []);
+  assert.deepEqual(await revisitCandidatesOf({ ...started.state, memory: carried }), ['ears']);
 });
 
 test('F9: records written before the field existed (no proposedMoves) still work, and a proposal never enters lastAiAttempt', async () => {
@@ -320,6 +335,50 @@ test('D-3: a shown move is marked unconfirmed on the execution record, under eve
   // No move at all: the field is absent.
   const stayed = await run({ gaps: [] }, { index: 1 });
   assert.equal(stayed.record!.execution.moveEstablishment, undefined);
+});
+
+test('D-3: the executed P4 destination is specific to the chosen aspect or another figure, and disappears when P4 is refused', async () => {
+  const options = { prior: answered, index: 1 };
+  const aspect = { ...stay, kind: 'advance', figureId: a, aspect: 'orientation' };
+  for (const movement of [aspect, advance]) {
+    const fixture = { gaps: [gap(1, 'explicit', 'carry', 'ears')], movement, work: workOnA };
+    const took = await run(fixture, { ...options, strategy: 'bypass-enabled' });
+    const refused = await run(fixture, { ...options, strategy: 'repair-first' });
+    assert.deepEqual(took.record!.plan, refused.record!.plan);
+    assert.equal(took.record!.execution.moveEstablishment, 'unconfirmed');
+    assert.equal(took.execution.root.kind, 'advance');
+    assert.equal(took.payload.論点への指示[0].要点, '耳の形');
+    assert.ok(took.payload.論点への指示[0].指示.endsWith(prompts.V41_GENERATION_LINES.carry));
+    const dest = took.payload.次の作業.行き先;
+    if (movement === aspect) {
+      assert.deepEqual(dest, { kind: 'aspect', figure: a, description: '図形 ' + a + ' の別の観点（位置・向き）' });
+      assert.match(took.payload.論点への指示[0].指示, /判断を確定しないまま別の図形や論点に取り組んでください/);
+    } else {
+      assert.deepEqual(dest, { kind: 'ai_choice', 候補: slots.filter(id => id !== a) });
+      assert.match(took.payload.次の作業.指示, /候補の未命名図形から自分で一つ選び/);
+    }
+    assert.equal(refused.record!.execution.moveEstablishment, undefined);
+    assert.equal(refused.execution.root.kind, 'stay');
+    assert.equal(refused.execution.issues[0].action.kind, 'repair_now');
+    assert.equal(refused.payload.次の作業, undefined);
+    assert.ok(refused.payload.論点への指示[0].指示.startsWith(prompts.V41_REPAIR_DIRECTIVE));
+  }
+});
+
+test('D-3: a delegated P2 is recorded as a revisit with establishment still open in both conditions', async () => {
+  const options = { prior: waitingGap, index: 1, respond: returnToLegs };
+  const bypass = await run(asked('ai'), { ...options, strategy: 'bypass-enabled' });
+  const repair = await run(asked('ai'), { ...options, strategy: 'repair-first' });
+  assert.deepEqual(bypass.request.messages, repair.request.messages);
+  for (const row of [bypass, repair]) {
+    assert.equal(row.record!.plan.movement, 'revisit');
+    assert.equal(row.record!.execution.movement, 'revisit');
+    assert.equal(row.record!.execution.destinationIssueId, 'legs');
+    assert.equal(row.record!.execution.moveEstablishment, 'unconfirmed');
+    assert.deepEqual(row.published, { turn: 4, speaker: 'ai', text: '鳥かあ、どうだろう。' });
+    assert.equal(legsAttempts(row.memory).at(-1)!.kind, 'revisit');
+    assert.deepEqual(row.state.workHistory, [{ turn: 4, figureId: a }]);
+  }
 });
 
 // ---- Fix round 6 (researcher decision #31722): the adopted H0 text, and the duplicated D instructions (K1–K5) ---------------
