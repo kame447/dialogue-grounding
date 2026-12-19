@@ -47,12 +47,14 @@ const withLegs = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', 
   attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] }),
 { recognitions: [recognized('legs', [b]), recognized('tip', [a])] });
 
-function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index)) {
+type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
+function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index), previousAttention: Focus = null) {
   return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns, own, observationMemo,
-    prior, previousAttention: null }).decode(JSON.stringify({ ...base, ...fixture }));
+    prior, previousAttention }).decode(JSON.stringify({ ...base, ...fixture }));
 }
-function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1)) {
-  const B = prepare(prior, fixture, 1, turns).evaluation!;
+function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1),
+  focus: Focus = null) {
+  const B = prepare(prior, fixture, 1, turns, focus).evaluation!;
   const allowed = new Map(stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
   const evaluations = stageRows<string>(B.request.messages, 'evaluate').map(id => {
     const row = { id, ...evaluation, ...assess(id) };
@@ -367,6 +369,48 @@ test('handover: an explicit leave keeps the partner move; issues without a consi
     { ...trace, candidates: { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['legs'] } } }]) {
     assert.equal(heldOnlySkip(broken, false), false);
   }
+});
+
+// Researcher #31613: a partner who passes the figure under work for another figure leaves all its undecided sub-issues.
+test('figure pass (#31613): every undecided sub-issue of the passed figure is held; a handover alone or a leave within the figure is not a pass', () => {
+  const onA: Focus = { mode: 'single', figures: [a], center: a };
+  const toC = { ...stay, kind: 'human', figureId: c, quoteId: quote(1) };
+  // A destination the partner named on another figure: no per-issue leave is needed. Both sub-issues of a are held, C
+  // has nothing to choose, and the plan keeps the partner's move with the sub-issues still undecided in both conditions.
+  const passGaps = [gap('explicit', 'tip'), gap('undetermined', null, [a])];
+  const B = prepare(answered, { gaps: passGaps, movement: toC }, 1, history(1), onA).evaluation!;
+  const ids = stageRows<string>(B.request.messages, 'evaluate');
+  const allowed = new Map(stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
+  const skipped = B.decode(JSON.stringify({ evaluations: ids.map(id => ({ id, ...evaluation,
+    progress: allowed.get(id)!.progress[0], transition: allowed.get(id)!.transition[0] })) }));
+  assert.equal(skipped.request, null);
+  const trace = skipped.decision.trace.selection as { status: string; decide: readonly string[]; held?: readonly string[] };
+  assert.deepEqual([trace.status, trace.decide, trace.held], ['not_called', [], ids]);
+  const { plan } = skipped.decision.selected;
+  assert.deepEqual([plan.root.kind, plan.issues.map(i => i.action.kind)], ['human', ['in_progress', 'in_progress']]);
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) assert.equal(projectExecution(plan, strategy, plainRepair).changes.length, 0);
+  // An issue on the destination figure is not passed and keeps its normal candidates.
+  const there = stages(answered, { gaps: [...passGaps, gap('explicit', null, [c])], movement: toC }, () => ({}), history(1), onA);
+  assert.deepEqual([there.material.decide.length, there.candidates.handling.map(h => h.actions)], [1, [['repair_now']]]);
+  // Leaving one sub-issue for another aspect of the same figure passes no figure: the other sub-issue stays with C.
+  const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
+  const within = stages(answered, { gaps: [leave, gap('undetermined', null, [a])],
+    movement: { ...toC, figureId: a, aspect: 'orientation' } }, () => ({}), history(1), onA);
+  assert.deepEqual(within.candidates.handling.map(h => h.actions), [['hold', 'gather']]);
+  // A handover with an explicit leave of a sub-issue of a passes a: its other sub-issues are held (no P5 either), and
+  // a's old open issue is not offered as a revisit; another figure's issue is still a P2 target.
+  const withEars = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a]), issue('ears', [a]), issue('legs', [b])],
+    attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] }),
+  { recognitions: [recognized('ears', [a]), recognized('legs', [b]), recognized('tip', [a])] });
+  const handed = stages(withEars, { gaps: [leave, gap('explicit', null, [a])], proposeNamesFor: [a], movement: handedOver },
+    () => ({ namingImpact: 'can_proceed' }));
+  assert.deepEqual([handed.material.decide, handed.candidates], [[], { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['legs'] } }]);
+  const moved = (handed.C.decode(select([], { ...stay, kind: 'revisit', issueId: 'legs' })) as VisualDecision);
+  assert.equal((moved.trace.selection as { held?: readonly string[] }).held?.length, 1);
+  assert.deepEqual(moved.selected.plan.issues.map(i => i.action.kind), ['carry', 'in_progress']);
+  // The same figure's old issue is a P2 target again once nothing passes it (handover alone).
+  const alone = stages(withEars, { gaps: [gap('explicit', 'tip')], movement: handedOver });
+  assert.deepEqual(alone.candidates.movement.revisit, ['ears', 'legs']);
 });
 
 test('re-audit 3 (#31565 item 1): after a partner-led carry and a handover, the AI still chooses the destination', () => {

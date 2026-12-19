@@ -745,6 +745,22 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       : undefined;
     /** The partner explicitly left part of the current work (A's partner-led carries): that move is kept. */
     const explicitLeave = !!handover && handover.moveRequest.leave.length > 0;
+    // v41 (researcher #31613): naming a figure together is the work above its sub-issues (neck, body, ...). A partner who
+    // passes the figure under work and moves to another figure leaves every undecided sub-issue of that figure for now,
+    // without leaving each one. They are held: neither resolved nor an AI P4, so the condition never reaches them. The
+    // passed figures are the figure under work before this turn (when the partner named a destination elsewhere) and the
+    // figures of A's partner-led carries, minus the destination. A handover alone, or leaving one sub-issue for another
+    // aspect of the same figure, passes no figure.
+    const { root } = first.selected.plan;
+    const next = root.kind === 'human' ? root.destination : null;
+    const destinationFigures = !next ? [] : next.kind === 'figure' || next.kind === 'aspect' ? [next.figureId]
+      : next.kind === 'issue' ? prior.issues.find(i => i.id === next.issueId)?.figures ?? [] : [];
+    const passed = !v41 || root.kind !== 'human' ? [] : unique([...destinationFigures.length ? currentFocus : [],
+      ...issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').flatMap(i => i.subject.figures)])
+      .filter(f => !destinationFigures.includes(f));
+    const onPassed = (figureIds: readonly FigureId[]) => figureIds.some(f => passed.includes(f)) &&
+      !figureIds.some(f => destinationFigures.includes(f));
+    const passHeld = decide.filter(id => onPassed(issues.find(i => i.subject.id === id)!.subject.figures));
     const STAY = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
     // Under a handover, a failed or skipped B/C does not move the AI off AI-led issues it has not decided; the handover
     // and the partner's request stay recorded. An explicit leave keeps the partner's move.
@@ -775,7 +791,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const seen = issue.latestRecognition;
       return !touched.has(issue.id) && issueStatus(issue, recognition.namingLedger) === 'open' && issue.resolution === null &&
         !!seen && seen.status === 'open' && (seen.gap === 'explicit' || seen.gap === 'suspected') &&
-        issue.figures.length > 0 && issue.figures.some(f => unnamed.includes(f)) && leftForOtherWork(issue);
+        issue.figures.length > 0 && issue.figures.some(f => unnamed.includes(f)) && leftForOtherWork(issue) &&
+        !onPassed(issue.figures);
     }).map(issue => issue.id);
     // v41: at a settled boundary, a partner already working on an unnamed figure is not cut off. A standalone P2 there
     // may only return to an issue on that figure.
@@ -835,7 +852,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
           : ['repair_now', ...carry ? ['carry' as const] : [], ...practical ? ['practical' as const] : []];
         // The partner's explicit leave keeps the move. An issue outside it stays AI-led with its normal candidates, minus
         // those that contradict the kept move in either condition (waiting now, or an AI carry that waits once refused).
-        const actions = explicitLeave ? normal.filter(a => a === 'practical') : normal;
+        const actions = passHeld.includes(id) ? [] : explicitLeave ? normal.filter(a => a === 'practical') : normal;
         return { id, gap, actions, previousAiHold };
       });
       const offerRevisit = revisitEvaluated;
@@ -866,8 +883,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
 
     function prepareSelection(evaluation?: V41EvaluationTrace): PreparedVisualSelection {
       const built = v41 && evaluation?.status === 'ok' ? candidatesFor(evaluation.evaluations) : null;
-      // An issue with no candidate consistent with a kept partner move is held until the researcher decides how the two
-      // coexist: it stays neutral, is recorded as held (not a model failure), and C is not asked about it.
+      // A sub-issue of a figure the partner passed, and an issue with no candidate consistent with a kept partner move, is
+      // held: it stays neutral, is recorded as held (not a model failure), and C is not asked about it.
       const held = built ? built.handling.filter(h => !h.actions.length).map(h => h.id) : [];
       const candidates = built && { ...built, handling: built.handling.filter(h => h.actions.length) };
       const chosen = decide.filter(id => !held.includes(id));
