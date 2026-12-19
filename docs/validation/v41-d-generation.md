@@ -146,7 +146,7 @@
 
 ### 修正第4回の検証
 
-- 各コミットの試験は、旧コードに戻すと失敗し、修正後に通ることを確認した（D-1：8件、D-2：1件。残る1件は A の許可を維持する対照、D-3：4件）。
+- 各コミットの試験は、旧コードに戻すと失敗し、修正後に通ることを確認した（D-1：8件、D-2：2件〔F1 の書き換え後の期待を含む。A の許可を維持する対照の1件は旧コードでも通る〕、D-3：4件）。
 - v39・v40 の試験（`tests/v39*`・`tests/v40*`）179 件は、各コミットで pass。
 - 失敗経路 fixture は最後に一度だけ再取得した（`failure-path-v41d-cdec04be`、baseCommit `cdec04be…`）。
 - 全件回帰（Node 24、全ファイル明示、`nice -n 10`、`--test-concurrency=3`）：**7570 件、pass 7550、fail 0、skipped 12**。ログ上の「failing tests」見出しは、研究者の判断待ちの既存の todo 1 件（`issue203-question-grounding-acceptance`）。
