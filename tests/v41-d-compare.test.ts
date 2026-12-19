@@ -16,10 +16,14 @@ import { V41_HOLD_H1, V41_HOLD_H2, V41_GENERATION_LINES } from '../dialogue-mode
 const focus = VALIDATION_SLOTS[1];
 
 /** Record mock A/B/C replies for a scene, the way saved real replies would be stored. */
-async function record(id: string, action: string, source = 'ordinary-question'): Promise<DScene> {
+async function record(id: string, action: string, source = 'ordinary-question', pad = 0): Promise<DScene> {
   const base = validationScenes().find(s => s.id === source)!;
+  // pad > 0: that many long utterances come first and the scene's own turns keep their order (turn numbers shift).
+  const filler = Array.from({ length: pad }, (_, i) => ({ turn: i + 1, speaker: (i % 2 === 0 ? 'human' : 'ai') as 'human' | 'ai',
+    text: `前置きの発話${i}：` + 'この図形の見え方について、細かい点まで順に話してきました。'.repeat(40) }));
+  const shifted = base.publicTurns.map(t => ({ ...t, turn: t.turn + pad }));
   const scene: DScene = { id, group: 'p3', methods: ['H0', 'H1', 'H2'], strategy: 'bypass-enabled', repeats: 2,
-    publicTurns: structuredClone([...base.publicTurns]), previousAttention: base.previousAttention, prior: structuredClone(base.prior), saved: { recognition: '' } };
+    publicTurns: structuredClone([...filler, ...shifted]), previousAttention: base.previousAttention, prior: structuredClone(base.prior), saved: { recognition: '' } };
   const saved: DScene['saved'] = { recognition: '' };
   const turn = scene.publicTurns!.at(-1)!;
   const recognition = recognize(focus, turn, true);
@@ -475,4 +479,29 @@ test('the input estimate and the per-request board hash are reported, and a sour
   const requests = JSON.parse(readFileSync(join(outcome.root, 'requests.jsonl'), 'utf8').trim());
   assert.ok(requests.jobs.every((j: { boardSha256: string }) => j.boardSha256 === boardSha256));
   assert.equal(requests.estimate.calls, 3);
+});
+
+// E2 (audit R5, long P3 scene). Since v41 sends everything in full, a real scene's material is split into path-addressed
+// fragments, and where a fragment ends depends on the text length. The methods may still differ only in the hold rows'
+// instruction text, and the check is not weakened: it compares the rebuilt material, and a difference elsewhere still stops.
+test('E2: a long scene split into fragments is compared after it is rebuilt; only the hold instruction may differ', async () => {
+  const scene = await record('p3-long', 'hold', 'ordinary-question', 26);
+  const [h0, h1, h2] = await Promise.all((['H0', 'H1', 'H2'] as DMethod[]).map(m => buildDRequest(scene, m)));
+  const fragments = (messages: readonly { role: string; content: unknown }[]) => messages.filter(m => m.role === 'system' && String(m.content).startsWith('{"path"')).length;
+  assert.ok(fragments(h0.messages) > 1, 'the material is split into fragments');
+  assert.equal(h0.messages.length > 4, true);
+  assert.equal(withoutIssueInstructions(h0.messages), withoutIssueInstructions(h1.messages));
+  assert.equal(withoutIssueInstructions(h0.messages), withoutIssueInstructions(h2.messages));
+  const hold = { holdRows: [0], arrivalHold: null } as const;
+  assert.equal(withoutHoldInstructions(h0.messages, hold), withoutHoldInstructions(h1.messages, hold));
+  assert.equal(withoutHoldInstructions(h0.messages, hold), withoutHoldInstructions(h2.messages, hold));
+  assert.notEqual(requestSha256(h0.messages), requestSha256(h1.messages));
+  // Not weakened: a method that changed anything besides the hold instruction would differ. Here the history text differs.
+  const altered = h1.messages.map(m => typeof m.content === 'string' && m.content.startsWith('{"path"') && m.content.includes('前置きの発話3')
+    ? { ...m, content: m.content.replace('前置きの発話3', '前置きの発話X') } : m);
+  assert.notEqual(withoutHoldInstructions(h0.messages, hold), withoutHoldInstructions(altered, hold));
+  // The whole plan prepares (it stopped at methods_differ before), and a dry run completes.
+  const prepared = await prepareDPlan(planOf([scene]), false);
+  assert.equal(prepared.jobs.length, 6);
+  assert.equal((await execute(planOf([scene]))).status, 'complete');
 });

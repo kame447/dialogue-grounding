@@ -205,30 +205,55 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
     arrivalHold: arrival?.issue.action.kind === 'hold' ? arrival.dependency : null };
 }
 
+/**
+ * The request's fixed material as one value. A long material is sent as path-addressed fragments (splitTerraFixedMaterial), and
+ * where a fragment ends depends on the text length, so two methods' fragments cannot be compared one by one. Rebuild the whole
+ * material from its fragments in order (strings are joined, array slices concatenated), keep every other message as it is, and
+ * let `edit` blank what a method may change. The rest of the request is compared byte for byte after the rebuild.
+ */
+function normalizedRequest(messages: readonly RequestMessage[], edit: (material: Record<string, unknown>) => void): string {
+  const isFragment = (m: RequestMessage) => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('{"path"');
+  let whole: Record<string, unknown> | null = null;
+  const rows: unknown[] = [];
+  for (const m of messages) {
+    if (isFragment(m)) {
+      const { path, material, startIndex, startOffset } = JSON.parse(m.content as string) as
+        { path: (string | number)[]; material: unknown; startIndex?: number; startOffset?: number };
+      if (whole === null) { whole = {}; rows.push({ role: 'system', fixedMaterial: true }); }
+      let target = whole as Record<string | number, any>;
+      for (let k = 0; k < path.length - 1; k++) target = target[path[k]] ??= typeof path[k + 1] === 'number' ? [] : {};
+      const last = path[path.length - 1];
+      if (startOffset !== undefined) target[last] = (target[last] ?? '') + (material as string);
+      else if (startIndex !== undefined) target[last] = [...(target[last] ?? []), ...(material as unknown[])];
+      else target[last] = material;
+    } else if (typeof m.content === 'string' && m.content.startsWith('{')) {
+      const part = JSON.parse(m.content);
+      edit(part);
+      rows.push({ ...m, content: JSON.stringify(part) });
+    } else rows.push(m);
+  }
+  if (whole) edit(whole);
+  return JSON.stringify({ rows, fixedMaterial: whole });
+}
+
 /** The same request with every issue-instruction text blanked: methods may differ only there. */
 export function withoutIssueInstructions(messages: readonly RequestMessage[]) {
-  return JSON.stringify(messages.map(m => {
-    if (typeof m.content !== 'string' || !m.content.startsWith('{')) return m;
-    const part = JSON.parse(m.content);
+  return normalizedRequest(messages, part => {
     if (Array.isArray(part.論点への指示)) part.論点への指示 = part.論点への指示.map((row: object) => ({ ...row, 指示: '' }));
-    return { ...m, content: JSON.stringify(part) };
-  }));
+  });
 }
 
 /**
  * The same request with only the hold rows' instruction text blanked. Methods may differ there and nowhere else: every other
- * row, field and message must be identical.
+ * row, field and message must be identical. A material split into fragments is compared after it is put back together.
  */
 export function withoutHoldInstructions(messages: readonly RequestMessage[], hold: { holdRows: readonly number[]; arrivalHold: 'arrival' | 'independent' | null }) {
   const blank = (row: object) => ({ ...row, 指示: '' });
-  return JSON.stringify(messages.map(m => {
-    if (typeof m.content !== 'string' || !m.content.startsWith('{')) return m;
-    const part = JSON.parse(m.content);
+  return normalizedRequest(messages, part => {
     if (Array.isArray(part.論点への指示)) part.論点への指示 = part.論点への指示.map((row: object, i: number) => hold.holdRows.includes(i) ? blank(row) : row);
     if (hold.arrivalHold === 'arrival' && Array.isArray(part.着地後に扱う論点への指示)) part.着地後に扱う論点への指示 = part.着地後に扱う論点への指示.map(blank);
     if (hold.arrivalHold === 'independent' && Array.isArray(part.独立に扱う論点への指示)) part.独立に扱う論点への指示 = part.独立に扱う論点への指示.map(blank);
-    return { ...m, content: JSON.stringify(part) };
-  }));
+  });
 }
 
 type Job = { scene: DScene; method: DMethod; repeat: number };

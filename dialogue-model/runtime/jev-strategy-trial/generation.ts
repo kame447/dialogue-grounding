@@ -133,13 +133,6 @@ export function buildV41GenerationInput(trace: VisualDecision["trace"], prior: P
 }
 
 /**
- * v41: while the partner leads the current work, the AI's own move to other work is a proposal or consultation. A move
- * the partner asked for or delegated this turn (requestDirection is an advance) is carried out: the requester and the
- * leader of the work after the hand-over are different people. After a hand-over the next work is AI-led even though A's
- * initiative still describes the work before it. The same predicate decides the instruction D receives and what the
- * memory records, so they cannot disagree.
- */
-/**
  * The issues that get an instruction row, in row order. One definition for the request builder and the comparison harness.
  * v41 also gives an in-progress issue a row when A recognized it this turn (no strategy was evaluated for it).
  */
@@ -447,7 +440,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
       instruction = "この論点を置くことが相手の求めに含まれるか短く確かめてください。";
       break;
     case "gather":
-      // v41 only. Not a repair instruction, so the v41 repair naming lock does not apply.
+      // v41 only. Information gathering, not a repair of a recognized gap.
       instruction = V41_GATHER_DIRECTIVE;
       break;
   }

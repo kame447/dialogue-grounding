@@ -27,9 +27,9 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
 );
 /**
- * v41: the AI only proposed or consulted about moving to other work (the partner leads the current work). This is not an
- * attempt: it is not a carry, not a revisit, and not a move that took place, so it stays outside `attempts`, which C reads
- * as the work done. Whether it was accepted, refused or started is settled by the next public reply and A's next recognition.
+ * Read-only history: before researcher policy #31614 (D-3) a v41 AI move made while the partner led the work was recorded
+ * here instead of in `attempts`. Records written then still carry it and are restored; nothing writes it any more. It is not
+ * an attempt, so C never read it as work done.
  */
 export type ProposedMove = Readonly<{
   id: string; turn: number; evidence: readonly QuoteId[]; kind: 'carry' | 'revisit'; destination: WorkTarget;

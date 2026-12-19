@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-live.mjs';
-import { createV41TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import { createV41TurnRuntime, generationMessages } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import type { CandidateSnapshot, CandidateState } from '../dialogue-model/runtime/jev-strategy-trial/extraction-contract.ts';
 import { resolveV41 } from '../dialogue-model/runtime/jev-strategy-trial/v41-profile.ts';
 import { V41_RECOGNITION_INSTRUCTIONS, V41_EVALUATION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS,
@@ -229,4 +229,17 @@ test('D-1: a generation request refused for its size is recorded as input_too_la
   assert.equal(refused.traces.at(-1)?.recoveryStage, 'generation');
   const other = await record(Object.assign(new Error('AI connection failed: http_error (HTTP 502)'), { status: 502 }));
   assert.equal(other.traces.at(-1)?.errorCode, 'request_failed');
+});
+
+// E1 (audit R5-2): a request over the transport's 256 messages is refused before sending. For v41 it is a size refusal
+// (input_too_large), apart from a broken saved state; earlier versions keep invalid_state.
+test('E1: more than 256 messages is input_too_large for v41 and invalid_state for earlier versions; 256 pass whole', () => {
+  const many = (count: number) => Array.from({ length: count }, (_, i) => ({ role: 'system' as const, content: `材料${i}` }));
+  assert.equal(generationMessages(many(256), true).length, 256);
+  assert.throws(() => generationMessages(many(257), true), (error: { code?: string }) => error.code === 'input_too_large');
+  assert.throws(() => generationMessages(many(257)), (error: { code?: string }) => error.code === 'invalid_state');
+  // A message over the per-message size is split without loss; the split can itself pass the count.
+  const long = [{ role: 'system' as const, content: 'あ'.repeat(20_000 * 256 + 1) }];
+  assert.throws(() => generationMessages(long, true), (error: { code?: string }) => error.code === 'input_too_large');
+  assert.equal(generationMessages([{ role: 'system', content: 'あ'.repeat(45_000) }], true).map(m => m.content).join(''), 'あ'.repeat(45_000));
 });

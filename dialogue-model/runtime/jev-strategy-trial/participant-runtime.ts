@@ -423,7 +423,7 @@ type Options = Pick<V26TurnOptions, 'own' | 'strategy' | 'profileSha256' | 'obse
 };
 
 // The Worker chat contract caps each text message. Preserve the full material in order if a directive spans that limit.
-function generationMessages(messages: readonly RequestMessage[]): RequestMessage[] {
+export function generationMessages(messages: readonly RequestMessage[], v41 = false): RequestMessage[] {
   const packed = messages.flatMap((message): RequestMessage[] => {
     if (typeof message.content !== 'string' || message.content.length <= 20_000) return [message];
     const content = message.content;
@@ -436,7 +436,9 @@ function generationMessages(messages: readonly RequestMessage[]): RequestMessage
     }
     return parts;
   });
-  if (packed.length > 256) invalid();
+  // v41 keeps every message in full, so a request over the transport's message count is a size refusal made before sending,
+  // recorded as input_too_large (not as a broken saved state). The request is not shortened and nothing new stops the turn.
+  if (packed.length > 256) return v41 ? (() => { throw Object.assign(new Error('input_too_large'), { code: 'input_too_large' }); })() : invalid();
   return packed;
 }
 
@@ -1190,7 +1192,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       async generate(request, call) {
         if (!active) return invalid();
         checkActive(active);
-        const messages = generationMessages(request.messages);
+        const messages = generationMessages(request.messages, participantV41);
         const { text } = await client.complete(messages, { phase: 'generation', ...call });
         const { text: publication } = readTrialGeneration(text, request.permittedNameFigures, request.requiredNameFigures, turnMode.agreedFixes,
           false, !!v38.participantV39, !!visual);
