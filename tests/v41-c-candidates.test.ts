@@ -79,17 +79,23 @@ function rejection(run: () => unknown) {
   assert.fail('accepted');
 }
 
-test('candidate sets follow the current recognition, P4 needs an earlier AI response, P5 needs can_proceed on a shared target', () => {
-  // A new issue right after presentation: no P4.
+test('candidate sets follow the current recognition, P4 needs an issue raised before, P5 needs can_proceed on a shared target', () => {
+  // A new issue right after presentation: no P4 (no unfounded leave right after its first appearance, #31653).
   assert.deepEqual(stages(createTrialMemory(), { gaps: [gap('explicit')] }).candidates.handling.map(h => h.actions), [['repair_now']]);
   assert.deepEqual(stages(createTrialMemory(), { gaps: [gap('undetermined')] }).candidates.handling.map(h => h.actions), [['hold', 'gather']]);
-  // The same issue after the AI answered it: P4 joins, with another unnamed figure as a destination.
+  // The same issue after the AI answered it: P4 joins, with another unnamed figure or another aspect of a (tip is 'whole')
+  // as a destination.
+  const ofA = [{ figureId: a, aspects: ['contrast', 'orientation', 'naming'] }];
   for (const [kind, actions] of [['explicit', ['repair_now', 'carry']], ['suspected', ['repair_now', 'carry']],
     ['undetermined', ['hold', 'gather', 'carry']]] as const) {
     const { candidates } = stages(answered, { gaps: [gap(kind, 'tip')] });
     assert.deepEqual(candidates.handling, [{ id: 'tip', gap: kind, actions, previousAiHold: false }], kind);
-    assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance'], revisit: [] });
+    assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance'], revisit: [], aspects: ofA });
   }
+  // Researcher #31653: a past P1 is one sign, not a condition. An issue recognized before but never handled by a recorded
+  // AI strategy (a failed B or C left it in_progress) is offered P4 as well; C weighs the public dialogue and B.
+  const unhandled = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a])] }), { recognitions: [recognized('tip', [a])] });
+  assert.deepEqual(stages(unhandled, { gaps: [gap('explicit', 'tip')] }).candidates.handling[0].actions, ['repair_now', 'carry']);
   // The current recognition decides, not the gap recorded when the issue was raised (here explicit).
   assert.equal(stages(answered, { gaps: [gap('undetermined', 'tip')] }).candidates.handling[0].gap, 'undetermined');
   // P5: only with B's can_proceed and a shared target (A's proposeNamesFor); unknown is never enough.
@@ -138,9 +144,9 @@ test('only open mismatches on unnamed figures, left for other work, are P2 targe
   assert.deepEqual(evaluated(named, onB), []);
   const B = prepare(named, onB, 1, history(1), null, [{ turn: 2, figureId: a }]).evaluation;
   assert.deepEqual(B && stageRows<string>(B.request.messages, 'evaluate'), ['legs']);
-  // An issue of this turn is never its own P2 target.
+  // An issue of this turn is never its own P2 target (tip on a, left for the work on b, is).
   const { candidates } = stages(withLegs, { gaps: [gap('explicit', 'legs', [b])], target: { figures: [b], center: b, comparisonFigures: [] } });
-  assert.deepEqual(candidates.movement.revisit, []);
+  assert.deepEqual(candidates.movement.revisit, ['tip']);
 });
 
 test('with P4 possible and P2 targets, B evaluates both in the same call and C may carry to a revisit', () => {
@@ -149,11 +155,39 @@ test('with P4 possible and P2 targets, B evaluates both in the same call and C m
   const legs = stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').find(r => r.id === 'legs')!;
   assert.deepEqual([legs.now, legs.allowed], ['not_recognized', { progress: ['not_applicable'], transition: ['not_applicable'] }]);
   assert.deepEqual(evaluations.map(e => e.id), ['tip', 'legs']);
-  assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'] });
+  assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'],
+    aspects: [{ figureId: a, aspects: ['contrast', 'orientation', 'naming'] }] });
   const decision = C.decode(select([{ id: 'tip', action: 'carry' }], { ...stay, kind: 'revisit', issueId: 'legs' }));
   assert.equal(decision.selected.plan.root.kind, 'revisit');
   const carried = decision.selected.plan.issues.find(i => i.subject.id === 'tip')!.action;
   assert.deepEqual([carried.kind, 'ifRefused' in carried && carried.ifRefused], ['carry', 'repair_now']);
+});
+
+test('P4 to an independent aspect of the same figure is a candidate with the existing aspect destination (#31653)', () => {
+  const { C, candidates } = stages(answered, { gaps: [gap('explicit', 'tip')] });
+  assert.deepEqual(candidates.movement.aspects, [{ figureId: a, aspects: ['contrast', 'orientation', 'naming'] }]);
+  const toContrast = { ...stay, kind: 'advance', figureId: a, aspect: 'contrast' };
+  const { plan } = (C.decode(select([{ id: 'tip', action: 'carry' }], toContrast)) as VisualDecision).selected;
+  assert.deepEqual([plan.root.kind, plan.root.kind !== 'stay' && plan.root.destination], ['advance', { kind: 'aspect', figureId: a, aspect: 'contrast' }]);
+  // Projected into both conditions like any AI P4: the permissive one keeps it, repair-first returns the carry to P1.
+  assert.equal(projectExecution(plan, 'bypass-enabled', plainRepair).execution.root.kind, 'advance');
+  assert.equal(projectExecution(plan, 'repair-first', plainRepair).execution.root.kind, 'stay');
+  // The same aspect, an aspect without a carry, another figure's aspect, or choose=ai with an aspect are outside.
+  for (const [handling, move] of [[[{ id: 'tip', action: 'carry' }], { ...toContrast, aspect: 'whole' }],
+    [[{ id: 'tip', action: 'repair_now' }], toContrast], [[{ id: 'tip', action: 'carry' }], { ...toContrast, figureId: b }],
+    [[{ id: 'tip', action: 'carry' }], { ...toContrast, choose: 'ai' }]] as const) {
+    assert.ok(rejection(() => C.decode(select([...handling], move))).message.startsWith('invalid_v41_selection:'), JSON.stringify(move));
+  }
+  // The aspect must belong to the figure of an issue C carries: P5 on tip (a) and a carry of legs (b) cannot go to an aspect
+  // of a; legs' own figure is fine.
+  const two = stages(withLegs, { gaps: [gap('explicit', 'tip'), gap('explicit', 'legs', [b])], proposeNamesFor: [a] },
+    id => id === 'tip' ? { namingImpact: 'can_proceed' } : {});
+  const both = [{ id: 'tip', action: 'practical' }, { id: 'legs', action: 'carry' }];
+  assert.equal(rejection(() => two.C.decode(select(both, toContrast))).message, 'invalid_v41_selection:outside_candidates');
+  const onB = (two.C.decode(select(both, { ...toContrast, figureId: b })) as VisualDecision).selected.plan.root;
+  assert.deepEqual(onB.kind !== 'stay' && onB.destination, { kind: 'aspect', figureId: b, aspect: 'contrast' });
+  // A partner's own move or a handover offers no aspect: the AI does not choose the move itself there.
+  assert.equal(stages(answered, { gaps: [gap('explicit', 'tip')], movement: handedOver }).candidates.movement.aspects, undefined);
 });
 
 test('C answers outside the candidates or starting contradictory work are contract violations with a repair hint', () => {

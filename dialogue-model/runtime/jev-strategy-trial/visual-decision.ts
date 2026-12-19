@@ -18,7 +18,7 @@ import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
   V41_TRANSPORT_LIMITS } from './visual-contract.ts';
-import type { V41Candidates, V41Evaluation, V41EvaluationTrace, V41FigurePass, V41GapKind, V41Handover, V41HandlingAction, V41Initiative, V41PriorBasis, V41PriorRecognition, V41Work,
+import type { V41Candidates, V41Evaluation, V41EvaluationTrace, V41FigurePass, V41GapKind, V41Handover, V41HandlingAction, V41Initiative, V41PriorBasis, V41PriorRecognition, V41Work, V41Aspect,
   V41SelectionTrace } from './visual-contract.ts';
 import type { SavedEvaluation, TrialIssue, TrialMemory } from './memory.ts';
 import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
@@ -116,7 +116,7 @@ const repairHints = new Map([
   [duplicatePendingProposal, 'references で未採用の旧提案を今回の対象へ結び付け、その公開原文に今回の名前全体があります。新しい propose で重複登録せず、元の提案IDを priorQuoteId に指定してください。旧記録の名前や対象が誤っていれば correct と全文 name、対象も訂正するなら correctReferent=true、記録が正しい同じ案なら reconfirm を使います。ただし訂正先の既存名も明示的に変える場合は rename を使い、元の priorQuoteId を保ちます。意図的な同名の別図形なら、旧引用の対象と今回の対象の参照を区別してください。'],
   [conflictingMovementDestination, 'movement の移動先指定が重複しています。通常の新図形なら choose=ai のみ、相手が明示した図形なら figureId のみ（その側面なら aspect も可）、既存論点なら issueId のみ、行き先の選択を任せるなら choose=ai または human のみを使ってください。他のIDはnull、具体的な行き先がある時のchooseはnoneです。持ち越す元論点はgaps、今回の相手発話を理解した時点の対象はtarget、AIがこの後移る先はmovementに分けてください。人が今回新しい対象を選んだ場合はtargetも更新します。'],
   [initiativeEvidenceRequired, 'initiative の lead が ai・human・joint の場合は、その根拠となる公開引用IDを quoteIds に一つ以上挙げてください。根拠が足りなければ lead=unknown、quoteIds=[] にしてください。他の認定は変えないでください。'],
-  [selectionOutsideCandidates, 'handling の action は candidates.handling の同じ論点の actions から、movement.kind は candidates.movement.kinds から、revisit の issueId は candidates.movement.revisit から選んでください。advance は figureId・issueId・aspect を null、choose を ai に、revisit は figureId・aspect を null、choose を none にします。候補にない対応や移動先は選べません。認定や評価は変えず、候補の中から選び直してください。'],
+  [selectionOutsideCandidates, 'handling の action は candidates.handling の同じ論点の actions から、movement.kind は candidates.movement.kinds から、revisit の issueId は candidates.movement.revisit から選んでください。advance は figureId・issueId・aspect を null、choose を ai に（carry する論点と同じ図形の別の側面へ移るなら、figureId と aspect を candidates.movement.aspects から選び、issueId を null、choose を none に）、revisit は figureId・aspect を null、choose を none にします。候補にない対応や移動先は選べません。認定や評価は変えず、候補の中から選び直してください。'],
   [selectionMoveWithoutCarry, 'carry を選んだ論点があるなら movement を advance（choose=ai、figureId=null）か candidates.movement.revisit の論点への revisit にしてください。carry がなければ advance は選べず、carry を伴わない revisit は今回の論点がない区切りか、相手が次の作業を求めた場合だけです。'],
   [selectionConflict, 'advance や revisit で AI が別の作業へ移る手番、または handover の後に論点を carry して次の作業へ移る手番では、相手の返答を待つ repair_now・gather・hold（相手が求めた保留を含む）を同じ手番に置けません。移るなら停滞した論点を carry にし、とどまるなら carry をやめて movement を stay にしてください。'],
   [evaluationOutsideAllowed, 'progress と transition は、priorRecognitions の同じ論点 ID の行にある allowed の値だけから選んでください。allowed に値が一つしかなければ、その値を使ってください。'],
@@ -859,11 +859,26 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // The AI can choose where to go: no partner move, or the partner handed the choice of the next work to the AI.
     const aiChooses = movement.kind === 'stay' ||
       direction.kind === 'advance' && direction.requestedWork.kind === 'delegate_to_ai';
-    /** P4 is possible: the AI already answered this issue, and another unnamed figure or an eligible P2 target exists. */
     const advanceFrom = (id: string) => unnamed.some(f => !subjectOf(id).figures.includes(f));
+    /**
+     * P4 to an independent sub-problem of the same figure (researcher #31653: the figure and its sub-problems are the same
+     * unit for P4): the existing aspect destination, on the carried issue's own unnamed figure and another aspect than its
+     * own. Only where the AI chooses the move itself (no partner move).
+     */
+    const ASPECTS: readonly V41Aspect[] = ['whole', 'contrast', 'orientation', 'naming'];
+    const aspectsFrom = (id: string): V41Candidates['movement']['aspects'] & {} => {
+      const { figures: [figureId, ...others], gap } = subjectOf(id);
+      return movement.kind !== 'stay' || !figureId || others.length || !unnamed.includes(figureId) || figurePass?.figures.includes(figureId) ? []
+        : [{ figureId, aspects: ASPECTS.filter(a => a !== gap?.aspect) }];
+    };
+    /**
+     * P4 is possible for an issue raised before this turn (no unfounded leave right after its first appearance) with
+     * somewhere to go: another unnamed figure, an eligible P2 target or another aspect of its figure. A past P1 is one sign
+     * among others for C, not a condition (researcher #31653); C judges it with the public dialogue and B's evaluation.
+     */
     const carryPossible = (id: string) => {
       const existing = prior.issues.find(i => i.id === id);
-      return v41 && aiChooses && !!existing && lastAiAttempt(existing) !== null && (advanceFrom(id) || eligibleRevisit.length > 0);
+      return v41 && aiChooses && !!existing && (advanceFrom(id) || eligibleRevisit.length > 0 || aspectsFrom(id).length > 0);
     };
     const carryIds = decide.filter(carryPossible);
     // P4 with an AI-chosen destination, or a partner handing over the next step: B evaluates the P2 targets in the same
@@ -896,17 +911,22 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         return { id, gap, actions, previousAiHold };
       });
       const offerRevisit = revisitEvaluated;
+      const aspects = carryIds.flatMap(aspectsFrom).filter((entry, i, all) => all.findIndex(e => e.figureId === entry.figureId) === i);
       const kinds: V41Candidates['movement']['kinds'] = movement.kind === 'stay'
-        ? ['stay', ...carryIds.some(advanceFrom) ? ['advance' as const] : [], ...offerRevisit ? ['revisit' as const] : []]
+        ? ['stay', ...carryIds.some(advanceFrom) || aspects.length ? ['advance' as const] : [], ...offerRevisit ? ['revisit' as const] : []]
         : ['stay', ...requestedNext && offerRevisit ? ['revisit' as const] : []];
-      return { handling, movement: { kinds, revisit: kinds.includes('revisit') ? revisitTargets : [] } };
+      return { handling, movement: { kinds, revisit: kinds.includes('revisit') ? revisitTargets : [], ...(aspects.length && { aspects }) } };
     }
     /** C's answer must stay inside the candidates and must not start contradictory work; nothing is rewritten here. */
     function checkSelection(candidates: V41Candidates, handling: readonly { id: string; action: string }[], move: Row) {
       const kind = move.kind as 'stay' | 'advance' | 'revisit';
       const offered = new Map(candidates.handling.map(c => [c.id, c.actions as readonly string[]]));
+      // An advance goes to another unnamed figure (choose=ai) or to an offered aspect of a carried issue's own figure.
+      const aspectMove = kind === 'advance' && move.figureId != null && move.issueId == null && move.choose === 'none' &&
+        !!candidates.movement.aspects?.some(e => e.figureId === move.figureId && e.aspects.includes(move.aspect as V41Aspect)) &&
+        handling.some(h => h.action === 'carry' && subjectOf(h.id).figures.includes(move.figureId as FigureId));
       const shape = kind === 'stay' || (kind === 'advance'
-        ? move.issueId == null && move.figureId == null && move.aspect == null && move.choose === 'ai'
+        ? aspectMove || move.issueId == null && move.figureId == null && move.aspect == null && move.choose === 'ai'
         : move.figureId == null && move.aspect == null && move.choose === 'none');
       if (handling.some(h => !offered.get(h.id)?.includes(h.action)) || !candidates.movement.kinds.includes(kind) || !shape ||
           kind === 'revisit' && !candidates.movement.revisit.includes(move.issueId as string)) throw new TypeError(selectionOutsideCandidates);
