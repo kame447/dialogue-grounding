@@ -42,9 +42,9 @@ import { buildProgressFacts } from "./progress.ts";
 import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./progress.ts";
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
-import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
+import { prepareVisualDecision, v41WorkedFigure, visualDecisionRepairHint } from "./visual-decision.ts";
 import { V41_RECOGNITION_VERSION } from "./visual-contract.ts";
-import type { V41AttentionEntry, VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
+import type { V41WorkEntry, VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
 export type TrialPublicEvidence = Pick<EvidenceInput, "quotes" | "mentions" | "extractions" | "qa" | "namingGrounds">;
 type PublicTopic = Extract<TrialWorkTarget, { kind: "public_topic" }>;
@@ -56,8 +56,8 @@ export type TrialTurnState = Readonly<{
   attention: Attention | null;
   /** A figure selected by the plan can differ from the focus before the reply. */
   destinationFigure?: FigureId;
-  /** v41: A's recognized non-empty targets per published turn, oldest first. */
-  attentionHistory?: readonly V41AttentionEntry[];
+  /** v41: the figure under joint naming work per published turn (A's recognition), oldest first. */
+  workHistory?: readonly V41WorkEntry[];
   referents: ReferentSnapshot;
   observationMemo: ObservationMemo;
   publicTopics: readonly PublicTopic[];
@@ -118,13 +118,13 @@ export type PreparedTurn = Readonly<{
   prior: TrialMemory;
   previousAttention: Attention | null;
   previousDestination?: FigureId;
-  previousAttentionHistory?: readonly V41AttentionEntry[];
+  previousWorkHistory?: readonly V41WorkEntry[];
   previousReferents: ReferentSnapshot;
   approvalSha256: string;
   priorPublicTopics: readonly PublicTopic[];
 }>;
 type StageMemory = Pick<PreparedTurn, "visualDecision" | "recognition" | "progress" | "prior" | "previousAttention" | "previousDestination" |
-  "previousAttentionHistory" |
+  "previousWorkHistory" |
   "previousReferents" | "priorPublicTopics" | "approvalSha256">;
 export type PreparedTrialCheckpoint = StageMemory & Readonly<{ observationMemo: ObservationMemo }>;
 type StagedTurn = StageMemory & Pick<PreparedTurn, "plan" | "generationContext">;
@@ -291,6 +291,9 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   const evidenceUpdates = new Map<string, Set<QuoteId>>();
   const root = execution.root;
   const destination = root.kind === "stay" ? null : root.destination;
+  // A failed A recognizes no work; the carried-over attention is not recorded again.
+  const summary = prepared.visualDecision?.summary;
+  const worked = recognition.status === "ok" && summary?.assessmentStatus === "ok" ? v41WorkedFigure(summary.target) : null;
   const destinationId = destination?.kind === "issue" ? destination.issueId :
     destination?.kind === "public_topic" ? destination.topicId : null;
   // The trial-memory work address also resolves through the public-topic table when no issue was opened.
@@ -419,8 +422,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
     turn,
     attention: recognition.status === "ok" ? recognition.attention : prepared.previousAttention,
     ...(generationContext.v38 && destination?.kind === "figure" && { destinationFigure: destination.figureId }),
-    ...(generationContext.participantV41 && { attentionHistory: [...prepared.previousAttentionHistory ?? [],
-      ...recognition.status === "ok" && recognition.attention?.figures.length ? [{ turn, figures: recognition.attention.figures }] : []] }),
+    ...(generationContext.participantV41 && { workHistory: [...prepared.previousWorkHistory ?? [], ...worked === null ? [] : [{ turn, figureId: worked }]] }),
     referents: recognition.status === "ok" ? recognition.referents : prepared.previousReferents,
     observationMemo: generationContext.observationMemo,
     publicTopics: destination?.kind === "public_topic" ? [...prepared.priorPublicTopics, destination] : prepared.priorPublicTopics,
@@ -514,7 +516,7 @@ export function createTrialTurns(
     return { recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics, approvalSha256,
       ...(prepared.visualDecision && { visualDecision: prepared.visualDecision }),
       ...(prepared.previousDestination && { previousDestination: prepared.previousDestination }),
-      ...(prepared.previousAttentionHistory && { previousAttentionHistory: prepared.previousAttentionHistory }),
+      ...(prepared.previousWorkHistory && { previousWorkHistory: prepared.previousWorkHistory }),
       observationMemo: prepared.generationContext.observationMemo };
   }
 
@@ -569,7 +571,7 @@ export function createTrialTurns(
       const recognitionStage = prepareVisualDecision({ task, publicTurns, own, observationMemo, prior, previousAttention,
         participantV41: ports.participantV41,
         previousDestination: input.priorState?.destinationFigure,
-        ...(input.priorState?.attentionHistory && { attentionHistory: input.priorState.attentionHistory }) });
+        ...(input.priorState?.workHistory && { workHistory: input.priorState.workHistory }) });
       const decide = ports.decideVisual;
       // Repair only a rejected response, once per stage. Never retry a failed transport here.
       async function runStage<T>(request: VisualDecisionRequest, decode: (raw: string) => T):
@@ -619,7 +621,7 @@ export function createTrialTurns(
       const staged = restoreTurn({ recognition, progress, prior, previousAttention, previousReferents, priorPublicTopics,
         visualDecision, approvalSha256: approval.sha256, observationMemo,
         ...(input.priorState?.destinationFigure && { previousDestination: input.priorState.destinationFigure }),
-        ...(input.priorState?.attentionHistory && { previousAttentionHistory: input.priorState.attentionHistory }) }, task, publicTurns);
+        ...(input.priorState?.workHistory && { previousWorkHistory: input.priorState.workHistory }) }, task, publicTurns);
       return { ...staged, visualDecision, prestageRequest: { state: "{}", questions: {} }, prestageAnswers: {},
         planRequest: staged.plan.request, observation, progressSha256: researchHash(progress), namingAuthority, planStateMode,
         attentionChange: recognition.status === "ok" ? describeAttentionChange(previousAttention, recognition.attention) : null };

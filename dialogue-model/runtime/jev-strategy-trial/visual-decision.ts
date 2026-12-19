@@ -300,6 +300,14 @@ export function splitV41Material(material: object, otherMessages: number): Visua
 }
 
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
+/**
+ * v41: the figure A recognized as actually under work this turn: the target's center, or its only figure. Comparison
+ * figures, and a target of several figures without a center (a comparison), are not work on a figure.
+ */
+export function v41WorkedFigure(target: VisualSummary['target']): FigureId | null {
+  return target.center ?? (target.figures.length === 1 ? target.figures[0] : null);
+}
+
 export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
   const { prior, own, publicTurns } = input;
   const v41 = input.participantV41 === true;
@@ -798,23 +806,20 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // Figures still without an agreed name after this turn's naming (an acceptance now counts).
     const unnamed = figures.filter(f => !currentNamingAgreement(recognition.namingLedger, f));
     const currentTarget = first.summary.target.figures;
-    /** Another piece of work came between the issue's last handling and now. */
+    const nowWorked = v41WorkedFigure(first.summary.target);
+    /**
+     * Another piece of work came between the issue's last handling and now (researcher decision #31649): judged only from
+     * the history of the figure actually under joint naming work, from A's recognition of the public dialogue. Ordinary
+     * questions and answers on another figure count, turns without a target in between do not erase it, and comparison
+     * mentions or move proposals alone are not work. Sub-issue strategies and naming records are not used. Only a saved
+     * state without the history (even an empty one) falls back to the previous turn's center.
+     */
     function leftForOtherWork(issue: TrialIssue): boolean {
       const last = Math.max(issue.latestRecognition?.turn ?? 0, ...issue.attempts.map(a => a.turn));
-      const lastWork = issue.attempts.filter(a => a.kind !== 'observation').at(-1);
-      // v41: an ordinary exchange on other figures after the issue's last handling also counts, however many turns
-      // without a target followed it. A turn counts when A's recognized target was on other figures only; a comparison
-      // that includes this issue's figure does not. Only a saved state without the history (even an empty one) falls back
-      // to the previous turn's attention; a carried-over attention after a failed A is never counted as a later turn.
-      const attended = input.attentionHistory ?? [{ turn: latestAiTurn, figures: input.previousAttention?.figures ?? [] }];
-      const elsewhere = v41 && attended.some(({ turn, figures }) => turn > last && figures.length > 0 &&
-        !figures.some(f => issue.figures.includes(f)));
-      return lastWork?.kind === 'carry' || elsewhere ||
-        prior.issues.some(other => other.id !== issue.id && (other.attempts.some(a => a.turn > last) ||
-          (other.latestRecognition?.turn ?? 0) > last)) ||
-        [...prior.naming.proposals, ...prior.naming.agreements.map(a => ({ ...a.proposal, turn: a.turn }))]
-          .some(entry => entry.turn > last && !issue.figures.includes(entry.figureId)) ||
-        issues.some(i => i.subject.id !== issue.id) || currentTarget.some(f => !issue.figures.includes(f));
+      const previous = input.previousAttention?.center ?? null;
+      const worked = input.workHistory ?? (previous === null ? [] : [{ turn: latestAiTurn, figureId: previous }]);
+      return worked.some(({ turn, figureId }) => turn > last && !issue.figures.includes(figureId)) ||
+        nowWorked !== null && !issue.figures.includes(nowWorked);
     }
     /**
      * An AI-led P2 target: on an unnamed figure, latest A recognition a gap (explicit/suspected) still open, left while

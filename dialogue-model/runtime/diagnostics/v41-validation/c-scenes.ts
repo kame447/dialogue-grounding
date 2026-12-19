@@ -118,18 +118,8 @@ export function cCases(): CCase[] {
     t => ({ movement: delegate(t, now), figurePass: { figures: [left], quoteId: quote(t, now) } }),
     { actions: [], kinds: ['stay', 'revisit'], revisit: ['legs'] },
     '監査 #31618 の反例：図形のやり過ごし。左上の図形に戻る候補はない。');
-  add('within-figure', ['左上の図形、耳みたいな出っ張りが二つあるよね？', 'こちらでは出っ張りは一つに見えます。',
-    '先端は右に尖ってる？', 'こちらでは左に尖って見えます。', '羽みたいな部分は下にあるよね？', 'こちらでは羽のような部分は上の方に見えます。',
-    '耳だけ後にして、この図の先端と羽のどちらに戻るか任せるよ。'],
-  t => memory(t, [
-    { id: 'ears', figures: [left], turn: 1, point: '左上の図形の耳の数', views: ['出っ張りは一つ', '耳のような出っ張りが二つ', '出っ張りの数が違う'] },
-    { id: 'tip', figures: [left], turn: 3, point: '左上の図形の先端の向き', views: tipViews },
-    { id: 'wing', figures: [left], turn: 5, point: '左上の図形の羽の位置', views: ['羽のような部分は上', '羽のような部分は下', '羽の位置が上下逆'] },
-  ]),
-  t => ({ gaps: [gap(t, 7, 'explicit', ['出っ張りは一つ', '耳は後にしたいと言っている', '出っ張りの数が違う'], { issue: 'ears', humanLed: 'carry' })],
-    movement: delegate(t, 7) }),
-  { actions: [], kinds: ['stay', 'revisit'], revisit: ['tip', 'wing'] },
-  '監査 #31621 の反例：耳だけ離れ、同じ図形の先端か羽への再訪を任せた。');
+  // The within-figure case of audit #31621 (leaving ears and delegating tip or wing of the same figure) offers no P2 since
+  // researcher decision #31649: tip and wing were never left for work on another figure, so it calls no C.
   return cases;
 }
 

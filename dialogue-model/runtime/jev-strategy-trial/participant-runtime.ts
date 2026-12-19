@@ -170,10 +170,10 @@ export function validateV41Record(value: unknown, strategy: unknown, pin: V41Pin
 
 // These rows are sent back to the model. Accept only the same fields and values as the B decoder.
 function validateV41History(trial: TrialTurnState) {
-  const history: unknown = trial.attentionHistory;
-  if (history !== undefined && (!Array.isArray(history) || history.some((entry, i) => !exact(entry, ['turn', 'figures']) ||
+  const history: unknown = trial.workHistory;
+  if (history !== undefined && (!Array.isArray(history) || history.some((entry, i) => !exact(entry, ['turn', 'figureId']) ||
     !positive(entry.turn) || entry.turn > trial.turn || i > 0 && entry.turn <= history[i - 1].turn ||
-    !Array.isArray(entry.figures) || !entry.figures.length || !entry.figures.every((f: unknown) => typeof f === 'string')))) return invalid();
+    typeof entry.figureId !== 'string'))) return invalid();
   for (const issue of trial.memory.issues) {
     const seen = issue.latestRecognition;
     const view = (value: unknown) => typeof value === 'string' && value.length <= 8000 && value.trim() !== '';

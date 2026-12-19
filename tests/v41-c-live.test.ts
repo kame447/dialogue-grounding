@@ -13,7 +13,7 @@ const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose
 
 test('the fixed C cases are checked before any call: C only, the intended candidates, no oracle, within the budget', () => {
   const prepared = prepareCCases();
-  assert.equal(prepared.length, 8);
+  assert.equal(prepared.length, 7);
   assert.ok(prepared.reduce((n, p) => n + p.c.repeats, 0) <= C_LIMITS.calls);
   for (const p of prepared) {
     assert.ok(isCRequest(p.request.messages), p.c.id);

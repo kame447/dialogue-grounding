@@ -75,10 +75,10 @@ async function run(fixture: Row = {}, options: {
     memory: result.state.memory, state: result.state, generation: result.generationRequest, payload: material(result.generationRequest) };
 }
 
-test('an ordinary exchange elsewhere still counts for P2 after a turn without a target (audit #31641)', async () => {
+test('figure work elsewhere still counts for P2 after a turn without a target (audit #31641, researcher #31649)', async () => {
   // legs on b is open since turn 1; turn 2 an ordinary exchange on a; turn 4 no target; turn 5 "次の選択は任せるよ".
   const none = { figures: [], center: null, comparisonFigures: [] };
-  const turns = async (target: typeof none | { figures: string[]; center: string; comparisonFigures: [] }) => {
+  const turns = async (target: { figures: string[]; center: string | null; comparisonFigures: string[] }) => {
     const first = await run({ gaps: [], target }, { prior: waitingGap });
     const second = await run({ gaps: [], target: none }, { index: 1, priorState: first.state });
     const third = await run({ gaps: [], target: none, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } },
@@ -87,12 +87,15 @@ test('an ordinary exchange elsewhere still counts for P2 after a turn without a 
     return { first, second, third };
   };
   const { first, second, third } = await turns({ figures: [a], center: a, comparisonFigures: [] });
-  assert.deepEqual(first.state.attentionHistory, [{ turn: 2, figures: [a] }]);
-  assert.deepEqual(second.state.attentionHistory, [{ turn: 2, figures: [a] }]);
+  assert.deepEqual(first.state.workHistory, [{ turn: 2, figureId: a }]);
+  assert.deepEqual(second.state.workHistory, [{ turn: 2, figureId: a }]);
   assert.deepEqual(third.trace.evaluation?.evaluate, ['legs']);
   assert.equal(third.plan.root.kind, 'revisit');
-  // Without the exchange elsewhere no work came between, and no B/C is called.
+  // Without the exchange elsewhere, or with only a comparison without a center, no work came between and no B/C is called.
   assert.deepEqual((await turns(none)).third.stages, ['recognition']);
+  const comparison = await turns({ figures: [a, b], center: null, comparisonFigures: [] });
+  assert.deepEqual(comparison.first.state.workHistory, []);
+  assert.deepEqual(comparison.third.stages, ['recognition']);
 });
 
 test('ordinary questions, acknowledgment and naming alone do not trigger B or C', async () => {

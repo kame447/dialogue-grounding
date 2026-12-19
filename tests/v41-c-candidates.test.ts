@@ -5,7 +5,7 @@ import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../dialo
 import { projectExecution } from '../dialogue-model/runtime/jev-strategy-trial/intervention.ts';
 import { createV41TurnRuntime } from '../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
 import { resolveV41 } from '../dialogue-model/runtime/jev-strategy-trial/v41-profile.ts';
-import { prepareVisualDecision, visualDecisionRepairHint } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
+import { prepareVisualDecision, v41WorkedFigure, visualDecisionRepairHint } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { V41Candidates, V41Evaluation, V41PriorRecognition, VisualDecision, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stageRows, evaluation } from './support/v41-staged-decision.ts';
@@ -49,9 +49,9 @@ const withLegs = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', 
 
 type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
 function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index), previousAttention: Focus = null,
-  attentionHistory?: readonly { turn: number; figures: string[] }[]) {
+  workHistory?: readonly { turn: number; figureId: string }[]) {
   return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns, own, observationMemo,
-    prior, previousAttention, ...(attentionHistory && { attentionHistory }) }).decode(JSON.stringify({ ...base, ...fixture }));
+    prior, previousAttention, ...(workHistory && { workHistory }) }).decode(JSON.stringify({ ...base, ...fixture }));
 }
 function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1),
   focus: Focus = null) {
@@ -126,11 +126,13 @@ test('only open mismatches on unnamed figures, left for other work, are P2 targe
   const alone = applyTrialUpdates(createTrialMemory({ newIssues: [issue('legs', [b])] }), { recognitions: [recognized('legs', [b])] });
   const onB = { ...boundary, target: { figures: [b], center: b, comparisonFigures: [] } };
   assert.deepEqual(evaluated(alone, onB), []);
-  // A naming agreement on another figure after the issue's last handling counts as other work (as in the prior above).
-  const later = { ...proposal, figureId: a, turn: 3 };
+  // Researcher decision #31649: a naming record on another figure is not work by itself; recorded work on a is.
+  const later = { ...proposal, figureId: a, turn: 2 };
   const named = { ...alone, naming: { ...alone.naming, proposals: [...alone.naming.proposals, later],
-    agreements: [...alone.naming.agreements, { proposal: later, evidenceQuoteId: quote(1), turn: 3, mode: 'full' as const }] } };
-  assert.deepEqual(evaluated(named, onB), ['legs']);
+    agreements: [...alone.naming.agreements, { proposal: later, evidenceQuoteId: quote(0), turn: 2, mode: 'full' as const }] } };
+  assert.deepEqual(evaluated(named, onB), []);
+  const B = prepare(named, onB, 1, history(1), null, [{ turn: 2, figureId: a }]).evaluation;
+  assert.deepEqual(B && stageRows<string>(B.request.messages, 'evaluate'), ['legs']);
   // An issue of this turn is never its own P2 target.
   const { candidates } = stages(withLegs, { gaps: [gap('explicit', 'legs', [b])], target: { figures: [b], center: b, comparisonFigures: [] } });
   assert.deepEqual(candidates.movement.revisit, []);
@@ -250,8 +252,8 @@ test('audit: an AI advance or revisit must carry exactly the move fields of its 
 test('audit: a figure named this turn, or a partner already on another unnamed figure, ends the P2 offer', () => {
   const boundary = { movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) } };
   const alone = applyTrialUpdates(createTrialMemory({ newIssues: [issue('legs', [b])] }), { recognitions: [recognized('legs', [b])] });
-  const evaluated = (prior: TrialMemory, fixture: Row, turns = history(1)) => {
-    const B = prepare(prior, fixture, 1, turns).evaluation;
+  const evaluated = (prior: TrialMemory, fixture: Row, turns = history(1), work?: { turn: number; figureId: string }[]) => {
+    const B = prepare(prior, fixture, 1, turns, null, work).evaluation;
     return B ? stageRows<string>(B.request.messages, 'evaluate') : [];
   };
   assert.deepEqual(evaluated(alone, boundary), ['legs']);
@@ -264,14 +266,16 @@ test('audit: a figure named this turn, or a partner already on another unnamed f
   assert.deepEqual(evaluated(offered, boundary, turns), ['legs']);
   const accept = { kind: 'accept', quoteId: quote(1), figureId: b, name: null, priorQuoteId: aiQuote, handling: 'adopt', mode: 'full', correctReferent: false };
   assert.deepEqual(evaluated(offered, { ...boundary, naming: [accept] }, turns), []);
-  // Right after an agreement (on c, at the last AI turn), a stay boundary offers P2 unless the partner already began on a.
+  // Right after an agreement (on c, at the last AI turn, where the work was), a stay boundary offers P2 unless the partner
+  // already began on a.
   const proposal = { figureId: c, name: '魚', quoteId: quote(0), turn: 2, proposedBy: 'human' as const };
   const settled = { ...alone, naming: { ...alone.naming, proposals: [...alone.naming.proposals, proposal],
     agreements: [...alone.naming.agreements, { proposal, evidenceQuoteId: quote(0), turn: 2, mode: 'full' as const }] } };
   const on = (f: string) => ({ target: { figures: [f], center: f, comparisonFigures: [] } });
-  assert.deepEqual(evaluated(settled, on(a)), []);
-  assert.deepEqual(evaluated(settled, on(b)), ['legs']);
-  assert.deepEqual(evaluated(settled, on(c)), ['legs']);
+  const onC = [{ turn: 2, figureId: c }];
+  assert.deepEqual(evaluated(settled, on(a), history(1), onC), []);
+  assert.deepEqual(evaluated(settled, on(b), history(1), onC), ['legs']);
+  assert.deepEqual(evaluated(settled, on(c), history(1), onC), ['legs']);
 });
 
 test('audit: a revisit is offered only to targets B evaluated, also when the partner hands over the next step', () => {
@@ -279,8 +283,8 @@ test('audit: a revisit is offered only to targets B evaluated, also when the par
   const { B, candidates } = stages(withLegs, handover, () => ({ namingImpact: 'can_proceed' }));
   const evaluated = stageRows<string>(B.request.messages, 'evaluate');
   assert.ok(evaluated.includes('legs'));
-  // 'tip' (on a, answered at turn 2) also counts as left: a new issue came up this turn.
-  assert.deepEqual(candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['tip', 'legs'] });
+  // 'tip' (on a, answered at turn 2) is not left: the work is still on a (researcher decision #31649).
+  assert.deepEqual(candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['legs'] });
   // Without a handover or a possible P4 the P2 target is neither evaluated nor offered.
   const plain = stages(withLegs, { gaps: [gap('explicit')] });
   assert.deepEqual(stageRows<string>(plain.B.request.messages, 'evaluate').includes('legs'), false);
@@ -409,8 +413,9 @@ test('figure pass (#31613): every undecided sub-issue of the passed figure is he
   const moved = (handed.C.decode(select([], { ...stay, kind: 'revisit', issueId: 'legs' })) as VisualDecision);
   assert.equal((moved.trace.selection as { held?: readonly string[] }).held?.length, 1);
   assert.deepEqual(moved.selected.plan.issues.map(i => i.action.kind), ['carry', 'in_progress']);
-  // The same figure's old issue is a P2 target again once nothing passes it (handover alone).
-  const alone = stages(withEars, { gaps: [gap('explicit', 'tip')], movement: handedOver });
+  // The same figure's old issue is a P2 target again once nothing passes it (handover alone, after work on b).
+  const alone = stages(withEars, { gaps: [gap('explicit', 'tip')], movement: handedOver }, () => ({}), history(1),
+    { mode: 'single', figures: [b], center: b });
   assert.deepEqual(alone.candidates.movement.revisit, ['ears', 'legs']);
 });
 
@@ -432,7 +437,7 @@ test('figure pass recognized by A (audit #31618): held rows, no P2 or next figur
   assert.deepEqual(stageRows<string>(skip.evaluation!.request.messages, 'evaluate'), ['legs']);
   assert.deepEqual([choice(skip.decision), choice(skip.evaluation!.unavailable('request_failed'))], [[b, c], [b, c]]);
   // "次の作業は任せるよ。": a handover alone passes nothing; a's old issue stays a P2 target and a a next figure.
-  const handed = prepare(withEars, { gaps: [], movement: handedOver }, 1, history(1), onA);
+  const handed = prepare(withEars, { gaps: [], movement: handedOver }, 1, history(1), onA, [{ turn: 2, figureId: b }]);
   assert.ok(stageRows<string>(handed.evaluation!.request.messages, 'evaluate').includes('ears'));
   assert.deepEqual(choice(handed.decision), [a, b, c]);
   // The partner choosing the next work, two sub-issues of a and no per-issue carry: both are held and C is skipped.
@@ -464,16 +469,12 @@ test('a stated empty figurePass keeps the figure: leaving one sub-issue and dele
   // "耳だけ後にして、この図の先端と羽のどちらに戻るか任せるよ。": A states no figure pass and a partner-led carry of ears.
   const ears = { ...gap('explicit', 'ears'), humanLed: 'carry', humanLedQuoteId: quote(1) };
   const none = { figures: [], quoteId: null };
-  const within = stages(prior, { gaps: [ears], movement: handedOver, figurePass: none }, () => ({}), history(1), onA);
-  assert.deepEqual(within.material.handover.moveRequest, { by: 'human', quoteId: quote(1), leave: ['ears'] });
-  assert.deepEqual(within.candidates, { handling: [], movement: { kinds: ['stay', 'revisit'], revisit: ['tip', 'wing'] } });
-  assert.deepEqual(choice(prepare(prior, { gaps: [ears], movement: handedOver, figurePass: none }, 1, history(1), onA).decision), [a, b, c]);
-  // Returning to tip is the AI's choice in both conditions; the partner's leave of ears stays.
-  const { plan } = (within.C.decode(select([], { ...stay, kind: 'revisit', issueId: 'tip' })) as VisualDecision).selected;
-  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
-    const { execution, changes } = projectExecution(plan, strategy, plainRepair);
-    assert.deepEqual([execution.root.kind, changes.length, plan.issues[0].action.kind], ['revisit', 0, 'carry'], strategy);
-  }
+  // The figure stays open to the AI's choice and the partner's leave of ears stays. tip and wing were never left for work
+  // on another figure, so they are no P2 targets (researcher decision #31649) and no B or C is called.
+  const within = prepare(prior, { gaps: [ears], movement: handedOver, figurePass: none }, 1, history(1), onA);
+  assert.deepEqual([within.evaluation, within.decision.trace.handover?.moveRequest], [undefined, { by: 'human', quoteId: quote(1), leave: ['ears'] }]);
+  assert.deepEqual(choice(within.decision), [a, b, c]);
+  assert.deepEqual(within.decision.selected.plan.issues.map(i => i.action.kind), ['carry']);
   // tip discussed now with a shared target and can_proceed: P5 stays (the partner's move is kept), not held.
   const now = stages(prior, { gaps: [ears, gap('explicit', 'tip')], proposeNamesFor: [a], movement: handedOver, figurePass: none },
     () => ({ namingImpact: 'can_proceed' }), history(1), onA);
@@ -496,23 +497,35 @@ test('an ordinary exchange on another figure leaves the issue for P2; a figure p
   assert.deepEqual(stageRows<string>(delegated.request.messages, 'evaluate'), ['tip']);
   // The same turn right after the AI's repair on a (attention still on a) offers no P2.
   assert.equal(prepare(prior, noTarget, 2, turns, { mode: 'single', figures: [a], center: a }).evaluation, undefined);
-  // Audit #31641: turns 5–6 "少し待って、紙を直すね" / "うん、待つよ" (no target) come between the exchange on b and the
-  // handover at turn 7. The exchange on b (recognized at turn 4) still counts; a comparison including a, a turn no later
-  // than the repair, or no recorded work elsewhere does not.
-  const later = (entries: { turn: number; figures: string[] }[]) =>
+  // Audit #31641 / researcher decision #31649: turns 5–6 "少し待って、紙を直すね" / "うん、待つよ" (no target) come between
+  // the exchange on b and the handover at turn 7. The work on b (recognized at turn 4) still counts; work on a itself, a
+  // turn no later than the repair, or no recorded work elsewhere does not.
+  type Work = { turn: number; figureId: string }[];
+  const later = (entries: Work) =>
     prepare(prior, { ...noTarget, movement: { ...handedOver, quoteId: quote(3) } }, 3, history(3), null, entries).evaluation;
-  assert.deepEqual(stageRows<string>(later([{ turn: 4, figures: [b] }])!.request.messages, 'evaluate'), ['tip']);
-  for (const entries of [[{ turn: 4, figures: [a, b] }], [{ turn: 2, figures: [b] }], []]) {
+  assert.deepEqual(stageRows<string>(later([{ turn: 4, figureId: b }])!.request.messages, 'evaluate'), ['tip']);
+  for (const entries of [[{ turn: 4, figureId: a }], [{ turn: 2, figureId: b }], []]) {
     assert.equal(later(entries), undefined, JSON.stringify(entries));
   }
+  // #31649: neither sub-issue records nor the AI's own carry are work; without figure work elsewhere they offer no P2.
+  const carried = applyTrialUpdates(prior, { newIssues: [issue('ear', [b])], attempts: [
+    { issueId: 'tip', attempt: { id: 'tip@4', turn: 4, kind: 'carry', evidence: [quote(1)], origin: { kind: 'ai' },
+      destination: { kind: 'figure', figureId: b } } },
+    { issueId: 'ear', attempt: { id: 'ear@6', turn: 6, kind: 'repair_now', evidence: [quote(2)] } }] });
+  assert.equal(prepare(carried, { ...noTarget, movement: { ...handedOver, quoteId: quote(3) } }, 3, history(3), null, [])
+    .evaluation, undefined);
+  // The figure under work is A's center or only target figure; comparison figures and a centerless comparison are not.
+  assert.equal(v41WorkedFigure({ figures: [b], center: null, comparisonFigures: [a] }), b);
+  assert.equal(v41WorkedFigure({ figures: [b, c], center: c, comparisonFigures: [] }), c);
+  assert.equal(v41WorkedFigure({ figures: [b, c], center: null, comparisonFigures: [] }), null);
   // Audit #31644: after a failed A the previous attention (b) is only carried over. With a history, only its recorded
   // turns count: no work elsewhere after the AI's revisit at 4 offers no P2, later recorded work on b does.
   const revisited = applyTrialUpdates(prior, { attempts: [{ issueId: 'tip',
     attempt: { id: 'tip@4', turn: 4, kind: 'revisit', evidence: [quote(0)] } }] });
-  const afterFailure = (entries: { turn: number; figures: string[] }[]) => prepare(revisited,
+  const afterFailure = (entries: Work) => prepare(revisited,
     { ...noTarget, movement: { ...handedOver, quoteId: quote(3) } }, 3, history(3), onB, entries).evaluation;
-  assert.equal(afterFailure([{ turn: 2, figures: [a] }, { turn: 4, figures: [b] }]), undefined);
-  assert.deepEqual(stageRows<string>(afterFailure([{ turn: 4, figures: [b] }, { turn: 6, figures: [b] }])!.request.messages,
+  assert.equal(afterFailure([{ turn: 2, figureId: a }, { turn: 4, figureId: b }]), undefined);
+  assert.deepEqual(stageRows<string>(afterFailure([{ turn: 4, figureId: b }, { turn: 6, figureId: b }])!.request.messages,
     'evaluate'), ['tip']);
   // §3: centre a, b compared; "aは置いてcに移ろう。比較したbは向きが違っても同じ図形だね". A passes a only.
   const compared: Focus = { mode: 'compare', figures: [a, b], center: a };
@@ -628,7 +641,7 @@ test('re-audit 3: the move to new work excludes figures named this turn; a bound
   const settled = { ...base2, naming: { ...base2.naming, proposals: [proposal],
     agreements: [{ proposal, evidenceQuoteId: quote(0), turn: 2, mode: 'full' as const }] } };
   const onA = { target: { figures: [a], center: a, comparisonFigures: [] }, initiative: { lead: 'human', quoteIds: [quote(1)] } };
-  const boundary = stages(settled, onA);
+  const boundary = stages(settled, onA, () => ({}), history(1), { mode: 'single', figures: [c], center: c });
   assert.deepEqual(stageRows<string>(boundary.B.request.messages, 'evaluate'), ['tip']);
   assert.deepEqual(boundary.candidates.movement, { kinds: ['stay', 'revisit'], revisit: ['tip'] });
   assert.equal(rejection(() => boundary.C.decode(select([], { ...stay, kind: 'revisit', issueId: 'legs' }))).message,
