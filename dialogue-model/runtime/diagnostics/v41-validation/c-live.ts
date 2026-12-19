@@ -2,10 +2,11 @@
 // A, B and D are never called: A's recognitions and B's evaluations are fixed inputs (c-scenes.ts). Each accepted C
 // answer is projected into both conditions locally; nothing is generated.
 // From the repository root, on a clean reviewed tree:
-// node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --plan
-// node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --execute-live c-live-YYYYMMDD-HHMMSS --tree <tree>
+// node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --plan [--cases <id,...>]
+// node dialogue-model/runtime/diagnostics/v41-validation/c-live.ts --execute-live c-live-YYYYMMDD-HHMMSS --tree <tree> [--cases <id,...>]
 // Limits: #31666 sets no budget cap; these guards only stop a runaway run (12 cases × 3, each with at most one repair).
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -42,8 +43,26 @@ export function prepareCCases(cases: readonly CCase[] = cCases()) {
     if (JSON.stringify(offeredOf(selection)) !== JSON.stringify(c.offered)) stop('case_mismatch:' + c.id);
     const wire = JSON.stringify(request.messages);
     if (wire.includes(c.id) || wire.includes(c.note) || /"(?:offered|note|caseId|repeats)"\s*:/u.test(wire)) stop('oracle');
-    return { c, selection, request, chars: wire.length, bytes: Buffer.byteLength(wire) };
+    const messagesSha256 = createHash('sha256').update(wire).digest('hex');
+    // Match the initial RPC in transport.ts. The ledger records the actual digest for repairs or a bounded output.
+    const requestSha256 = createHash('sha256').update(JSON.stringify({ purpose: 'dialogue_turn', messages: request.messages })).digest('hex');
+    return { c, selection, request, chars: wire.length, bytes: Buffer.byteLength(wire), messagesSha256, requestSha256 };
   });
+}
+
+/** Freeze the exact initial messages in run order, including case IDs and repeat counts. Repairs depend on the answer. */
+export function cPlanSha256(prepared: ReturnType<typeof prepareCCases>) {
+  const plan = prepared.map(({ c, request }) => ({ id: c.id, repeats: c.repeats, messages: request.messages }));
+  return createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+}
+
+/** Both modes use the same subset in fixture order. The four extra P3 contrasts are never sent by default. */
+export function selectedCCases(list?: string): CCase[] {
+  if (list === undefined) return cCases();
+  const ids = list.split(',');
+  const selected = cCases({ includeP3Contrasts: true }).filter(c => ids.includes(c.id));
+  if (selected.length !== ids.length) stop('unknown_or_duplicate_case');
+  return selected;
 }
 
 /** C's choice and its projection into both conditions (the program's step after C; D is not called). */
@@ -107,8 +126,9 @@ export async function executeCLive(options: { prepared: ReturnType<typeof prepar
   for (const file of ['usage.jsonl', 'requests.jsonl', 'responses.jsonl', 'results.jsonl', 'summary.json'])
     writeFileSync(join(root, file), '', { flag: 'wx', mode: 0o600 });
   const log: Log = (file, row) => appendFileSync(join(root, file), JSON.stringify(row) + '\n', { mode: 0o600, flush: true });
-  log('requests.jsonl', { plan: prepared.map(p => ({ case: p.c.id, repeats: p.c.repeats, chars: p.chars, offered: p.c.offered, note: p.c.note })),
-    limits, price, tree });
+  log('requests.jsonl', { plan: prepared.map(p => ({ case: p.c.id, repeats: p.c.repeats, chars: p.chars,
+    messagesSha256: p.messagesSha256, requestSha256: p.requestSha256, offered: p.c.offered, note: p.c.note })),
+    planSha256: cPlanSha256(prepared), limits, price, tree });
   const remote = await openRemoteValidationProxy(root);
   let ledger: ReturnType<typeof createValidationTransport> | undefined;
   let seq = 0;
@@ -141,16 +161,21 @@ export async function executeCLive(options: { prepared: ReturnType<typeof prepar
 }
 
 async function main(args: string[]) {
-  if (args.length === 1 && args[0] === '--plan') {
-    const prepared = prepareCCases();
+  const subset = args.at(-2) === '--cases';
+  const command = subset ? args.slice(0, -2) : args;
+  const list = subset ? args.at(-1) : undefined;
+  if (command.length === 1 && command[0] === '--plan') {
+    const prepared = prepareCCases(selectedCCases(list));
     console.log(JSON.stringify({ cases: prepared.length, initialCalls: prepared.reduce((n, p) => n + p.c.repeats, 0),
-      limits: C_LIMITS, cases_: prepared.map(p => [p.c.id, p.chars, p.bytes]) }));
+      limits: C_LIMITS, cases_: prepared.map(p => [p.c.id, p.chars, p.bytes]), planSha256: cPlanSha256(prepared),
+      messagesSha256: Object.fromEntries(prepared.map(p => [p.c.id, p.messagesSha256])),
+      requestSha256: Object.fromEntries(prepared.map(p => [p.c.id, p.requestSha256])) }));
     return;
   }
-  const [mode, directory, flag, tree] = args;
-  if (args.length !== 4 || mode !== '--execute-live' || !/^c-live-\d{8}-\d{6}$/u.test(directory) ||
+  const [mode, directory, flag, tree] = command;
+  if (command.length !== 4 || mode !== '--execute-live' || !/^c-live-\d{8}-\d{6}$/u.test(directory) ||
       flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree)) stop('explicit_mode');
-  await executeCLive({ prepared: prepareCCases(), limits: C_LIMITS, privateRoot: cPrivateRoot, directory, tree, price: C_PRICE });
+  await executeCLive({ prepared: prepareCCases(selectedCCases(list)), limits: C_LIMITS, privateRoot: cPrivateRoot, directory, tree, price: C_PRICE });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

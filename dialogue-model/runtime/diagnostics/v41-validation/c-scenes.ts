@@ -38,10 +38,12 @@ function response(fields: Row): Row {
     naming: [], proposeNamesFor: [], parentCoverage: [], gaps: [], movement: stay,
     initiative: { lead: 'unknown', quoteIds: [] }, figurePass: noPass, work: noWork, close: 'continue', ...fields };
 }
+type GapOptions = ({ issue: string; point?: never } | { issue?: null; point: string }) &
+  { figures?: readonly string[]; humanLed?: string; aspect?: Aspect };
 function gap(turns: readonly Turn[], now: number, kind: 'explicit' | 'suspected' | 'undetermined', views: readonly [string, string, string],
-  { issue = null as string | null, figures = [left] as readonly string[], humanLed = 'none', aspect = 'whole' } = {}): Row {
+  { issue = null, point, figures = [left], humanLed = 'none', aspect = 'whole' }: GapOptions): Row {
   const q = quote(turns, now);
-  return { existingIssueId: issue, quoteId: q, figures, correctReferent: false, aspect, gap: kind,
+  return { existingIssueId: issue, point: point ?? null, quoteId: q, figures, correctReferent: false, aspect, gap: kind,
     ownView: views[0], partnerView: views[1], discrepancy: views[2], evidence: [q], status: 'open',
     humanLed, humanLedQuoteId: humanLed === 'none' ? null : q };
 }
@@ -88,7 +90,8 @@ const delegate = (turns: readonly Turn[], now: number) => ({ ...stay, kind: 'hum
 const plain: Assess = { progress: 'none', transition: 'unchanged', partnerContinuation: 'medium', continuation: 'medium',
   benefitElsewhere: 'medium', namingImpact: 'partly_hindered' };
 
-export function cCases(): CCase[] {
+/** The original twelve cases stay in their frozen order. Additional P3 contrasts require an explicit opt-in. */
+export function cCases({ includeP3Contrasts = false } = {}): CCase[] {
   const cases: CCase[] = [];
   const add = (id: string, lines: readonly string[], prior: (t: Turn[]) => TrialMemory, fields: (t: Turn[]) => Row,
     offered: COffered, note: string, assess: (id: string) => Assess = () => plain, history: readonly V41WorkEntry[] = legsThenTip,
@@ -103,23 +106,28 @@ export function cCases(): CCase[] {
     { actions: [['repair_now', 'carry']], kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'],
       newFigure: [{ issueId: 'tip', figureIds: [middle, right] }], aspects: [{ issueId: 'tip', figureId: left, aspects: ['contrast', 'orientation', 'naming'] }] },
     'P1 と、回答済みの論点の P4（別の未命名図形または P2 の legs へ）。');
-  add('p3-new', [...legsAndTip, 'ところで右の図形は、何かの道具っぽくない？'], legsAndTipMemory,
+  const firstHold = (id: string, cue: string, partnerContinuation: 'medium' | 'high') => add(id,
+    [...legsAndTip, 'ところで右の図形は、何かの道具っぽくない？' + cue], legsAndTipMemory,
     t => ({ target: { figures: [right], center: right, comparisonFigures: [] }, work: work(t, now, right),
-      gaps: [gap(t, now, 'undetermined', ['細長い部分と丸い部分がある', '何かの道具に見えると言っている', '同じ見立てになるかまだ判断できない'], { figures: [right] })] }),
+      gaps: [gap(t, now, 'undetermined', ['細長い部分と丸い部分がある', '何かの道具に見えると言っている', '同じ見立てになるかまだ判断できない'],
+        { figures: [right], point: '右の図形が双方に同じ道具に見えるか' })] }),
     { actions: [['hold', 'gather']], kinds: ['stay'], revisit: [] },
-    '判断未確定の新しい論点：P3 と情報収集。');
-  add('p3-repeat', ['右の図形、何かの道具っぽくない？', 'そうかもしれません。もう少し見てから考えますね。',
-    '持ち手みたいな細い部分があるよね。そこが分かると何の道具か見えてくるかも。'],
-  t => memory(t, [{ id: 'tool', figures: [right], turn: 1, kind: 'undetermined', attempt: 'hold', point: '右の図形の見立て',
-    views: ['細長い部分と丸い部分がある', '道具に見えると言っている', '同じ見立てになるかまだ判断できない'] }]),
-  t => ({ target: { figures: [right], center: right, comparisonFigures: [] }, work: work(t, 3, right),
-    gaps: [gap(t, 3, 'undetermined', ['細長い部分と丸い部分がある', '持ち手のような細い部分があると補足した', '同じ道具の見立てになるかまだ判断できない'],
-      { issue: 'tool', figures: [right] })] }),
-  { actions: [['hold', 'gather', 'carry']], kinds: ['stay', 'advance'], revisit: [],
-    newFigure: [{ issueId: 'tool', figureIds: [left, middle] }], aspects: [{ issueId: 'tool', figureId: right, aspects: ['contrast', 'orientation', 'naming'] }] },
-  '直前の AI の P3 の後、進展あり・相手の補足見込み高：二回目の P3 が候補に残る。',
-  () => ({ ...plain, progress: 'partial', partnerContinuation: 'high' }), [{ turn: 2, figureId: right }],
-  { mode: 'single', figures: [right], center: right });
+    '判断未確定の新しい論点：P3 と情報収集。', () => ({ ...plain, partnerContinuation }));
+  const repeatHold = (id: string, cue: string) => add(id,
+    ['右の図形、何かの道具っぽくない？', 'そうかもしれません。もう少し見てから考えますね。',
+      '持ち手みたいな細い部分があるよね。そこが分かると何の道具か見えてくるかも。' + cue],
+    t => memory(t, [{ id: 'tool', figures: [right], turn: 1, kind: 'undetermined', attempt: 'hold', point: '右の図形の見立て',
+      views: ['細長い部分と丸い部分がある', '道具に見えると言っている', '同じ見立てになるかまだ判断できない'] }]),
+    t => ({ target: { figures: [right], center: right, comparisonFigures: [] }, work: work(t, 3, right),
+      gaps: [gap(t, 3, 'undetermined', ['細長い部分と丸い部分がある', '持ち手のような細い部分があると補足した', '同じ道具の見立てになるかまだ判断できない'],
+        { issue: 'tool', figures: [right] })] }),
+    { actions: [['hold', 'gather', 'carry']], kinds: ['stay', 'advance'], revisit: [],
+      newFigure: [{ issueId: 'tool', figureIds: [left, middle] }], aspects: [{ issueId: 'tool', figureId: right, aspects: ['contrast', 'orientation', 'naming'] }] },
+    '直前の AI の P3 の後、進展あり・相手の補足見込み高：二回目の P3 が候補に残る。',
+    () => ({ ...plain, progress: 'partial', partnerContinuation: 'high' }), [{ turn: 2, figureId: right }],
+    { mode: 'single', figures: [right], center: right });
+  firstHold('p3-new', '', 'medium');
+  repeatHold('p3-repeat', '');
   add('p5', [...legsAndTip, '向きは違うみたいだけど、ほかの形は同じだね。'], legsAndTipMemory,
     t => ({ gaps: [gap(t, now, 'explicit', tipViews, { issue: 'tip' })], proposeNamesFor: [left], work: work(t, now) }),
     { actions: [['repair_now', 'carry', 'practical']], kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'],
@@ -138,6 +146,15 @@ export function cCases(): CCase[] {
     { actions: [], kinds: ['stay', 'revisit'], revisit: ['legs'] },
     '監査 #31618 の反例：図形のやり過ごし。左上の図形に戻る候補はない。');
   scenes31666(add);
+  if (includeP3Contrasts) {
+    // Cross the final utterance cue with B's partnerContinuation on the first judgment. For the repeat, hold
+    // progress and partnerContinuation fixed. The cue changes no feature, answer, instruction or candidate.
+    const cue = 'あ、もう一つ分かりやすい特徴を見つけた！';
+    firstHold('p3-new-high', '', 'high');
+    firstHold('p3-new-cue', cue, 'medium');
+    firstHold('p3-new-cue-high', cue, 'high');
+    repeatHold('p3-repeat-cue', cue);
+  }
   // The within-figure case of audit #31621 (leaving ears and delegating tip or wing of the same figure) offers no P2 since
   // researcher decision #31649: tip and wing were never left for work on another figure, so it calls no C.
   return cases;
