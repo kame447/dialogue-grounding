@@ -3,8 +3,8 @@
 // The expected work figure is the researcher-facing oracle and never enters the model material.
 // From the repository root, on a clean reviewed tree:
 // node dialogue-model/runtime/diagnostics/v41-validation/a-live.ts --plan
-// node dialogue-model/runtime/diagnostics/v41-validation/a-live.ts --execute-live a-live-YYYYMMDD-HHMMSS --tree <tree>
-// Limits: #31666 sets no budget cap; these guards only stop a runaway run (12 cases × 3, each with at most one repair).
+// node dialogue-model/runtime/diagnostics/v41-validation/a-live.ts --execute-live a-live-YYYYMMDD-HHMMSS --tree <tree> [--cases <id,...>]
+// Limits: #31666 sets no budget cap; these guards only stop a runaway run (14 cases × 3, each with at most one repair).
 // Scoring (audit #31690): format acceptance and the semantic score are kept apart. The decoder still accepts an answer
 // without a usable work field (older format), but only an explicit work field ({figureId, quoteId}) can meet the oracle.
 import { execFileSync } from 'node:child_process';
@@ -23,7 +23,7 @@ import type { BLimits, Send } from './b-live.ts';
 import { cPrivateRoot } from './c-live.ts';
 import { v41CallOptions } from './pair.ts';
 
-export const A_LIMITS: BLimits = Object.freeze({ calls: 72, input: 2_000_000, output: 240_000, timeoutMs: 180_000, outputReserve: 8192 });
+export const A_LIMITS: BLimits = Object.freeze({ calls: 84, input: 2_000_000, output: 240_000, timeoutMs: 180_000, outputReserve: 8192 });
 export const A_REPEATS = 3;
 export const A_PRICE = 'unknown';
 const [left, middle, right] = VALIDATION_SLOTS;
@@ -88,6 +88,12 @@ export function aCases(): ACase[] {
     '真ん中の図形の脚は二本だよ。'], middle, 'AI の質問に答えて別の図形の通常の質問回答（#31649）。');
   add('question-other', [...base, 'ところで右の図形はどう見える？'], right, '対象が明確な別の図形の見え方の通常の質問（#31649、監査 #31690）。');
   add('question-unclear', [...base, 'ところで、ほかのはどう見える？'], null, '対象を特定できない質問（監査 #31690）。');
+  // Added after a-live-20261220-044638: there A did not resolve the partner's 「右の図形」 (layouts may differ) and asked
+  // which figure. Here the AI's own earlier description identifies the figure in the public dialogue.
+  const anchored = [legs, legsReply, tip, 'こちらでは、その先は左に尖って見えます。こちらの右端の図形は、細長い持ち手のような部分があります。'];
+  add('new-start-anchored', [...anchored, 'じゃあその持ち手のある図形にしよう。私には道具みたいに見えるよ。'], right,
+    'AI 自身の説明で特定できる別の図形の作業を相手が始めた。');
+  add('question-anchored', [...anchored, 'その持ち手のある図形、持ち手は上向き？'], right, 'AI 自身の説明で特定できる別の図形への通常の質問。');
   return cases;
 }
 
@@ -220,10 +226,12 @@ async function main(args: string[]) {
       cases_: prepared.map(p => [p.c.id, p.chars, p.c.expected]) }));
     return;
   }
-  const [mode, directory, flag, tree] = args;
-  if (args.length !== 4 || mode !== '--execute-live' || !/^a-live-\d{8}-\d{6}$/u.test(directory) ||
-      flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree)) stop('explicit_mode');
-  await executeALive(prepareACases(), directory, tree);
+  const [mode, directory, flag, tree, casesFlag, list] = args;
+  if (args.length !== 4 && args.length !== 6 || mode !== '--execute-live' || !/^a-live-\d{8}-\d{6}$/u.test(directory) ||
+      flag !== '--tree' || !/^[0-9a-f]{40}$/u.test(tree) || args.length === 6 && casesFlag !== '--cases') stop('explicit_mode');
+  const all = aCases(), only = list?.split(',');
+  if (only && (!only.length || only.some(id => !all.some(c => c.id === id)))) stop('unknown_case');
+  await executeALive(prepareACases(only ? all.filter(c => only.includes(c.id)) : all), directory, tree);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

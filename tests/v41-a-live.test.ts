@@ -21,7 +21,7 @@ const answer = (messages: Messages, figureId: string | null, center = 's-1001') 
 
 test('the fixed A cases are checked before any call: A only, no oracle, within the budget', () => {
   const prepared = prepareACases();
-  assert.equal(prepared.length, 12);
+  assert.equal(prepared.length, 14);
   assert.ok(prepared.reduce((n, p) => n + p.c.repeats * 2, 0) <= A_LIMITS.calls);
   for (const p of prepared) {
     assert.ok(isARequest(p.request.messages), p.c.id);
@@ -29,7 +29,7 @@ test('the fixed A cases are checked before any call: A only, no oracle, within t
     assert.ok(wire.includes(JSON.stringify(p.c.publicTurns.at(-1)!.text)), p.c.id);
     assert.doesNotMatch(wire, /acase-|"expected"|"note"/u);
   }
-  assert.deepEqual(aCases().map(c => c.expected), ['s-1001', null, null, null, null, 's-1001', null, 's-1001', 's-1003', 's-1002', 's-1003', null]);
+  assert.deepEqual(aCases().map(c => c.expected), ['s-1001', null, null, null, null, 's-1001', null, 's-1001', 's-1003', 's-1002', 's-1003', null, 's-1003', 's-1003']);
   // The boundary case: the attention and work before this turn are on the right figure, not on the expected one.
   const boundary = prepared.find(p => p.c.id === 'acase-boundary')!;
   const material = JSON.parse(boundary.request.messages.at(-1)!.content as string);
