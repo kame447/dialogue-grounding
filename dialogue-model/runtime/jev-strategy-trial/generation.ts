@@ -2,6 +2,7 @@ import type { ObservationInput, ObservationMemo } from "../observation/contract.
 import type { AgreementMode, FigureId, PublicTurn, RequestMessage } from "../v26/contract.ts";
 import { projectComparisonForGeneration } from "./comparison.ts";
 import type { ComparisonIndex } from "./comparison.ts";
+import { resolvePublicQuote } from "./evidence.ts";
 import type { EvidenceIssue, EvidenceTable, QuoteId } from "./evidence.ts";
 import { targetLabel } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
@@ -214,12 +215,17 @@ function v41CurrentView(input: V41GenerationInput | undefined, id: string, resol
   return row && { 状態: resolved ? `解消（公開の根拠で解消した。解消前の認定: ${v41GapLabel[row.gap]}）` : v41GapLabel[row.gap], 自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy, 根拠の引用: row.quoteId };
 }
 
-function v41PastView(input: V41GenerationInput | undefined, id: string, evidence: EvidenceTable) {
-  const row = input?.past[id];
-  return row && {
+function v41PastView(row: V41SavedRecognition, publicTurns: readonly PublicTurn[]) {
+  // An earlier recognition can cite a partial span absent from this turn's evidence table.
+  const turns = new Map(publicTurns.map(turn => [turn.turn, turn]));
+  return {
     手番: row.turn, 状態: v41GapLabel[row.gap], 記録時点の扱い: row.status === "resolved" ? "解消済み" : "未解決", 対象: row.figures,
     自分の見え方: row.ownView, 相手の見え方: row.partnerView, 違い: row.discrepancy,
-    根拠: row.evidence.map(quoteId => evidence.quotes[quoteId]).filter(quote => quote !== undefined),
+    根拠: row.evidence.map(id => {
+      const quote = resolvePublicQuote(turns, id);
+      if (!quote) throw new TypeError("unresolved_v41_past_recognition_quote");
+      return quote;
+    }),
   };
 }
 
@@ -629,7 +635,7 @@ export function captureGeneration(
   // For a return to an earlier issue, the earlier recognition and this turn's recognition (if any) are separate fields.
   const destinationResolved = !!destinationSubject && execution.issues.some(({ subject, action }) => subject.id === destinationSubject.id && action.kind === "resolve");
   const v41Destination = v41 && destination?.kind === "issue" && destinationSubject ? {
-    ...(v41PastView(v41Input, destinationSubject.id, evidence) && { 過去の認定: v41PastView(v41Input, destinationSubject.id, evidence) }),
+    ...(v41Input?.past[destinationSubject.id] && { 過去の認定: v41PastView(v41Input.past[destinationSubject.id], context.publicTurns) }),
     // The destination's state says what the issue row says: a resolved issue is shown as resolved in both places.
     ...(v41CurrentView(v41Input, destinationSubject.id, destinationResolved) && { 今回の認定: v41CurrentView(v41Input, destinationSubject.id, destinationResolved) }),
   } : undefined;

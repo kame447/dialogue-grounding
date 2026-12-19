@@ -318,17 +318,24 @@ test('long material preserves D instructions and examples and is sent in full', 
 // target any more: every field arrives in full, over what used to be the 16,000-character target, and nothing is recorded
 // as reduced.
 test('long material at its original size arrives in full with no character target and no reduction record', async () => {
-  const gaps = [1, 2, 3].map(i => ({ ...gap(), discrepancy: '判断材料'.repeat(1600) + i }));
-  const { generation, payload } = await run({ gaps });
-  assert.equal(generation.inputBudget, undefined);
-  const sent = generation.messages.reduce((sum, m) => sum + (typeof m.content === 'string' ? m.content.length : 0), 0);
-  assert.ok(sent > 16_000, 'above the former target');
-  assert.equal(payload.論点への指示.length, gaps.length);
-  for (const [index, row] of payload.論点への指示.entries()) {
-    assert.equal(row.今回の認定.違い, gaps[index].discrepancy);
-    assert.ok(row.指示.endsWith(prompts.V41_GENERATION_LINES.hold));
-    assert.equal(row.指示.match(/・人「/gu)?.length, 6);
-    assert.ok(row.要点 && row.公開根拠.length > 0, 'point and public grounds travel with the row');
+  // Keep both sides of the merge: a long discrepancy alone, and A's equally long point (072e29a1).
+  for (const longPoint of [false, true]) {
+    const gaps = [1, 2, 3].map(i => {
+      const discrepancy = '判断材料'.repeat(1600) + i;
+      return { ...gap(), discrepancy, ...(longPoint && { point: discrepancy }) };
+    });
+    const { generation, payload } = await run({ gaps });
+    assert.equal(generation.inputBudget, undefined);
+    const sent = generation.messages.reduce((sum, m) => sum + (typeof m.content === 'string' ? m.content.length : 0), 0);
+    assert.ok(sent > 16_000, 'above the former target');
+    assert.equal(payload.論点への指示.length, gaps.length);
+    for (const [index, row] of payload.論点への指示.entries()) {
+      assert.equal(row.要点, gaps[index].point);
+      assert.equal(row.今回の認定.違い, gaps[index].discrepancy);
+      assert.ok(row.指示.endsWith(prompts.V41_GENERATION_LINES.hold));
+      assert.equal(row.指示.match(/・人「/gu)?.length, 6);
+      assert.ok(row.要点 && row.公開根拠.length > 0, 'point and public grounds travel with the row');
+    }
   }
 });
 

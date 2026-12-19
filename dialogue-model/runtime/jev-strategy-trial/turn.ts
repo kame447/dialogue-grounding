@@ -230,9 +230,12 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     : root.kind;
   const { arrival } = plan;
   const after = execution.arrival;
-  // v41: the move D was told to show is the execution plan's root. Whether the partner followed it is not decided on this
-  // turn; it stays "unconfirmed" until A's next recognition. The plan is C's choice and stays as it was.
-  const moveEstablishment = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit")
+  // After a handover the root keeps the partner's request. Only an executed AI carry without an explicit
+  // partner leave adds an independent move here. Its establishment awaits A's next recognition.
+  const request = execution.handover?.moveRequest;
+  const delegatedCarry = execution.root.kind === "human" && request && !request.leave.length && !request.figures?.length &&
+    execution.issues.some(({ action }) => action.kind === "carry" && action.origin.kind === "ai");
+  const moveEstablishment = generationContext?.participantV41 && (execution.root.kind === "advance" || execution.root.kind === "revisit" || delegatedCarry)
     ? "unconfirmed" as const : undefined;
   // v41: the naming operations of the plan that the held naming judgment removed from the execution (v41SettleNaming).
   // An adoption replaced by a keep is still an adoption that was not carried out.
