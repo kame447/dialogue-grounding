@@ -279,8 +279,8 @@ test('putting back the 1218996a B and C parts restores the 1218996a request byte
     gap: 'undetermined', ownView: '角が二つ', partnerView: '鳥に見える', discrepancy: '見立てをまだ判断できない', evidence: [q3],
     action: 'hold', origin: 'ai', originQuoteId: null, actual: 'unknown', continueHere: 'yes', benefitElsewhere: 'no' }] };
   const A = prepareVisualDecision({ task: '共同命名', publicTurns, own, observationMemo, prior, previousAttention: null, participantV41: true });
-  // A gained only the initiative line and field (tests/v41-a-recognition.test.ts proves the removal restores f4f8ad76…).
-  assert.equal(sha(A.request), 'afb43caebb4491234cbd0198fb874892676740a25147720e0b64541e4f46ad8d');
+  // A gained only the initiative and figure-pass lines and fields (tests/v41-a-recognition.test.ts proves the removal restores f4f8ad76…).
+  assert.equal(sha(A.request), '955a1d505e492bd18042c8899d1e300ce9601460cb2ca349ebc50b56f9e48f7b');
   const evaluated = A.decode(JSON.stringify(stagedDecision(A.request, fixture))).evaluation!;
   const B = structuredClone(evaluated.request) as Row;
   const C = structuredClone(evaluated.decode(JSON.stringify({ evaluations: [{ id: 'beak', ...evaluation, transition: 'unknown' }] })).request) as Row;

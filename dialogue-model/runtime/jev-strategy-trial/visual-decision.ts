@@ -18,7 +18,7 @@ import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION, V41_EVALUATION_VERSION, V41_RECOGNITION_VERSION, V41_SELECTION_VERSION,
   V41_TRANSPORT_LIMITS } from './visual-contract.ts';
-import type { V41Candidates, V41Evaluation, V41EvaluationTrace, V41GapKind, V41Handover, V41HandlingAction, V41Initiative, V41PriorBasis, V41PriorRecognition,
+import type { V41Candidates, V41Evaluation, V41EvaluationTrace, V41FigurePass, V41GapKind, V41Handover, V41HandlingAction, V41Initiative, V41PriorBasis, V41PriorRecognition,
   V41SelectionTrace } from './visual-contract.ts';
 import type { SavedEvaluation, TrialIssue, TrialMemory } from './memory.ts';
 import { V41_EVALUATION_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from './v41-instructions.ts';
@@ -423,6 +423,13 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     if (source === 'replies') throw new TypeError(staleReplyQuote);
     return fail();
   }
+  /** v41 A: a figure pass with its current quote. An absent or empty pass is none. */
+  function readFigurePass(value: unknown): V41FigurePass | null {
+    if (value == null) return null;
+    const r = row(value), passed = figureList(r.figures);
+    if (!passed.length) return r.quoteId == null ? null : fail();
+    return { figures: passed, quoteId: currentQuote(r.quoteId) };
+  }
   /** v41 A: who leads the current work, with public evidence. Only lead=unknown may come without a quote. */
   function readInitiative(value: unknown): V41Initiative {
     const r = row(value);
@@ -507,6 +514,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     }
     // v41: the next work is chosen among figures still unnamed after this turn's naming (an acceptance now counts).
     const moveLedger = v41 ? applyNamingChoices(prior.naming, naming, evidence.throughTurn + 1) : prior.naming;
+    // A figure the partner passed is not the next work the AI chooses.
+    const pass = v41 ? readFigurePass(value.figurePass) : null;
+    const open = (f: FigureId) => !currentNamingAgreement(moveLedger, f) && !pass?.figures.includes(f);
     const movement = row(value.movement);
     const movementKind = one(movement.kind, ['stay', 'advance', 'revisit', 'human']);
     const choose = one(movement.choose, ['none', 'ai', 'human']);
@@ -518,7 +528,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       : movement.figureId != null ? movement.aspect != null
         ? { kind: 'aspect' as const, figureId: figure(movement.figureId), aspect: one(movement.aspect, ['whole', 'contrast', 'orientation', 'naming']) }
         : { kind: 'figure' as const, figureId: figure(movement.figureId) }
-      : choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(f => !currentNamingAgreement(moveLedger, f)) }
+      : choose === 'ai' ? { kind: 'ai_choice' as const, figures: figures.filter(open) }
       : choose === 'human' ? { kind: 'partner_choice' as const } : null;
     if (destination?.kind === 'issue' && !prior.issues.some(i => i.id === destination.issueId)) fail();
     if (movementKind === 'human' && !mQuote || movementKind !== 'stay' && movementKind !== 'human' && !destination) fail();
@@ -619,7 +629,10 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         : next.kind === 'issue' ? subject.id === next.issueId
         : next.kind === 'aspect' ? subject.figures.includes(next.figureId) && subject.gap?.aspect === next.aspect : false)) fail();
     }
-    const destinationSubject = destination?.kind === 'issue' ? prior.issues.find(i => i.id === destination.issueId) : null;
+    const priorDestination = destination?.kind === 'issue' ? prior.issues.find(i => i.id === destination.issueId) : null;
+    // v41: this turn's correction of the destination issue's figures takes precedence; memory keeps the earlier recognition.
+    const corrected = v41 && priorDestination ? targetCorrections.find(c => c.issueId === priorDestination.id) : undefined;
+    const destinationSubject = priorDestination && corrected ? { ...priorDestination, figures: corrected.figures } : priorDestination;
     // Whether the conversation moved away and needs to return is a semantic judgment.
     // An unavailable or closed issue cannot be the target of that return.
     const invalidReturn = root.kind === 'revisit' && (!destinationSubject ||
@@ -629,8 +642,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const newFigure = destination?.kind === 'figure' || destination?.kind === 'aspect' &&
       carries.every(s => !s.subject.figures.includes(destination.figureId));
     if ((root.kind === 'advance' && newFigure) || (invalidReturn && carries.length)) {
-      const candidates = figures.filter(f => !currentNamingAgreement(moveLedger, f) &&
-        carries.every(s => !s.subject.figures.includes(f)));
+      const candidates = figures.filter(f => open(f) && carries.every(s => !s.subject.figures.includes(f)));
       if (candidates.length) root = { kind: 'advance', destination: { kind: 'ai_choice', figures: candidates } };
     }
     const allFocus = unique([...targetFigures, ...comparisonFigures]);
@@ -680,6 +692,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
       trace: { version, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
         rejectedNaming: decodedNaming.rejected, references, ...(initiative && { initiative }), ...(handover && { handover }),
+        ...(pass && { figurePass: pass }),
         ...(evaluation && { evaluation }), selection } };
   }
   function textRequest(recognized: Row, targets: Row, evaluations?: readonly V41Evaluation[]): VisualDecisionRequest {
@@ -738,24 +751,31 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     // v41: a partner who hands the next step to the AI makes the next work and reply AI-led. A's initiative, movement and
     // partner-led carries stay as recognized; the handover is recorded apart from them. Only the issues A recognized as
     // partner-led carries are left by the partner's request; handing over the lead alone does not drop the others.
+    const { root } = first.selected.plan;
+    const next = root.kind === 'human' ? root.destination : null;
+    // The destination's figures, with this turn's correction of a destination issue (plan.destinationSubject).
+    const destinationFigures = !next ? [] : next.kind === 'figure' || next.kind === 'aspect' ? [next.figureId]
+      : next.kind === 'issue' ? first.selected.plan.destinationSubject?.figures ?? [] : [];
+    const figurePass = first.trace.figurePass;
+    // A figure pass belongs to the partner's move, never includes the destination, and leaves a next figure to choose.
+    if (figurePass && (root.kind !== 'human' || figurePass.figures.some(f => destinationFigures.includes(f)) ||
+        next?.kind === 'ai_choice' && !next.figures.length)) fail();
     const handover: V41Handover | undefined = v41 && direction.kind === 'advance' &&
       direction.requestedWork.kind === 'delegate_to_ai' ? { requestedBy: 'human', quoteId: direction.quoteId, leadAfter: 'ai',
         destinationChooser: 'ai', moveRequest: { by: 'human', quoteId: direction.quoteId,
-          leave: issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').map(i => i.subject.id) } }
+          leave: issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').map(i => i.subject.id),
+          ...(figurePass && { figures: figurePass.figures }) } }
       : undefined;
-    /** The partner explicitly left part of the current work (A's partner-led carries): that move is kept. */
-    const explicitLeave = !!handover && handover.moveRequest.leave.length > 0;
+    /** The partner explicitly left part of the current work (A's partner-led carries or figure pass): that move is kept. */
+    const explicitLeave = !!handover && (handover.moveRequest.leave.length > 0 || !!handover.moveRequest.figures?.length);
     // v41 (researcher #31613): naming a figure together is the work above its sub-issues (neck, body, ...). A partner who
     // passes the figure under work and moves to another figure leaves every undecided sub-issue of that figure for now,
     // without leaving each one. They are held: neither resolved nor an AI P4, so the condition never reaches them. The
-    // passed figures are the figure under work before this turn (when the partner named a destination elsewhere) and the
-    // figures of A's partner-led carries, minus the destination. A handover alone, or leaving one sub-issue for another
-    // aspect of the same figure, passes no figure.
-    const { root } = first.selected.plan;
-    const next = root.kind === 'human' ? root.destination : null;
-    const destinationFigures = !next ? [] : next.kind === 'figure' || next.kind === 'aspect' ? [next.figureId]
-      : next.kind === 'issue' ? prior.issues.find(i => i.id === next.issueId)?.figures ?? [] : [];
-    const passed = !v41 || root.kind !== 'human' ? [] : unique([...destinationFigures.length ? currentFocus : [],
+    // passed figures are A's figure pass, the figure under work before this turn (when the partner named a destination
+    // elsewhere) and the figures of A's partner-led carries, minus the destination. A handover alone, or leaving one
+    // sub-issue for another aspect of the same figure, passes no figure.
+    const passed = !v41 || root.kind !== 'human' ? [] : unique([...figurePass?.figures ?? [],
+      ...destinationFigures.length ? currentFocus : [],
       ...issues.filter(i => i.action.kind === 'carry' && i.action.origin.kind === 'human').flatMap(i => i.subject.figures)])
       .filter(f => !destinationFigures.includes(f));
     const onPassed = (figureIds: readonly FigureId[]) => figureIds.some(f => passed.includes(f)) &&

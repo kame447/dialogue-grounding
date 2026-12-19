@@ -413,6 +413,63 @@ test('figure pass (#31613): every undecided sub-issue of the passed figure is he
   assert.deepEqual(alone.candidates.movement.revisit, ['ears', 'legs']);
 });
 
+test('figure pass recognized by A (audit #31618): held rows, no P2 or next figure on the passed figure, kept on failure', () => {
+  const onA: Focus = { mode: 'single', figures: [a], center: a };
+  const withEars = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a]), issue('ears', [a]), issue('legs', [b])],
+    attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] }),
+  { recognitions: [recognized('ears', [a]), recognized('legs', [b]), recognized('tip', [a])] });
+  const pass = { figures: [a], quoteId: quote(1) };
+  const choice = (decision: VisualDecision) => {
+    const { root } = decision.selected.plan;
+    return root.kind === 'human' && root.destination?.kind === 'ai_choice' ? root.destination.figures : null;
+  };
+  // "この図は一旦飛ばして、別の図をそちらで選んで。": a handover with no sub-issue exchange now. The pass is recorded in
+  // the handover, a's old issue is no P2 target, and a is not among the next figures; the move survives a failed B.
+  const skip = prepare(withEars, { gaps: [], movement: handedOver, figurePass: pass }, 1, history(1), onA);
+  assert.deepEqual(skip.decision.trace.handover?.moveRequest, { by: 'human', quoteId: quote(1), leave: [], figures: [a] });
+  assert.deepEqual(skip.decision.trace.figurePass, pass);
+  assert.deepEqual(stageRows<string>(skip.evaluation!.request.messages, 'evaluate'), ['legs']);
+  assert.deepEqual([choice(skip.decision), choice(skip.evaluation!.unavailable('request_failed'))], [[b, c], [b, c]]);
+  // "次の作業は任せるよ。": a handover alone passes nothing; a's old issue stays a P2 target and a a next figure.
+  const handed = prepare(withEars, { gaps: [], movement: handedOver }, 1, history(1), onA);
+  assert.ok(stageRows<string>(handed.evaluation!.request.messages, 'evaluate').includes('ears'));
+  assert.deepEqual(choice(handed.decision), [a, b, c]);
+  // The partner choosing the next work, two sub-issues of a and no per-issue carry: both are held and C is skipped.
+  const partnerChooses = { ...handedOver, choose: 'human' };
+  const both = prepare(withEars, { gaps: [gap('explicit', 'tip'), gap('undetermined', null, [a])], movement: partnerChooses,
+    figurePass: pass }, 1, history(1), onA).evaluation!;
+  const ids = stageRows<string>(both.request.messages, 'evaluate').filter(id => id === 'tip' || id.includes('local'));
+  const allowed = new Map(stageRows<V41PriorRecognition>(both.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
+  const skipped = both.decode(JSON.stringify({ evaluations: stageRows<string>(both.request.messages, 'evaluate').map(id => ({ id,
+    ...evaluation, progress: allowed.get(id)!.progress[0], transition: allowed.get(id)!.transition[0] })) }));
+  assert.deepEqual([skipped.request, (skipped.decision.trace.selection as { held?: readonly string[] }).held], [null, ids]);
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const) {
+    assert.equal(projectExecution(skipped.decision.selected.plan, strategy, plainRepair).changes.length, 0);
+  }
+  // A pass without a partner move, or one that includes the destination, is not a valid recognition.
+  for (const fixture of [{ movement: stay, figurePass: pass }, { movement: { ...stay, kind: 'human', figureId: a, quoteId: quote(1) }, figurePass: pass }]) {
+    assert.throws(() => prepare(withEars, { gaps: [], ...fixture }, 1, history(1), onA), /invalid_v40_visual_decision/);
+  }
+});
+
+test('a destination issue corrected to another figure this turn is judged on the corrected figure (audit #31618 item 2)', () => {
+  const onA: Focus = { mode: 'single', figures: [a], center: a };
+  const prior = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', [a]), issue('ears', [a])],
+    attempts: [{ issueId: 'tip', attempt: { id: 'tip@2', turn: 2, kind: 'repair_now', evidence: [quote(0)] } }] }),
+  { recognitions: [recognized('ears', [a]), recognized('tip', [a])] });
+  // "この図は飛ばそう。前の耳は二つ目の図のことだよ。その耳の話に戻ろう。"
+  const ears = { ...gap('explicit', 'ears', [b]), correctReferent: true, evidence: [quote(0), quote(1)] };
+  const toEars = { ...stay, kind: 'human', issueId: 'ears', quoteId: quote(1) };
+  const run = stages(prior, { gaps: [ears, gap('explicit', 'tip'), gap('undetermined', null, [a])], movement: toEars },
+    () => ({}), history(1), onA);
+  assert.deepEqual(run.material.decide, ['ears']);
+  const decision = run.C.decode(select([{ id: 'ears', action: 'repair_now' }])) as VisualDecision;
+  assert.equal((decision.trace.selection as { held?: readonly string[] }).held?.length, 2);
+  assert.deepEqual(decision.selected.plan.destinationSubject?.figures, [b]);
+  // The earlier recognition stays in memory.
+  assert.deepEqual(prior.issues.find(i => i.id === 'ears')?.figures, [a]);
+});
+
 test('re-audit 3 (#31565 item 1): after a partner-led carry and a handover, the AI still chooses the destination', () => {
   const leave = { ...gap('explicit', 'tip'), humanLed: 'carry', humanLedQuoteId: quote(1) };
   const { B, C, candidates } = stages(withLegs, { gaps: [leave], movement: handedOver });

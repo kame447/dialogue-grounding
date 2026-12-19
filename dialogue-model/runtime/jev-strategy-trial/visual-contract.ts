@@ -83,8 +83,11 @@ export type V41Initiative = Readonly<{ lead: 'ai' | 'human' | 'joint' | 'unknown
  */
 export type V41Handover = Readonly<{
   requestedBy: 'human'; quoteId: QuoteId; leadAfter: 'ai'; destinationChooser: 'ai';
-  moveRequest: Readonly<{ by: 'human'; quoteId: QuoteId; leave: readonly string[] }>;
+  /** leave: issues A recognized as partner-led carries. figures: A's figure pass (only when the partner passed one). */
+  moveRequest: Readonly<{ by: 'human'; quoteId: QuoteId; leave: readonly string[]; figures?: readonly FigureId[] }>;
 }>;
+/** v41 A (researcher #31613): the partner passes these figures as a whole for another figure, with the public quote. */
+export type V41FigurePass = Readonly<{ figures: readonly FigureId[]; quoteId: QuoteId }>;
 export type V41EvaluationTrace = Readonly<{
   version: typeof V41_EVALUATION_VERSION;
   status: 'not_called' | 'ok' | 'unavailable';
@@ -195,6 +198,8 @@ export type VisualDecision = Readonly<{
     initiative?: V41Initiative;
     /** v41 only: the handover of the next step, derived from A's movement and partner-led carries. */
     handover?: V41Handover;
+    /** v41 only: A's figure pass. */
+    figurePass?: V41FigurePass;
     evaluation?: V41EvaluationTrace;
     selection: VisualSelectionTrace | V41SelectionTrace;
     fallbackReason?: VisualFailure;

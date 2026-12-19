@@ -215,9 +215,12 @@ export const V41_RECOGNITION_SHAPE = {
   movement: { kind: 'stay|human', figureId: null, issueId: null,
     aspect: null, choose: 'none|ai|human', quoteId: null },
   initiative: { lead: 'ai|human|joint|unknown', quoteIds: ['public quote ID'] },
+  figurePass: { figures: [], quoteId: null },
   close: 'continue|consult|acknowledge_human',
 } as const;
 
+/** The one A line for a figure pass (researcher #31613): the partner passes a figure as a whole for another figure. */
+export const V41_FIGURE_PASS_RECOGNITION = 'figurePass は、相手が今回の公開発話で、今の図形（の共同命名）をいったんやり過ごして別の図形へ移る旨を示した時だけ、やり過ごす図形の ID を figures に、その根拠となる今回の引用IDを quoteId に記す。このとき movement は human で、移動先の図形を figures に含めない。首や耳など下位の論点ごとに離れると言っていなくてよい。次の作業の選択を任されただけの時、同じ図形の一部の論点だけを離れて同じ図形にとどまる時、比較しただけの時は記さず、figures=[]、quoteId=null とする。';
 /** The one A line for the current work's initiative (C uses it as material for P2/P4). */
 export const V41_INITIATIVE_RECOGNITION = 'initiative は、今の作業（いま扱っている図形・論点のやり取り）を主に進めているのが誰かを公開対話から認定する。ai はAIが対象や話題を切り出して進めている、human は相手が進めている、joint は双方が提案し合って進めている、根拠が足りなければ unknown。固定的な参加者の役割、直前の話者、発話の順番では決めない。次の作業の選択を任されたことや移行を求められたことは movement に記し、initiative には今の作業の主導者だけを記す。quoteIds にはその根拠の公開引用IDを挙げ、unknown なら [] でよい。';
 
@@ -248,6 +251,7 @@ export const V41_RECOGNITION_INSTRUCTIONS = [
   'movement の human は人が現在求めた移行。比較だけでは移行しない。人の「次どうする？」で選択を任されていれば choose=ai とし、余計な委任確認を挟まない。',
   'movement の移動先は、figureId、issueId、choose の一つの方式だけで指定する。通常の新図形は発話生成側のTerraが選ぶ。相手が対象を明示指定した場合だけ figureId を入れ、issueId=null、choose=none。その図形の特定の側面なら aspect も入れてよい。既存論点への移行なら issueId だけ、行き先の選択を任せるなら choose=ai または human だけ。使わないIDとaspectはnull。choose=ai は「AIが既に具体的な図形を選んだ」という意味ではない。stay は移動先なしでよい。',
   V41_INITIATIVE_RECOGNITION,
+  V41_FIGURE_PASS_RECOGNITION,
   jsonOnly, JSON.stringify(V41_RECOGNITION_SHAPE),
 ].join('\n');
 
@@ -293,7 +297,7 @@ export const V41_SELECTION_CANDIDATE_LINES = [
   'carry を伴わない revisit は単独の P2 で、今の作業が自然に一区切りし次の作業を選べる場合に検討する。次の図形を既に始めた相手を遮らない。過去の論点が残っているだけで戻らず、今の命名に必要か、再開して進む見込みがあるかを考え、次の図形へ進む通常の進行も選べる。',
   '複数の論点にはそれぞれ対応を選べるが、互いに矛盾する作業を同じ手番で始めない。advance や revisit で AI が別の作業へ移る場合は、相手の返答を待つ repair_now・gather・hold を同じ手番で選ばない。AI が主導する作業の移行は一つだけ。相手が明示した移動は取り消さない。自然な回答や見え方の差を述べることは他の対応と共存できる。',
   'initiative は今の作業を誰が主導しているかについての A の認定です。AI が主導している場合や次の作業の選択を任された場合は、自然な移動を検討してよい。相手が主導している場合は相手の進行を尊重し、移るなら提案や相談の形にする。相手が主導していることだけを理由に carry を除かない。',
-  'handover がある場合、相手は次の作業の選択を AI に任せており、次の作業と次の発話は AI が主導する（initiative は任される前の今の作業の主導者のまま）。handover.moveRequest.leave にある論点は相手が明示的に離れた論点で、相手の移動は維持される。そのため leave が空でなければ、ほかの論点の候補は相手の移動と矛盾しない practical だけになる。leave が空なら主導権を任されただけで、今の論点を手放す求めではないので、通常の候補から選ぶ。今の論点で相手の返答を待つ repair_now・gather・hold を選べば、今回は移らずに今の作業を続ける。その場合 carry は選ばない。movement の stay は任された次の作業（新しい未命名図形）へ進むこと、revisit は候補の過去の論点を次の作業に選ぶことを表す。',
+  'handover がある場合、相手は次の作業の選択を AI に任せており、次の作業と次の発話は AI が主導する（initiative は任される前の今の作業の主導者のまま）。handover.moveRequest.leave にある論点と moveRequest.figures にある図形は相手が明示的に離れたもので、相手の移動は維持される。離れた図形の未決の論点は保留され、候補に出ない。leave か figures があれば、ほかの論点の候補は相手の移動と矛盾しない practical だけになる。どちらもなければ主導権を任されただけで、今の論点を手放す求めではないので、通常の候補から選ぶ。今の論点で相手の返答を待つ repair_now・gather・hold を選べば、今回は移らずに今の作業を続ける。その場合 carry は選ばない。movement の stay は任された次の作業（新しい未命名図形）へ進むこと、revisit は候補の過去の論点を次の作業に選ぶことを表す。',
   'practical は、対象の図形すべての共有が十分で、その論点の evaluations の namingImpact が can_proceed の場合にだけ候補に入る。上の P5 の「次善的合意を選択してください」は、その条件のとき practical を選択肢にできるという意味で、P1・P4 より常に優先する意味ではない。P1・P4・P5 の間に決まった優先順位はない。practical を選んでも、すぐに名前を提案・採用することや、見え方の差を解消することは求めない。',
 ];
 
