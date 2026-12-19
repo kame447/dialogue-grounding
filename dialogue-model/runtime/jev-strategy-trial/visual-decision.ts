@@ -639,7 +639,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
         resolutions.push({ issueId: id, resolution: { turn: evidence.throughTurn, evidence: sources as [QuoteId, ...QuoteId[]] } });
       } else if (actionKind === 'hold' || actionKind === 'carry') {
         if (!v41 && actionKind === 'hold' && !human && existing && aiHoldUsed(existing)) action = { kind: 'repair_now' };
-        else if (actionKind === 'carry' && !destination) fail();
+        // A partner can explicitly leave an issue without saying who chooses the next work (#31541).
+        else if (actionKind === 'carry' && !destination && !(v41 && human && movementKind === 'human')) fail();
         else if (actionKind === 'hold') action = origin.kind === 'human' ? { kind: 'hold', origin }
           // v41: a refused AI hold gathers information on the undetermined issue (P3 is offered only there), never P1.
           : { kind: 'hold', origin: { kind: 'ai' }, ifRefused: v41 ? 'gather' : 'repair_now' };
@@ -658,9 +659,9 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     const carries = subjects.filter(s => s.action.kind === 'carry');
     // The carries that leave their whole figure: an AI carry (P4), and a partner-led carry unless A stated the figure pass.
     const leaving = carries.filter(s => !passStated || s.action.kind === 'carry' && s.action.origin.kind === 'ai');
-    if (carries.length) {
-      if (root.kind === 'stay' || !root.destination) fail();
-      const next = root.destination;
+    if (carries.length && destination) {
+      if (root.kind === 'stay') fail();
+      const next = destination;
       if (next.kind === 'ai_choice') {
         const remaining = next.figures.filter(f => leaving.every(s => !s.subject.figures.includes(f)));
         if (!remaining.length) fail();

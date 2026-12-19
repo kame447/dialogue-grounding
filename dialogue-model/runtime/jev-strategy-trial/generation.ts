@@ -501,6 +501,8 @@ export function captureGeneration(
       !currentNamingAgreement(nextNaming, subject.figures[0]) ? [subject.figures[0]] : []))];
   const nextFigure = root.kind === "human" && root.destination?.kind === "figure" ? root.destination.figureId : undefined;
   const selfChoice = root.kind !== "stay" && root.destination?.kind === "ai_choice" ? root.destination : undefined;
+  // A handover survives the last naming agreement, but there is no next figure to ask D to choose.
+  const noNextFigure = v41 && selfChoice?.figures.length === 0;
   const delegated = context.v38 && root.kind === "human" && execution.requestDirection.kind === "advance" &&
     (execution.requestDirection.requestedWork.kind === "delegate_to_ai" ||
       execution.requestDirection.requestedWork.kind === "unspecified" && (nextFigure || selfChoice));
@@ -646,7 +648,7 @@ export function captureGeneration(
     作業の主導: v41Initiative,
     移行の依頼: v41Direction,
     論点への指示: activeIssues.flatMap(directive),
-    次の作業: approach || participantV39 && destination ? {
+    次の作業: !noNextFigure && (approach || participantV39 && destination) ? {
       指示: context.participantV41 && root.kind === "revisit" ? approach + "\n" + V41_GENERATION_LINES.revisit : approach,
       行き先: destination ? { ...targetView(destination, evidence, destinationView), ...v41Destination } : undefined,
       実際に着いた後の作業: !participantV39 && arrival?.kind === "work" ? "着地した点を調べ始める。" : undefined } : undefined,
