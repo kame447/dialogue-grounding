@@ -85,12 +85,12 @@ test('candidate sets follow the current recognition, P4 needs an issue raised be
   assert.deepEqual(stages(createTrialMemory(), { gaps: [gap('undetermined')] }).candidates.handling.map(h => h.actions), [['hold', 'gather']]);
   // The same issue after the AI answered it: P4 joins, with another unnamed figure or another aspect of a (tip is 'whole')
   // as a destination.
-  const ofA = [{ figureId: a, aspects: ['contrast', 'orientation', 'naming'] }];
+  const ofA = [{ issueId: 'tip', figureId: a, aspects: ['contrast', 'orientation', 'naming'] }];
   for (const [kind, actions] of [['explicit', ['repair_now', 'carry']], ['suspected', ['repair_now', 'carry']],
     ['undetermined', ['hold', 'gather', 'carry']]] as const) {
     const { candidates } = stages(answered, { gaps: [gap(kind, 'tip')] });
     assert.deepEqual(candidates.handling, [{ id: 'tip', gap: kind, actions, previousAiHold: false }], kind);
-    assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance'], revisit: [], aspects: ofA });
+    assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance'], revisit: [], newFigure: ['tip'], aspects: ofA });
   }
   // Researcher #31653: a past P1 is one sign, not a condition. An issue recognized before but never handled by a recorded
   // AI strategy (a failed B or C left it in_progress) is offered P4 as well; C weighs the public dialogue and B.
@@ -155,8 +155,8 @@ test('with P4 possible and P2 targets, B evaluates both in the same call and C m
   const legs = stageRows<V41PriorRecognition>(B.request.messages, 'priorRecognitions').find(r => r.id === 'legs')!;
   assert.deepEqual([legs.now, legs.allowed], ['not_recognized', { progress: ['not_applicable'], transition: ['not_applicable'] }]);
   assert.deepEqual(evaluations.map(e => e.id), ['tip', 'legs']);
-  assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'],
-    aspects: [{ figureId: a, aspects: ['contrast', 'orientation', 'naming'] }] });
+  assert.deepEqual(candidates.movement, { kinds: ['stay', 'advance', 'revisit'], revisit: ['legs'], newFigure: ['tip'],
+    aspects: [{ issueId: 'tip', figureId: a, aspects: ['contrast', 'orientation', 'naming'] }] });
   const decision = C.decode(select([{ id: 'tip', action: 'carry' }], { ...stay, kind: 'revisit', issueId: 'legs' }));
   assert.equal(decision.selected.plan.root.kind, 'revisit');
   const carried = decision.selected.plan.issues.find(i => i.subject.id === 'tip')!.action;
@@ -165,7 +165,7 @@ test('with P4 possible and P2 targets, B evaluates both in the same call and C m
 
 test('P4 to an independent aspect of the same figure is a candidate with the existing aspect destination (#31653)', () => {
   const { C, candidates } = stages(answered, { gaps: [gap('explicit', 'tip')] });
-  assert.deepEqual(candidates.movement.aspects, [{ figureId: a, aspects: ['contrast', 'orientation', 'naming'] }]);
+  assert.deepEqual(candidates.movement.aspects, [{ issueId: 'tip', figureId: a, aspects: ['contrast', 'orientation', 'naming'] }]);
   const toContrast = { ...stay, kind: 'advance', figureId: a, aspect: 'contrast' };
   const { plan } = (C.decode(select([{ id: 'tip', action: 'carry' }], toContrast)) as VisualDecision).selected;
   assert.deepEqual([plan.root.kind, plan.root.kind !== 'stay' && plan.root.destination], ['advance', { kind: 'aspect', figureId: a, aspect: 'contrast' }]);
@@ -188,6 +188,99 @@ test('P4 to an independent aspect of the same figure is a candidate with the exi
   assert.deepEqual(onB.kind !== 'stay' && onB.destination, { kind: 'aspect', figureId: b, aspect: 'contrast' });
   // A partner's own move or a handover offers no aspect: the AI does not choose the move itself there.
   assert.equal(stages(answered, { gaps: [gap('explicit', 'tip')], movement: handedOver }).candidates.movement.aspects, undefined);
+});
+
+// BreezyKoch #31665 (researcher #31666): bugs in the P4 destinations and the boundary P2.
+const sub = (id: string, aspect: string) => ({ ...issue(id, [a]), gap: { ...issue(id, [a]).gap, aspect: aspect as 'whole' } });
+const agreedOn = (memory: TrialMemory, ...figuresNamed: string[]) => {
+  const proposals = figuresNamed.map(figureId => ({ figureId, name: '名' + figureId, quoteId: quote(0), turn: 2, proposedBy: 'human' as const }));
+  return { ...memory, naming: { ...memory.naming, proposals: [...memory.naming.proposals, ...proposals],
+    agreements: [...memory.naming.agreements, ...proposals.map(proposal => ({ proposal, evidenceQuoteId: quote(0), turn: 2, mode: 'full' as const }))] } };
+};
+test('#31665 item 1: a P4 aspect move is checked against the rows C carries, in any order of the rows', () => {
+  // On unnamed a: shape (contrast, can_proceed) gets P5, axis (orientation) is carried to the contrast aspect of a.
+  for (const order of [['shape', 'axis'], ['axis', 'shape']]) {
+    const prior = applyTrialUpdates(createTrialMemory({ newIssues: order.map(id => sub(id, id === 'shape' ? 'contrast' : 'orientation')) }),
+      { recognitions: order.map(id => recognized(id, [a])) });
+    const run = stages(prior, { gaps: order.map(id => ({ ...gap('explicit', id), aspect: id === 'shape' ? 'contrast' : 'orientation' })),
+      proposeNamesFor: [a] },
+      id => id === 'shape' ? { namingImpact: 'can_proceed' } : {});
+    assert.deepEqual(run.candidates.movement.aspects, order.map(id => ({ issueId: id, figureId: a,
+      aspects: ['whole', ...id === 'shape' ? [] : ['contrast'], ...id === 'axis' ? [] : ['orientation'], 'naming'] })), order.join());
+    const handling = order.map(id => ({ id, action: id === 'shape' ? 'practical' : 'carry' }));
+    const toContrast = { ...stay, kind: 'advance', figureId: a, aspect: 'contrast' };
+    const { plan } = (run.C.decode(select(handling, toContrast)) as VisualDecision).selected;
+    assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'aspect', figureId: a, aspect: 'contrast' }, order.join());
+    assert.deepEqual(['bypass-enabled', 'repair-first'].map(strategy =>
+      projectExecution(plan, strategy as 'bypass-enabled', plainRepair).execution.root.kind), ['advance', 'stay'], order.join());
+    // axis's own aspect, or contrast while shape is also carried, are outside the candidates.
+    for (const [rows, move] of [[handling, { ...toContrast, aspect: 'orientation' }],
+      [order.map(id => ({ id, action: 'carry' })), toContrast]] as const) {
+      assert.equal(rejection(() => run.C.decode(select([...rows], move))).message, 'invalid_v41_selection:outside_candidates', order.join());
+    }
+  }
+});
+
+test('#31665 item 2: on the last unnamed figure the instructions and hints name only reachable destinations', () => {
+  // Only a is unnamed and no P2 target exists: tip (whole) may be carried only to another aspect of a.
+  const { C, candidates } = stages(agreedOn(answered, b, c), { gaps: [gap('explicit', 'tip')] });
+  assert.deepEqual([candidates.movement.kinds, candidates.movement.newFigure, candidates.movement.aspects],
+    [['stay', 'advance'], undefined, [{ issueId: 'tip', figureId: a, aspects: ['contrast', 'orientation', 'naming'] }]]);
+  const carry = [{ id: 'tip', action: 'carry' }];
+  const stayed = rejection(() => C.decode(select(carry, stay)));
+  assert.equal(stayed.message, 'invalid_v41_selection:carry_and_move_mismatch');
+  assert.match(stayed.hint!, /candidates\.movement\.aspects にその論点の行があれば advance/u);
+  assert.match(stayed.hint!, /行き先がなければ carry をやめて stay/u);
+  const newFigure = rejection(() => C.decode(select(carry, { ...stay, kind: 'advance', choose: 'ai' })));
+  assert.equal(newFigure.message, 'invalid_v41_selection:outside_candidates');
+  assert.match(newFigure.hint!, /candidates\.movement\.newFigure にある論点を carry/u);
+  const { plan } = (C.decode(select(carry, { ...stay, kind: 'advance', figureId: a, aspect: 'orientation' })) as VisualDecision).selected;
+  assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'aspect', figureId: a, aspect: 'orientation' });
+  assert.match(C.request!.messages[0].content as string, /相手の明示指定がなくても AI がその figureId と aspect を入れる/u);
+});
+
+test('#31665 item 3: a boundary P2 does not cut off the figure the partner is actually working on', () => {
+  // 1–2 legs on b; c named at the last AI turn; 5 "次は一つ目。一つ目と二つ目を比べると、一つ目のほうが横長かな？".
+  const legs = agreedOn(applyTrialUpdates(createTrialMemory({ newIssues: [issue('legs', [b])] }), { recognitions: [recognized('legs', [b])] }), c);
+  const now = { target: { figures: [a, b], center: a, comparisonFigures: [b] }, initiative: { lead: 'human', quoteIds: [quote(1)] },
+    replies: [{ quoteId: quote(1), kind: 'answer' }] };
+  const workOnC = [{ turn: 2, figureId: c }];
+  assert.equal(prepare(legs, { ...now, work: { figureId: a, quoteId: quote(1) } }, 1, history(1), null, workOnC).evaluation, undefined);
+  // Negative controls: work on b itself may return to legs; no work recognized now leaves the boundary open.
+  for (const work of [{ figureId: b, quoteId: quote(1) }, null]) {
+    const B = prepare(legs, { ...now, work }, 1, history(1), null, workOnC).evaluation;
+    assert.deepEqual(B && stageRows<string>(B.request.messages, 'evaluate'), ['legs'], JSON.stringify(work));
+  }
+});
+
+test('#31665 item 4: the Jev selection diagnostic can choose a P4 move to another aspect of the last unnamed figure', async () => {
+  const { C, candidates } = stages(agreedOn(answered, b, c), { gaps: [gap('explicit', 'tip')] });
+  const lines = V41_AGREED_INSTRUCTIONS.split('\n').concat(Array.from({ length: 62 }, (_, i) => 'excluded_line_' + (129 + i)));
+  const model = 'typesafe/jev-1.14-20261014';
+  const offered = candidates.movement.aspects![0].aspects;
+  for (const [movementChoice, expected] of [...offered.map((aspect, i) => ['aspect_' + (i + 1), aspect] as const), ['stay', null] as const]) {
+    const proxy = { async participantUsageChoices(payload: { questions: Record<string, { criteria: Record<string, string> }> }) {
+      assert.deepEqual(Object.keys(payload.questions), ['handling_1', 'movement']);
+      assert.deepEqual(Object.keys(payload.questions.movement.criteria), ['stay', ...offered.map((_, i) => 'aspect_' + (i + 1))]);
+      const answers = Object.fromEntries(Object.entries(payload.questions).map(([key, q]) => {
+        const labels = Object.keys(q.criteria), choice = key === 'movement' ? movementChoice : 'carry';
+        return [key, { type: 'choice', choice, probabilities: Object.fromEntries(labels.map(l => [l, 1 / labels.length])), confidence: 0.5 }];
+      }));
+      return { status: 200, data: { id: 'gen-test', model, answers } };
+    } } as unknown as JevProxy;
+    const result = await selectWithJev(proxy, model, C.request!.messages, { lines, check() {}, write() {} });
+    assert.ok('text' in result);
+    if (!expected) {
+      // Carry with no move chosen: no other unnamed figure is offered, so it stays and C rejects the inconsistent answer.
+      assert.deepEqual(JSON.parse(result.text).movement, { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none' });
+      assert.equal(rejection(() => C.decode(result.text)).message, 'invalid_v41_selection:carry_and_move_mismatch');
+      continue;
+    }
+    const { plan } = (C.decode(result.text) as VisualDecision).selected;
+    assert.deepEqual(plan.root.kind !== 'stay' && plan.root.destination, { kind: 'aspect', figureId: a, aspect: expected }, movementChoice);
+    assert.deepEqual(['bypass-enabled', 'repair-first'].map(strategy =>
+      projectExecution(plan, strategy as 'bypass-enabled', plainRepair).execution.root.kind), ['advance', 'stay'], movementChoice);
+  }
 });
 
 test('C answers outside the candidates or starting contradictory work are contract violations with a repair hint', () => {

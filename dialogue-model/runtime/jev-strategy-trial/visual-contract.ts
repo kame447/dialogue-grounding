@@ -109,8 +109,13 @@ export type V41HandlingAction = 'repair_now' | 'gather' | 'hold' | 'carry' | 'pr
 export type V41Candidates = Readonly<{
   handling: readonly Readonly<{ id: string; gap: V41GapKind; actions: readonly V41HandlingAction[]; previousAiHold: boolean }>[];
   movement: Readonly<{ kinds: readonly ('stay' | 'advance' | 'revisit')[]; revisit: readonly string[];
-    /** P4 to an independent aspect of the carried issue's own figure (researcher #31653); present only when offered. */
-    aspects?: readonly Readonly<{ figureId: FigureId; aspects: readonly V41Aspect[] }>[] }>;
+    /** Issues whose P4 can go to another unnamed figure (advance with choose=ai); present only when offered. */
+    newFigure?: readonly string[];
+    /**
+     * P4 to an independent aspect of the issue's own figure (researcher #31653), one row per issue that may be carried;
+     * present only when offered.
+     */
+    aspects?: readonly Readonly<{ issueId: string; figureId: FigureId; aspects: readonly V41Aspect[] }>[] }>;
 }>;
 export type V41Aspect = 'whole' | 'contrast' | 'orientation' | 'naming';
 export type V41SelectionTrace = Omit<VisualSelectionTrace, 'handling'> & Readonly<{

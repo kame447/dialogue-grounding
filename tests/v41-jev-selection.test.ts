@@ -49,7 +49,9 @@ const evaluation = (id: string) => ({ id, progress: 'partial', transition: 'narr
 // v41 C: Terra's C material carries the code-built candidates; the Jev arm asks over exactly those.
 const gapRow = (id: string) => ({ id, gap: 'explicit', actions: ['repair_now', 'carry', 'practical'], previousAiHold: false });
 const undeterminedRow = (id: string) => ({ id, gap: 'undetermined', actions: ['hold', 'gather', 'carry'], previousAiHold: true });
-const offer = (handling: object[], revisit: string[]) => ({ handling, movement: { kinds: ['stay', 'advance', ...revisit.length ? ['revisit'] : []], revisit } });
+const offer = (handling: { id: string; actions: string[] }[], revisit: string[], aspects?: object[]) => ({ handling,
+  movement: { kinds: ['stay', 'advance', ...revisit.length ? ['revisit'] : []], revisit,
+    newFigure: handling.filter(h => h.actions.includes('carry')).map(h => h.id), ...aspects && { aspects } } });
 const base = { evaluate: ['a'], decide: ['a'], revisitCandidates: ['b', 'c'], evaluations: [evaluation('a')],
   candidates: offer([gapRow('a')], ['b', 'c']) };
 const messages = (state: object): Capture['messages'] => [
@@ -123,6 +125,34 @@ test('nested string fragments round-trip and carry alone advances with AI choosi
   assert.ok('text' in result);
   assert.equal(rows[0].request.state, JSON.stringify(state));
   assert.deepEqual(JSON.parse(result.text).movement, { kind: 'advance', issueId: null, choose: 'ai', figureId: null, aspect: null });
+});
+
+test('a P4 move to another aspect of the carried issue\'s figure is one movement label per offered aspect (#31665)', async () => {
+  const aspects = [{ issueId: 'a', figureId: 's-0001', aspects: ['contrast', 'naming'] }];
+  for (const revisit of [[], ['b', 'c']]) {
+    const state = { ...base, revisitCandidates: revisit, candidates: { ...offer([gapRow('a')], revisit, aspects),
+      movement: { ...offer([gapRow('a')], revisit, aspects).movement, newFigure: [] } } };
+    const { proxy, record, rows } = mock({ handling_1: 'carry', movement: 'aspect_2' });
+    const result = await selectWithJev(proxy, model, messages(state), record);
+    assert.ok('text' in result);
+    assert.deepEqual(JSON.parse(result.text).movement, { kind: 'advance', figureId: 's-0001', issueId: null, aspect: 'naming', choose: 'none' });
+    const q = rows[0].request.questions.movement;
+    assert.equal(q.instructions, V41_SELECTION_INSTRUCTIONS.split('\n').slice(0, -2).join('\n') + '\nこの質問では、' +
+      (revisit.length ? 'revisitCandidates の論点への再訪か、' : '') +
+      'candidates.movement.aspects にある、carry する論点と同じ図形の独立した別の側面への移行をするかどうかを選んでください。');
+    assert.deepEqual(Object.keys(q.criteria), ['stay', ...revisit.map((_, i) => 'revisit_' + (i + 1)), 'aspect_1', 'aspect_2']);
+    assert.equal(q.criteria.aspect_2, section(95, 108) + '持ち越す論点：a、移る先：同じ図形 s-0001 の側面 naming');
+    // Negative control: a carry with no move chosen and no other unnamed figure offered stays (C then rejects it).
+    const stayed = mock({ handling_1: 'carry', movement: 'stay' });
+    const kept = await selectWithJev(stayed.proxy, model, messages(state), stayed.record);
+    assert.ok('text' in kept);
+    assert.equal(JSON.parse(kept.text).movement.kind, 'stay');
+  }
+  // Rows that do not belong to a decided issue stop before dispatch.
+  const { proxy, record, bodies } = mock();
+  await assert.rejects(selectWithJev(proxy, model, messages({ ...base, candidates: offer([gapRow('a')], ['b', 'c'],
+    [{ issueId: 'z', figureId: 's-0001', aspects: ['contrast'] }]) }), record));
+  assert.equal(bodies.length, 0);
 });
 
 test('failed correspondence, withheld data and malformed evaluations stop before dispatch', async () => {
