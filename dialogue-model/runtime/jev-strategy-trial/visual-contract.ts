@@ -87,6 +87,7 @@ export type V41Handover = Readonly<{
   moveRequest: Readonly<{ by: 'human'; quoteId: QuoteId; leave: readonly string[]; figures?: readonly FigureId[] }>;
 }>;
 /** v41 A (researcher #31613): the partner passes these figures as a whole for another figure, with the public quote. */
+export type V41AttentionEntry = Readonly<{ turn: number; figures: readonly FigureId[] }>;
 export type V41FigurePass = Readonly<{ figures: readonly FigureId[]; quoteId: QuoteId }>;
 export type V41EvaluationTrace = Readonly<{
   version: typeof V41_EVALUATION_VERSION;
@@ -132,6 +133,8 @@ export type VisualDecisionInput = Readonly<{
   prior: TrialMemory;
   previousAttention: Attention | null;
   previousDestination?: FigureId;
+  /** v41: A's recognized non-empty targets of earlier published turns, oldest first (P2 counts ordinary work elsewhere). */
+  attentionHistory?: readonly V41AttentionEntry[];
   /** v40 text budget, excluding the own-side image. v41 has no text budget. The complete memory is never modified. */
   maxChars?: number;
 }>;

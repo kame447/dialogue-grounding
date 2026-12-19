@@ -4,6 +4,7 @@ import { profileFor } from '../dialogue-model/runtime/diagnostics/v38-naming-liv
 import { applyTrialUpdates, createTrialMemory } from '../dialogue-model/runtime/jev-strategy-trial/memory.ts';
 import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/jev-strategy-trial/rotation-memory-comparison.ts';
 import { createTrialTurns } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
+import type { TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
@@ -49,7 +50,7 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
   return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
 }
 async function run(fixture: Row = {}, options: {
-  index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
+  index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first'; priorState?: TrialTurnState;
   assess?: Parameters<typeof stagedDecision>[2];
   respond?: (stage: VisualDecisionRequest['stage'], response: Row, attempt: number) => Row;
 } = {}) {
@@ -67,12 +68,32 @@ async function run(fixture: Row = {}, options: {
   }, { agreedFixes: true, disableAutoMerge: true,
     v38: { ...v38Context(manifest.variant, manifest.rotationMode), combo: binding.text, participantV39: true } });
   const result = await runtime.runTurn({ task: '共同命名', publicTurns: history(options.index ?? 0),
-    prior: options.prior }, options.strategy ?? 'bypass-enabled');
+    ...options.priorState ? { priorState: options.priorState } : { prior: options.prior } }, options.strategy ?? 'bypass-enabled');
   assert.equal(result.status, 'published');
   const trace = result.prepared.visualDecision!.trace;
   return { calls, stages: calls.map(c => c.stage), trace, plan: result.selected.plan, execution: result.projection.execution,
-    memory: result.state.memory, generation: result.generationRequest, payload: material(result.generationRequest) };
+    memory: result.state.memory, state: result.state, generation: result.generationRequest, payload: material(result.generationRequest) };
 }
+
+test('an ordinary exchange elsewhere still counts for P2 after a turn without a target (audit #31641)', async () => {
+  // legs on b is open since turn 1; turn 2 an ordinary exchange on a; turn 4 no target; turn 5 "次の選択は任せるよ".
+  const none = { figures: [], center: null, comparisonFigures: [] };
+  const turns = async (target: typeof none | { figures: string[]; center: string; comparisonFigures: [] }) => {
+    const first = await run({ gaps: [], target }, { prior: waitingGap });
+    const second = await run({ gaps: [], target: none }, { index: 1, priorState: first.state });
+    const third = await run({ gaps: [], target: none, movement: { ...stay, kind: 'human', choose: 'ai', quoteId: quote(2) } },
+      { index: 2, priorState: second.state, assess: () => ({ ...evaluation, progress: 'not_applicable', transition: 'not_applicable' }),
+        respond: (stage, response) => stage === 'selection' ? { handling: [], movement: { ...stay, kind: 'revisit', issueId: 'legs' } } : response });
+    return { first, second, third };
+  };
+  const { first, second, third } = await turns({ figures: [a], center: a, comparisonFigures: [] });
+  assert.deepEqual(first.state.attentionHistory, [{ turn: 2, figures: [a] }]);
+  assert.deepEqual(second.state.attentionHistory, [{ turn: 2, figures: [a] }]);
+  assert.deepEqual(third.trace.evaluation?.evaluate, ['legs']);
+  assert.equal(third.plan.root.kind, 'revisit');
+  // Without the exchange elsewhere no work came between, and no B/C is called.
+  assert.deepEqual((await turns(none)).third.stages, ['recognition']);
+});
 
 test('ordinary questions, acknowledgment and naming alone do not trigger B or C', async () => {
   for (const extra of [{}, { replies: [{ quoteId: quote(0), kind: 'answer' }] },

@@ -802,10 +802,12 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
     function leftForOtherWork(issue: TrialIssue): boolean {
       const last = Math.max(issue.latestRecognition?.turn ?? 0, ...issue.attempts.map(a => a.turn));
       const lastWork = issue.attempts.filter(a => a.kind !== 'observation').at(-1);
-      // v41: an ordinary exchange on other figures after the issue's last handling also counts. The previous turn's
-      // attention (A's recognized target) is on other figures only; a comparison that includes this issue's figure is not.
-      const attention = input.previousAttention?.figures ?? [];
-      const elsewhere = v41 && last < latestAiTurn && attention.length > 0 && !attention.some(f => issue.figures.includes(f));
+      // v41: an ordinary exchange on other figures after the issue's last handling also counts, however many turns
+      // without a target followed it. A turn counts when A's recognized target was on other figures only; a comparison
+      // that includes this issue's figure does not. A saved state without the history falls back to the previous turn.
+      const attended = [...input.attentionHistory ?? [], { turn: latestAiTurn, figures: input.previousAttention?.figures ?? [] }];
+      const elsewhere = v41 && attended.some(({ turn, figures }) => turn > last && figures.length > 0 &&
+        !figures.some(f => issue.figures.includes(f)));
       return lastWork?.kind === 'carry' || elsewhere ||
         prior.issues.some(other => other.id !== issue.id && (other.attempts.some(a => a.turn > last) ||
           (other.latestRecognition?.turn ?? 0) > last)) ||

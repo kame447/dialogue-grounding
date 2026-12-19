@@ -48,9 +48,10 @@ const withLegs = applyTrialUpdates(createTrialMemory({ newIssues: [issue('tip', 
 { recognitions: [recognized('legs', [b]), recognized('tip', [a])] });
 
 type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
-function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index), previousAttention: Focus = null) {
+function prepare(prior: TrialMemory, fixture: Row, index = 1, publicTurns = history(index), previousAttention: Focus = null,
+  attentionHistory?: readonly { turn: number; figures: string[] }[]) {
   return prepareVisualDecision({ participantV41: true, task: '共同命名', publicTurns, own, observationMemo,
-    prior, previousAttention }).decode(JSON.stringify({ ...base, ...fixture }));
+    prior, previousAttention, ...(attentionHistory && { attentionHistory }) }).decode(JSON.stringify({ ...base, ...fixture }));
 }
 function stages(prior: TrialMemory, fixture: Row, assess: (id: string) => Partial<V41Evaluation> = () => ({}), turns = history(1),
   focus: Focus = null) {
@@ -495,6 +496,15 @@ test('an ordinary exchange on another figure leaves the issue for P2; a figure p
   assert.deepEqual(stageRows<string>(delegated.request.messages, 'evaluate'), ['tip']);
   // The same turn right after the AI's repair on a (attention still on a) offers no P2.
   assert.equal(prepare(prior, noTarget, 2, turns, { mode: 'single', figures: [a], center: a }).evaluation, undefined);
+  // Audit #31641: turns 5–6 "少し待って、紙を直すね" / "うん、待つよ" (no target) come between the exchange on b and the
+  // handover at turn 7. The exchange on b (recognized at turn 4) still counts; a comparison including a, a turn no later
+  // than the repair, or no recorded work elsewhere does not.
+  const later = (entries: { turn: number; figures: string[] }[]) =>
+    prepare(prior, { ...noTarget, movement: { ...handedOver, quoteId: quote(3) } }, 3, history(3), null, entries).evaluation;
+  assert.deepEqual(stageRows<string>(later([{ turn: 4, figures: [b] }])!.request.messages, 'evaluate'), ['tip']);
+  for (const entries of [[{ turn: 4, figures: [a, b] }], [{ turn: 2, figures: [b] }], []]) {
+    assert.equal(later(entries), undefined, JSON.stringify(entries));
+  }
   // §3: centre a, b compared; "aは置いてcに移ろう。比較したbは向きが違っても同じ図形だね". A passes a only.
   const compared: Focus = { mode: 'compare', figures: [a, b], center: a };
   const toC = { ...stay, kind: 'human', figureId: c, quoteId: quote(1) };
