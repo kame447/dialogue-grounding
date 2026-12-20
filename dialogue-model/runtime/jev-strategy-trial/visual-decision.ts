@@ -967,7 +967,8 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
       const aspectShape = move.figureId != null && move.aspect != null && move.issueId == null && move.choose === 'none';
       // A delegated stay may name the AI as the chooser only when proceeding to the delegated work.
       const handoverWaits = !!handover && handling.some(h => WAITS_FOR_PARTNER.has(h.action));
-      const shape = kind === 'stay' ? noTarget && (move.choose === 'none' || !!handover && !handoverWaits && move.choose === 'ai')
+      const shape = kind === 'stay' ? noTarget && (move.choose === 'none' ||
+        !!handover && !handoverWaits && move.choose === 'ai' && next?.kind === 'ai_choice' && next.figures.length > 0)
         : kind === 'advance' ? newFigureShape || aspectShape
         : move.figureId == null && move.aspect == null && move.choose === 'none';
       if (handling.some(h => !offered.get(h.id)?.includes(h.action)) || !candidates.movement.kinds.includes(kind) || !shape ||
