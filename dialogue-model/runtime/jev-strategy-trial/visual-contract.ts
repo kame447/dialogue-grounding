@@ -11,7 +11,7 @@ import type { V38Judgment } from './transition-v38.ts';
 export const V40_PARTICIPANT_PROFILE = 'participant_dialogue_v40_visual_strategy';
 export const V40_RUNTIME_VERSION = 'dialogue_v40_visual_strategy_v1';
 export const V40_GENERATION_VERSION = 'terra_generation_v40_visual_strategy_v1';
-export const V40_DECISION_VERSION = 'terra_visual_decision_v2';
+export const V40_DECISION_VERSION = 'terra_visual_decision_v1';
 export const V40_PIN_VERSION = 'v40_pin_v1';
 
 export const V41_PARTICIPANT_PROFILE = 'participant_dialogue_v41_staged_strategy';
@@ -121,7 +121,14 @@ export type V41Candidates = Readonly<{
     aspects?: readonly Readonly<{ issueId: string; figureId: FigureId; aspects: readonly V41Aspect[] }>[] }>;
 }>;
 export type V41Aspect = 'whole' | 'contrast' | 'orientation' | 'naming';
-export type V41SelectionTrace = Omit<VisualSelectionTrace, 'handling'> & Readonly<{
+export type V41SelectionTrace = Readonly<{
+  status: 'not_called' | 'ok' | 'unavailable';
+  reasons: readonly ('gap' | 'revisit')[];
+  decide: readonly string[];
+  revisitCandidates: number;
+  movement: 'stay' | 'advance' | 'revisit' | null;
+  inputBudget: InputBudgetReport | null;
+  fallbackReason?: VisualFailure;
   version: typeof V41_SELECTION_VERSION;
   /** The offered candidates, recorded apart from the choice, its execution and any intervention. */
   candidates?: V41Candidates;
@@ -138,7 +145,6 @@ export type V41SelectionTrace = Omit<VisualSelectionTrace, 'handling'> & Readonl
 }>;
 
 export type VisualDecisionInput = Readonly<{
-  participantV41?: true;
   task: string;
   publicTurns: readonly PublicTurn[];
   own: ObservationInput;
@@ -164,7 +170,7 @@ export type VisualDecisionRequest = Readonly<{
   inputBudget: InputBudgetReport | null;
   inputFailure?: V41InputFailure;
 }> & Readonly<
-  | { version: typeof V40_DECISION_VERSION; stage: 'recognition' | 'selection' }
+  | { version: typeof V40_DECISION_VERSION; stage?: never; inputFailure?: never }
   | { version: typeof V41_RECOGNITION_VERSION; stage: 'recognition' }
   | { version: typeof V41_EVALUATION_VERSION; stage: 'evaluation' }
   | { version: typeof V41_SELECTION_VERSION; stage: 'selection' }
@@ -179,30 +185,12 @@ export type VisualSummary = Readonly<{
   omittedEvidence: boolean;
 }>;
 export type VisualFailure = 'request_failed' | 'invalid_response' | V41InputFailure['reason'];
-export type VisualSelectionTrace = Readonly<{
-  status: 'not_called' | 'ok' | 'unavailable';
-  reasons: readonly ('gap' | 'revisit')[];
-  decide: readonly string[];
-  revisitCandidates: number;
-  handling: readonly Readonly<{
-    id: string;
-    action: 'repair_now' | 'hold' | 'carry' | 'practical' | 'in_progress';
-    actual: 'shared' | 'own_only' | 'no_gain' | 'unknown';
-    transition: V38Judgment['transition'];
-    continueHere: 'partner_detail' | 'new_angle' | 'both' | 'low' | 'unknown';
-    benefitElsewhere: 'yes' | 'no' | 'unknown';
-  }>[];
-  movement: 'stay' | 'advance' | 'revisit' | null;
-  inputBudget: InputBudgetReport | null;
-  fallbackReason?: VisualFailure;
-}>;
 export type VisualDecision = Readonly<{
   targetCorrections: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   recognition: PrestageResult;
   selected: DecodedPlan;
   summary: VisualSummary;
   trace: Readonly<{
-    version: typeof V40_DECISION_VERSION | typeof V41_RECOGNITION_VERSION;
     status: 'ok' | 'unavailable';
     inputBudget: InputBudgetReport | null;
     /** These are observed claims and source references, never hidden model reasoning. */
@@ -220,24 +208,37 @@ export type VisualDecision = Readonly<{
     /** v41 only: the figure A recognized as actually under work; absent when none. */
     work?: V41Work;
     evaluation?: V41EvaluationTrace;
-    selection: VisualSelectionTrace | V41SelectionTrace;
     fallbackReason?: VisualFailure;
-  }>;
+  }> & Readonly<
+    | { version: typeof V40_DECISION_VERSION; selection?: never; evaluation?: never }
+    | { version: typeof V41_RECOGNITION_VERSION; selection: V41SelectionTrace }
+  >;
 }>;
+/** The original one-call contract has neither a stage tag nor a second decoder. */
 export type PreparedVisualDecision = Readonly<{
-  request: VisualDecisionRequest;
+  request: Extract<VisualDecisionRequest, { version: typeof V40_DECISION_VERSION }>;
+  evidence: EvidenceTable;
+  decode(raw: string): VisualDecision;
+  unavailable(reason: 'request_failed' | 'invalid_response'): VisualDecision;
+}>;
+export type V41VisualDecisionRequest = Exclude<VisualDecisionRequest, { version: typeof V40_DECISION_VERSION }>;
+export type V41VisualDecision = VisualDecision & Readonly<{
+  trace: Extract<VisualDecision['trace'], { version: typeof V41_RECOGNITION_VERSION }>;
+}>;
+export type V41PreparedVisualDecision = Readonly<{
+  request: V41VisualDecisionRequest;
   evidence: EvidenceTable;
   decode(raw: string): PreparedVisualSelection;
-  unavailable(reason: VisualFailure): VisualDecision;
+  unavailable(reason: VisualFailure): V41VisualDecision;
 }>;
 export type PreparedVisualSelection = Readonly<{
-  decision: VisualDecision;
-  request: VisualDecisionRequest | null;
+  decision: V41VisualDecision;
+  request: V41VisualDecisionRequest | null;
   evaluation?: Readonly<{
-    request: VisualDecisionRequest;
+    request: V41VisualDecisionRequest;
     decode(raw: string): PreparedVisualSelection;
-    unavailable(reason: VisualFailure): VisualDecision;
+    unavailable(reason: VisualFailure): V41VisualDecision;
   }>;
-  decode(raw: string): VisualDecision;
-  unavailable(reason: VisualFailure): VisualDecision;
+  decode(raw: string): V41VisualDecision;
+  unavailable(reason: VisualFailure): V41VisualDecision;
 }>;

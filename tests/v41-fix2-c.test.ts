@@ -74,6 +74,7 @@ async function run(strategy: 'bypass-enabled' | 'repair-first', namedSecond: boo
   assert.equal(result.status, 'published');
   const { execution } = result.projection;
   const trace = result.prepared.visualDecision!.trace;
+  assert.ok(trace.selection);
   const messages = result.generationRequest.messages;
   const payload = JSON.parse(String(messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content));
   assert.equal(trace.selection.status, 'ok');

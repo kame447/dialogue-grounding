@@ -8,7 +8,6 @@ import type { QuoteId } from '../dialogue-model/runtime/jev-strategy-trial/evide
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stagedDecision, stageRows, evaluation, withoutV41CCandidates } from './support/v41-staged-decision.ts';
-import { stagedDecision as splitV40 } from './support/v40-staged-decision.ts';
 
 type Row = Record<string, any>;
 const [a] = slots;
@@ -153,13 +152,16 @@ test('A recognizes the figure actually under work apart from the referred target
   }
 });
 
-test('v40 recognition and selection requests are unchanged', () => {
+test('v40 keeps the combined decision and prior hold rule from main (5bda3399)', () => {
   const v40 = prepareVisualDecision(input);
   const [issue] = stageRows<Row>(v40.request.messages, 'issues');
   assert.ok('attempts' in issue && 'aiHoldUsed' in issue);
-  const selection = v40.decode(JSON.stringify(splitV40(v40.request, { ...fixture, gaps: [{ ...fixture.gaps[0], gap: 'suspected' }] }))).request!;
-  assert.equal(sha(v40.request), 'd1080fab00b4f90969ab78642030d514a27d318997735c80c94f4ecf93f5c30f');
-  assert.equal(sha(selection), '9de5146814cc462b29f6473e176c5548dc2b2336884d2e8765d6b7d39cb9bf34');
+  const decision = v40.decode(JSON.stringify({ ...fixture,
+    gaps: [{ ...fixture.gaps[0], gap: 'suspected', continueHere: 'unknown' }] }));
+  assert.equal(sha(v40.request), 'cb8da50f14fdfdfef8027b0f1ea1159653523d87c81ac4839efb971e89ef5f05');
+  assert.equal(sha(decision), '519bfc214f3dcf78fea0399e09073581e48e7d9c3ea37a9a6299b22d563e9d90');
+  assert.equal(decision.selected.plan.issues[0].action.kind, 'repair_now');
+  assert.equal(Object.hasOwn(decision.trace, 'selection'), false);
 });
 
 /** Rebuild the material from the JSON messages, inverting splitTerraFixedMaterial's path/startIndex/startOffset parts. */

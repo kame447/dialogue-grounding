@@ -1,5 +1,5 @@
 import type { V41Evaluation, V41PriorRecognition, VisualDecisionRequest } from '../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
-import { stagedDecision as splitV40 } from './v40-staged-decision.ts';
+const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none' };
 
 type Fixture = Record<string, unknown>;
 export const evaluation: Omit<V41Evaluation, 'id'> = {
@@ -36,10 +36,22 @@ export function stagedDecision(request: Pick<VisualDecisionRequest, 'stage' | 'm
     return { evaluations: stageRows<string>(request.messages, 'evaluate').map((id, i) =>
       ({ id, ...(assess ? assess(id, i) : withinAllowed(evaluation, allowed.get(id))) })) };
   }
-  const result = splitV40(request, fixture);
-  // A's initiative recognition (v41 C commit): fixtures without one answer unknown with no quote.
-  if (request.stage === 'recognition') return { initiative: { lead: 'unknown', quoteIds: [] }, ...result } as Fixture;
-  return { ...result, handling: (result.handling as Fixture[]).map(({ id, action }) => ({ id, action })) };
+  const gaps = fixture.gaps as Fixture[];
+  const movement = fixture.movement as Fixture;
+  if (request.stage === 'recognition') {
+    return { initiative: { lead: 'unknown', quoteIds: [] }, ...fixture,
+      gaps: gaps.map(({ action, origin, originQuoteId, actual, continueHere, benefitElsewhere, transition, ...gap }) => {
+        const human = origin === 'human' && action !== 'resolve';
+        return { ...gap, status: action === 'resolve' ? 'resolved' : 'open',
+          humanLed: human ? action : 'none', humanLedQuoteId: human ? originQuoteId : null };
+      }), movement: movement.kind === 'advance' || movement.kind === 'revisit' ? { ...stay, quoteId: null } : movement } as Fixture;
+  }
+  if (request.stage !== 'selection') throw Error('missing_visual_stage');
+  const ids = stageRows<string>(request.messages, 'decide');
+  const handling = gaps.filter(g => g.action !== 'resolve' && g.origin !== 'human')
+    .map(({ action }, index) => ({ id: ids[index], action }));
+  const { quoteId, ...destination } = movement;
+  return { handling, movement: movement.kind === 'human' ? stay : destination };
 }
 
 /**

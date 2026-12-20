@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import * as participant from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+import * as local from '../../../dialogue-model/runtime/jev-strategy-trial/local-trial.ts';
 import * as turn from '../../../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import * as generation from '../../../dialogue-model/runtime/jev-strategy-trial/generation.ts';
 import * as visual from '../../../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
@@ -21,6 +22,7 @@ import type { VisualDecisionPort } from '../../../dialogue-model/runtime/jev-str
 import type { V38Context } from '../../../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 
 export * from '../../../dialogue-model/runtime/jev-strategy-trial/participant-runtime.ts';
+export * from '../../../dialogue-model/runtime/jev-strategy-trial/local-trial.ts';
 export * from '../../../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 export * from '../../../dialogue-model/runtime/jev-strategy-trial/generation.ts';
 export * from '../../../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
@@ -33,7 +35,7 @@ export * from '../../../dialogue-model/runtime/jev-strategy-trial/jev-input-mode
 export * from '../../../dialogue-model/runtime/jev-strategy-trial/jev-limit-guard.ts';
 export * from '../../../dialogue-model/runtime/v2/reception.ts';
 
-const suite = basename(process.argv[1], '.test.ts');
+const suite = basename(process.argv[1]).replace(/\.test\.(?:ts|mjs)$/u, '');
 const version = (context?: V38Context) => context?.participantV39 ? 'v39' : context ? 'v38' : suite.slice(0, 3);
 export function record(profile: string, stage: string, body: object) {
   const bytes = Buffer.from(JSON.stringify(body));
@@ -57,15 +59,27 @@ function once(profile: string, send: ExtractionSendOnce): ExtractionSendOnce {
 }
 function chat(profile: string, client: CandidateTurnRuntimeOptions['client']): typeof client {
   return { complete(messages, options) {
-    const stage = options.phase === 'visual_decision' ? messages[0].content === visual.V40_SELECTION_INSTRUCTIONS
+    const stage = options.phase === 'visual_decision' ? 'V40_SELECTION_INSTRUCTIONS' in visual &&
+      messages[0].content === visual.V40_SELECTION_INSTRUCTIONS
       ? 'selection' : 'recognition' : options.phase;
     terra(profile, stage, messages);
     return client.complete(messages, options);
   } };
 }
 function vision(call: VisualDecisionPort): VisualDecisionPort {
-  return (request, options) => { terra('v40', request.stage, request.messages); return call(request, options); };
+  return (request, options) => { terra('v40', request.stage ?? 'visual_decision', request.messages); return call(request, options); };
 }
+
+// v34 is a local-only trial. Its approval pins the actual manifest and assets in place of a Worker profile.
+export const approveLocalJevStrategyTrial: typeof local.approveLocalJevStrategyTrial = (...args) => {
+  const approval = local.approveLocalJevStrategyTrial(...args);
+  if (suite === 'v34-local-trial') {
+    const { sha256, ...manifest } = approval;
+    record('v34', 'manifest', manifest);
+    record('v34', 'pin', { sha256 });
+  }
+  return approval;
+};
 
 // Only the asynchronous Worker approval fixture supplies fresh board seeds each run. Freeze that input in both arms.
 // Tests passing their own explicit seed callbacks import the real reception module directly.
@@ -111,15 +125,15 @@ export const captureGeneration: typeof generation.captureGeneration = (...args) 
   terra(args[0].participantV40 ? 'v40' : version(args[0].v38), 'generation', output.messages);
   return output;
 };
-export const prepareVisualDecision: typeof visual.prepareVisualDecision = input => {
+export function prepareVisualDecision(input: Parameters<typeof visual.prepareVisualDecision>[0]) {
   const result = visual.prepareVisualDecision(input);
-  terra('v40', result.request.stage, result.request.messages);
-  return { ...result, decode(raw) {
+  terra('v40', result.request.stage ?? 'visual_decision', result.request.messages);
+  return { ...result, decode(raw: string) {
     const next = result.decode(raw);
-    if (next.request) terra('v40', next.request.stage, next.request.messages);
+    if ('request' in next && next.request) terra('v40', next.request.stage, next.request.messages);
     return next;
   } };
-};
+}
 export const preparePlan: typeof planning.preparePlan = input => {
   const result = planning.preparePlan(input), profile = version(input.v38);
   jev(profile, 'combined_plan', result.request);

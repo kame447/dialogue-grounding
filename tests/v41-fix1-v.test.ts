@@ -34,6 +34,7 @@ async function p1Request(length: number) {
   const result = await runtime.runTurn({ task, publicTurns: [...turns, last] }, 'bypass-enabled');
   assert.equal(result.status, 'published');
   const trace = result.prepared.visualDecision!.trace;
+  assert.ok(trace.selection);
   assert.deepEqual([trace.status, trace.evaluation?.status, trace.selection.status], ['ok', 'ok', 'ok']);
   assert.deepEqual(result.projection.execution.issues.map(i => i.action.kind), ['repair_now']);
   return result.generationRequest.messages;

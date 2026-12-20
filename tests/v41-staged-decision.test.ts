@@ -8,7 +8,7 @@ import type { TrialTurnState } from '../dialogue-model/runtime/jev-strategy-tria
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
 import { prepareVisualDecision } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
-import type { V41Evaluation, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { V41Evaluation, V41VisualDecisionRequest, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stagedDecision, stageRows, evaluation } from './support/v41-staged-decision.ts';
@@ -69,11 +69,12 @@ async function run(fixture: Row = {}, options: {
   assess?: Parameters<typeof stagedDecision>[2];
   respond?: (stage: VisualDecisionRequest['stage'], response: Row, attempt: number) => Row;
 } = {}) {
-  const calls: VisualDecisionRequest[] = [];
+  const calls: V41VisualDecisionRequest[] = [];
   const runtime = createTrialTurns(trial, {
     participantV41: true,
     async jev() { assert.fail('unexpected JEV'); },
     async decideVisual(request) {
+      assert.ok(request.stage);
       calls.push(request);
       // The partner talks about a in these exchanges: A recognizes the work on a unless the fixture says otherwise (#31653).
       const result = stagedDecision(request, { ...base, work: { figureId: a, quoteId: quote(options.index ?? 0) }, ...fixture }, options.assess);
@@ -87,6 +88,7 @@ async function run(fixture: Row = {}, options: {
     ...options.priorState ? { priorState: options.priorState } : { prior: options.prior } }, options.strategy ?? 'bypass-enabled');
   assert.equal(result.status, 'published');
   const trace = result.prepared.visualDecision!.trace;
+  assert.ok(trace.selection);
   return { calls, stages: calls.map(c => c.stage), trace, plan: result.selected.plan, execution: result.projection.execution,
     memory: result.state.memory, state: result.state, generation: result.generationRequest, payload: material(result.generationRequest) };
 }

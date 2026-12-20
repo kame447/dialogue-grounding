@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mechanismBoard, LONG_NAME, VALIDATION_SLOTS } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/cases.ts';
 import { runRuntimeSession } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/run-runtime.ts';
-import { createValidationTransport, stageTimings, type CallRecord } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/transport.ts';
+import { createValidationTransport } from '../dialogue-model/runtime/diagnostics/v40-vision-validation/transport.ts';
 
 // Mocked transport + actual runtime snapshot lifecycle. This test is not a semantic vision assessment.
 test('runtime diagnostic persists, restarts and continues after each published turn without old extraction calls', async () => {
@@ -11,8 +11,7 @@ test('runtime diagnostic persists, restarts and continues after each published t
   const q = humans.map((text, i) => `q_${2 + 2 * i}_0_${text.length}`);
   let visualCalls = 0, generationCalls = 0;
   const phases: string[] = [], persisted: string[] = [];
-  const rows: CallRecord[] = [];
-  const api = createValidationTransport({ expectedModel: model, record: row => rows.push(row), proxy: {
+  const api = createValidationTransport({ expectedModel: model, proxy: {
     async participantUsagePolicyV3() { return {}; },
     async participantUsageGeneration(_payload, _model, tier) {
       const phase = (tier as { phase: string }).phase;
@@ -38,9 +37,6 @@ test('runtime diagnostic persists, restarts and continues after each published t
   })) }, 'repair-first', api, model, name => { persisted.push(name); });
   assert.equal(result.pass, true, JSON.stringify(result));
   assert.equal(result.calls, 4);
-  assert.deepEqual(stageTimings(rows).map(r => [r.stage, r.count, r.outputTokens]), [
-    ['recognition', 2, 40], ['selection', 0, 0], ['generation', 2, 40],
-  ]);
   assert.equal(result.observations, 1);
   assert.equal(result.turns.length, 2);
   assert.deepEqual(phases, ['local_extraction', 'generation', 'local_extraction', 'generation']);

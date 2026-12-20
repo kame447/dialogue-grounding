@@ -7,7 +7,7 @@ const repo = new URL('../../../', import.meta.url).href;
 const base = process.env.V41_INT_SOURCE;
 const ports = new URL('./legacy-ports.ts', import.meta.url).href;
 const service = new URL('./legacy-service.ts', import.meta.url).href;
-if (base && process.argv[1]?.endsWith('.test.ts')) {
+if (base && /\.test\.(?:ts|mjs)$/u.test(process.argv[1] ?? '')) {
   const source = pathToFileURL(base + '/').href;
   registerHooks({ resolve(specifier, context, next) {
     const from = context.parentURL;
@@ -18,7 +18,7 @@ if (base && process.argv[1]?.endsWith('.test.ts')) {
     if (from !== service && url.endsWith('/workers/tangram-experiment/src/participant-runtime.ts')) return next(service, context);
     // Observe only public builders at the fixture boundary. Leave their internal calls alone.
     if (from !== ports && (!from.includes('/jev-strategy-trial/') || from.endsWith('/trial-session-adapter.ts')) &&
-      (/\/jev-strategy-trial\/(?:participant-runtime|turn|generation|visual-decision|plan|prestage|extraction-prompt|semantic-units|jev-input-modes|jev-limit-guard|extraction-runner)\.ts$/u.test(url) ||
+      (/\/jev-strategy-trial\/(?:participant-runtime|turn|generation|visual-decision|plan|prestage|extraction-prompt|semantic-units|jev-input-modes|jev-limit-guard|extraction-runner|local-trial)\.ts$/u.test(url) ||
         from.endsWith('/workers/tangram-experiment/src/index.ts') && url.endsWith('/v2/reception.ts'))) {
       return next(ports, context);
     }

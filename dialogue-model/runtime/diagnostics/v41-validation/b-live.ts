@@ -75,7 +75,7 @@ export async function runBCases(prepared: ReturnType<typeof prepareBCases>, send
   for (let repeat = 1; repeat <= repeats; repeat++) for (const p of prepared) {
     if (repeat > p.c.repeats) continue;
     const attempts: unknown[] = [];
-    let sent = p.request, decoded: PreparedVisualSelection | null = null, error: string | null = null, cause: unknown = null;
+    let sent: VisualDecisionRequest = p.request, decoded: PreparedVisualSelection | null = null, error: string | null = null, cause: unknown = null;
     for (let attempt = 0; attempt < 2 && !decoded; attempt++) {
       // Stop rather than send a call that might not fit the remaining budget.
       if (budget.calls() >= limits.calls) stop('call_budget');

@@ -5,7 +5,7 @@ import { applyTrialUpdates, createTrialMemory } from '../../jev-strategy-trial/m
 import type { TrialMemory, TrialUpdates } from '../../jev-strategy-trial/memory.ts';
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
-import type { V41GapKind, V41PriorRecognition, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import type { V41GapKind, V41PriorRecognition, V41VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 import type { ObservationInput, ObservationMemo } from '../../observation/contract.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 
@@ -136,7 +136,7 @@ export function bCases(): BCase[] {
 }
 
 /** The B request for one case, built by the production A decoder from the fixed A response. A is not sent. */
-export function bRequest(c: BCase): { request: VisualDecisionRequest; decode: (raw: string) => unknown } {
+export function bRequest(c: BCase): { request: V41VisualDecisionRequest; decode: (raw: string) => unknown } {
   const { own, observationMemo } = c.board ?? mechanismBoard();
   const prepared = prepareVisualDecision({ participantV41: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo,
     prior: c.prior, previousAttention: null });

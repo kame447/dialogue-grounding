@@ -908,7 +908,7 @@ export function createV39TurnRuntime(options: V39TurnRuntimeOptions): CandidateT
     jev: v39.jev, sendOnce: v39.sendOnce }, binding, { onV39Turn, runLogicalExtraction: v39.runLogicalExtraction });
 }
 
-/** Own-image recognition and optional text-only selection precede the existing condition intervention. */
+/** One combined visual decision precedes the condition intervention for v40. */
 export function createV40TurnRuntime(options: V40TurnRuntimeOptions): CandidateTurnRuntime {
   const { resolved, decideVisual, ...common } = options;
   const { manifest, seed, base, binding, spec, pin } = resolved;

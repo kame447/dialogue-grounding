@@ -13,7 +13,7 @@ import { buildEvidenceTable } from "./evidence.ts";
 import { EXTRACTION_CONTRACT_VERSION } from "./extraction-contract.ts";
 import type { CandidateHumanUnit } from "./extraction-contract.ts";
 import type { EvidenceInput, EvidenceIssue, EvidenceTable, QuoteId, VerifiedQa } from "./evidence.ts";
-import { acceptedV40NamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41HeldNamingFigures, v41SettleNaming } from "./generation.ts";
+import { acceptedV40NamingChoices, validateV40NamingPublication, v41AcceptedNamingChoices, buildV41GenerationInput, captureGeneration, readTrialGeneration, v41HeldNamingFigures, v41SettleNaming } from "./generation.ts";
 import type { GenerationContext, TerraGenerationRequest, TerraHistoryLimits, TrialGenerationOutput } from "./generation.ts";
 import type { V38Context } from "./v38-variant.ts";
 import type { V38Judgment } from "./transition-v38.ts";
@@ -43,6 +43,7 @@ import type { OwnObservationFact, ProgressFacts, ReferentSnapshot } from "./prog
 import { extractSemanticUnits, fallbackSemanticUnits } from "./semantic-units.ts";
 import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "./semantic-units.ts";
 import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
+import { v41VisualDecisionRepairHint } from "./v41-visual-decision.ts";
 import type { V41HoldVariant } from "./v41-instructions.ts";
 import { V41_RECOGNITION_VERSION } from "./visual-contract.ts";
 import type { V41WorkEntry, VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
@@ -467,12 +468,12 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
 
 /** The one repair request a rejected visual stage response gets (also used by the B-only diagnostic runner). */
 export function visualStageRepair(request: VisualDecisionRequest, error: unknown): VisualDecisionRequest {
-  const repair = request.stage === "recognition"
+  const repair = !request.stage || request.stage === "recognition"
     ? "直前の出力はJSON形式・参照ID・命名操作のいずれかの検証を通りませんでした。指定された形と与えられた引用ID・図形ID、命名操作の規則に沿ってJSONを作り直してください。"
     : request.stage === "evaluation"
       ? "指定のJSON形式に従い、evaluations の各論点IDを evaluate と過不足なく一致させ、6項目すべてを指定の選択肢で作り直してください。"
       : "指定のJSON形式に従い、handling の論点IDを decide と過不足なく一致させ、移動先の指定を確認して作り直してください。";
-  const hint = visualDecisionRepairHint(error);
+  const hint = request.stage ? v41VisualDecisionRepairHint(error) : visualDecisionRepairHint(error);
   return { ...request, messages: [...request.messages, { role: "system", content: hint ? repair + "\n" + hint : repair }] };
 }
 
@@ -592,10 +593,8 @@ export function createTrialTurns(
       }
     }
     if (ports.decideVisual) {
-      const recognitionStage = prepareVisualDecision({ task, publicTurns, own, observationMemo, prior, previousAttention,
-        participantV41: ports.participantV41,
-        previousDestination: input.priorState?.destinationFigure,
-        ...(input.priorState?.workHistory && { workHistory: input.priorState.workHistory }) });
+      const common = { task, publicTurns, own, observationMemo, prior, previousAttention,
+        previousDestination: input.priorState?.destinationFigure };
       const decide = ports.decideVisual;
       // Repair only a rejected response, once per stage. Never retry a failed transport here.
       async function runStage<T>(request: VisualDecisionRequest, decode: (raw: string) => T):
@@ -610,7 +609,8 @@ export function createTrialTurns(
             raw = await decide(sent, { timeoutMs: approval.timeouts.localMs, signal });
           } catch {
             signal?.throwIfAborted();
-            return { failure: "request_failed" };
+            // v40 remembers the rejected first response even if the transport fails on repair.
+            return { failure: !request.stage && attempt ? "invalid_response" : "request_failed" };
           }
           try {
             return { value: decode(raw) };
@@ -623,6 +623,14 @@ export function createTrialTurns(
         return { failure: "invalid_response" };
       }
       async function decideTurn(): Promise<VisualDecision> {
+        if (!ports.participantV41) {
+          const combined = prepareVisualDecision(common);
+          const result = await runStage(combined.request, combined.decode);
+          if ("value" in result) return result.value;
+          return combined.unavailable(result.failure === "invalid_response" ? "invalid_response" : "request_failed");
+        }
+        const recognitionStage = prepareVisualDecision({ ...common, participantV41: true,
+          ...(input.priorState?.workHistory && { workHistory: input.priorState.workHistory }) });
         const first = await runStage(recognitionStage.request, recognitionStage.decode);
         if ("failure" in first) return recognitionStage.unavailable(first.failure);
         let selection = first.value;
@@ -839,17 +847,29 @@ export function createTrialTurns(
     return readTrialGeneration(raw, request.permittedNameFigures, request.requiredNameFigures, agreedFixes, !!v38, !!v38?.participantV39, !!ports.decideVisual, !!ports.participantV41);
   }
 
+  async function generateForPlan(request: TerraGenerationRequest, execution: ExecutionPlan, signal?: AbortSignal) {
+    let generation = await generateForRequest(request, signal);
+    if (ports.decideVisual && !ports.participantV41 && validateV40NamingPublication(execution.naming, generation).length) {
+      generation = await generateForRequest({ ...request, messages: [...request.messages, { role: "system",
+        content: "命名の公開と記録を一致させてください。採用すると決めた名前には公開の返答と指定の私用申告が必要です。採用・合意・撤回を見送るなら指定の見送り申告を付けます。修正して応答全体を返してください。" }] }, signal);
+      if (validateV40NamingPublication(execution.naming, generation).length) throw new TypeError("v40_naming_publication_mismatch");
+    }
+    return generation;
+  }
+
   function recordPublication(prepared: StagedTurn, execution: ExecutionPlan, generation: TrialGenerationOutput) {
     const published = { turn: prepared.recognition.evidence.throughTurn + 1, speaker: "ai", text: generation.text } as const;
-    let effectiveNaming = prepared.visualDecision ? acceptedV40NamingChoices(execution.naming, generation)
-      : v38?.participantV39 ? publishedNamingChoices(execution.naming, generation.recordedNaming) : execution.naming;
+    const v41 = prepared.generationContext.participantV41;
+    const chosen = prepared.visualDecision && !v41 ? acceptedV40NamingChoices(execution.naming, generation) : execution.naming;
+    let effectiveNaming = v41 ? v41AcceptedNamingChoices(chosen, generation)
+      : v38?.participantV39 ? publishedNamingChoices(chosen, generation.recordedNaming) : chosen;
     let state = recordedState(prepared, execution, published, generation, effectiveNaming);
     // Even a matching declaration can fail ledger checks (e.g. an offer predating the current name).
     // Discard the linked withdrawal too, before publishing any state. No second model request.
     const reportAdoption = generation.recordedAdoption;
-    if (prepared.visualDecision && reportAdoption && effectiveNaming.some(c => c.kind === 'adopt_human_proposal') &&
+    if (v41 && reportAdoption && effectiveNaming.some(c => c.kind === 'adopt_human_proposal') &&
         !state.memory.naming.agreements.some(a => a.turn === published.turn && a.proposal.quoteId === reportAdoption.quoteId)) {
-      effectiveNaming = acceptedV40NamingChoices(execution.naming, { ...generation, recordedAdoption: null });
+      effectiveNaming = v41AcceptedNamingChoices(execution.naming, { ...generation, recordedAdoption: null });
       state = recordedState(prepared, execution, published, generation, effectiveNaming);
     }
     const report = generation.recordedProposal;
@@ -875,7 +895,7 @@ export function createTrialTurns(
     const projection = settledProjection(prepared, projectExecution(selected.plan, strategy, v41Projection(prepared)));
     if (v38) onProjection?.(projection);
     const request = captureGeneration(prepared.generationContext, projection.execution);
-    const generation = await generateForRequest(request, signal);
+    const generation = await generateForPlan(request, projection.execution, signal);
     if (!generation.text.trim()) throw new TypeError("invalid_v34_generation_response");
     const { permittedNameFigures, requiredNameFigures, practicalNameFigures } = request;
     const publication = recordPublication(prepared, projection.execution, generation);
@@ -937,7 +957,7 @@ export function createTrialTurns(
     if (!ports.generate) return { status: "failed", stage: "generation", kind: "unavailable", ...trialPlan };
     let generation: TrialGenerationOutput;
     try {
-      generation = await generateForRequest(generationRequest, signal);
+      generation = await generateForPlan(generationRequest, projection.execution, signal);
     } catch {
       return { status: "failed", stage: "generation", kind: "request_failed", ...trialPlan };
     }

@@ -26,6 +26,15 @@ export function recognize(focus: string, turn: { turn: number; text: string }, g
   };
 }
 
+/** v40 answers the image, gap and movement questions together. No staged fields are offered. */
+export function combinedV40({ initiative, gaps, ...recognized }: ReturnType<typeof recognize>, action?: Action, issueId?: string) {
+  return { ...recognized, gaps: gaps.map(({ point, status, humanLed, humanLedQuoteId, ...gap }) => ({
+    ...gap, action: action ?? 'in_progress', origin: 'ai', originQuoteId: null, actual: 'unknown',
+    continueHere: 'partner_detail', benefitElsewhere: 'unknown',
+  })), movement: action === 'carry' ? { ...stay, kind: 'advance', choose: 'ai', quoteId: null }
+      : action === 'revisit' ? { ...stay, kind: 'revisit', issueId, quoteId: null } : recognized.movement };
+}
+
 export function evaluate(messages: Capture['messages'], namingImpact: V41Evaluation['namingImpact'] = 'partly_hindered') {
   // Stay inside the comparison cases B is offered for each issue.
   const allowed = new Map(material<V41PriorRecognition>(messages, 'priorRecognitions').map(row => [row.id, row.allowed]));
@@ -76,6 +85,7 @@ export async function capturePair(scene: ValidationScene, action?: Action, versi
     const withdrawal = previousNameInHistory ? '\n##撤回 ' + quoteId + ' ' + focus + ' ' + previousNameInHistory : '';
     publication = name + withdrawal + (offer ? '\n##合意 ' : '\n##採用 ') + (correctedSourceQuoteId ?? quoteId) + ' ' + focus + ' ' + name;
   }
+  const decision = version === 'v40' ? combinedV40(recognition, action, prior) : recognition;
   const reject = async (): Promise<never> => { throw Error('unexpected_route'); };
   const proxy: ParticipantService = {
     participantPolicy: reject, participantChat: reject, participantChoices: reject,
@@ -86,7 +96,7 @@ export async function capturePair(scene: ValidationScene, action?: Action, versi
       const stage = tier.phase === 'generation' ? 'generation' : currentStage ?? visualStage(messages);
       captures.push({ stage, actions: [], messages });
       const content = stage === 'generation' ? publication : JSON.stringify(stage === 'recognition'
-        ? recognition : stage === 'evaluation' ? evaluate(messages, action === 'practical' ? 'can_proceed' : undefined)
+        ? decision : stage === 'evaluation' ? evaluate(messages, action === 'practical' ? 'can_proceed' : undefined)
         : select(messages, action, prior, version));
       return { status: 200, data: { model: mockModel, choices: [{ message: { content }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 100, completion_tokens: 20 }, serviceTier: { requested: 'fast', served: 'fast' }, service_tier: 'fast' } };

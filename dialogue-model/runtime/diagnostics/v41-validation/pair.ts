@@ -83,6 +83,7 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
         if (failure) throw failure;
         try {
           const { stage, messages } = request;
+          if (!stage) throw Error('missing_visual_stage');
           visible(stage, messages, scene.id, url);
           if (stage === 'selection') forwarded = material(messages, 'evaluations');
           const hash = researchHash(request);
@@ -111,9 +112,10 @@ export async function runV41Pair(scene: V41Scene, model: string, dispatch: Dispa
     const prepared = await turns.prepareTurn({ task, publicTurns: scene.publicTurns, ...previous });
     if (failure) throw failure;
     if (decisionRequests.length !== saved.length) throw Error('incomplete_replay');
-    const visual = prepared.visualDecision;
-    if (!visual?.trace.evaluation) throw Error('missing_evaluation_trace');
-    const evaluation = visual.trace.evaluation;
+    const trace = prepared.visualDecision?.trace;
+    if (!prepared.visualDecision || !trace?.selection || !trace.evaluation) throw Error('missing_evaluation_trace');
+    const visual = { ...prepared.visualDecision, trace };
+    const evaluation = trace.evaluation;
     const skipped = heldOnlySkip(visual.trace.selection, forwarded !== undefined);
     if (evaluation.status === 'ok' ? !skipped && !isDeepStrictEqual(forwarded, evaluation.evaluations) : forwarded !== undefined)
       throw Error('evaluation_transfer');

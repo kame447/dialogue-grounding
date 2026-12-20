@@ -60,8 +60,9 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
     options.strategy ?? 'bypass-enabled');
   assert.equal(result.status, 'published');
   assert.equal(result.prepared.visualDecision!.trace.status, 'ok', 'A must recognize the fixture even when B or C fails');
-  return { result, execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest),
-    trace: result.prepared.visualDecision!.trace };
+  const trace = result.prepared.visualDecision!.trace;
+  assert.ok(trace.selection);
+  return { result, execution: result.projection.execution, request: result.generationRequest, payload: material(result.generationRequest), trace };
 }
 
 test('D receives this turn\'s recognition as its own field, apart from the point and the instruction', async () => {

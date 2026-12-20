@@ -43,7 +43,9 @@ async function run(strategy: Strategy, lines: string[], prior: TrialMemory, reco
   assert.equal(result.status, 'published');
   const messages = result.generationRequest.messages;
   const payload = JSON.parse(messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
-  return { calls, trace: result.prepared.visualDecision!.trace, execution: result.projection.execution,
+  const trace = result.prepared.visualDecision!.trace;
+  assert.ok(trace.selection);
+  return { calls, trace, execution: result.projection.execution,
     changes: result.projection.changes, memory: result.state.memory, messages, payload };
 }
 

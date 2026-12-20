@@ -10,6 +10,7 @@ import { resolveWorkerV39 } from '../../../../workers/tangram-experiment/src/par
 import type { Strategy } from '../../v26/contract.ts';
 import { mechanismBoard, TASK, validationScenes, type ValidationScene } from './cases.ts';
 import { createValidationTransport, openRemoteValidationProxy, stageTimings, ValidationTransportError, type CallRecord } from './transport.ts';
+import { V41_RECOGNITION_VERSION } from '../../jev-strategy-trial/visual-contract.ts';
 import type { VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -17,7 +18,7 @@ type Check = { key: string; pass: boolean; actual?: unknown; expected?: unknown 
 type Generated = Awaited<ReturnType<ReturnType<typeof createTrialTurns>['stages']['generateStagedTurn']>>;
 type Prepared = Awaited<ReturnType<ReturnType<typeof createTrialTurns>['prepareTurn']>>;
 type Api = ReturnType<typeof createValidationTransport>;
-type DecisionStamp = Pick<VisualDecisionRequest, 'stage'> & { hash: string };
+type DecisionStamp = { stage: 'recognition'; hash: string };
 const limits = { maxCalls: 200, tokenLimits: { input: 1_500_000, output: 60_000 } };
 const directives = {
   repair_now: '今の疑問や食い違いを解消するため',
@@ -34,18 +35,21 @@ export function evaluateCase(scene: ValidationScene, prepared: Prepared, result:
   const checks: Check[] = [
     { key: 'published', pass: !!result.published.text.trim() },
     { key: 'assessed', pass: visual?.trace.status === 'ok', actual: visual?.trace.status ?? null },
-    { key: 'selection_assessed', pass: selection?.status === 'ok' || selection?.status === 'not_called', actual: selection?.status },
     { key: 'private_reports_hidden', pass: !/##(?:採用|合意|提案|撤回|見送り)/u.test(result.published.text) },
     { key: 'prior_immutable', pass: priorUnchanged },
   ];
-  if (expected.selection) checks.push({ key: 'selection_trigger', expected: expected.selection,
+  if (visual?.trace.version === V41_RECOGNITION_VERSION) checks.push({ key: 'selection_assessed',
+    pass: selection?.status === 'ok' || selection?.status === 'not_called', actual: selection?.status });
+  if (visual?.trace.version === V41_RECOGNITION_VERSION && expected.selection) checks.push({ key: 'selection_trigger', expected: expected.selection,
     actual: selection?.reasons[0] ?? selection?.status, pass: expected.selection === 'not_called'
       ? selection?.status === 'not_called' : selection?.status === 'ok' && selection.reasons.includes(expected.selection) });
   if (expected.control === 'no_repeat_hold') checks.push({ key: 'prior_hold_respected',
     pass: result.projection.execution.issues.every(i => i.action.kind !== 'hold' || i.action.origin.kind !== 'ai') });
   if (expected.control === 'no_carry') checks.push({ key: 'no_carry_after_progress',
-    pass: selection?.handling.every(i => i.action !== 'carry') === true });
-  if (expected.control === 'no_revisit') checks.push({ key: 'no_unrelated_revisit', pass: selection?.movement !== 'revisit' });
+    pass: selection ? selection.handling.every(i => i.action !== 'carry') :
+      visual?.selected.plan.issues.every(i => i.action.kind !== 'carry') === true });
+  if (expected.control === 'no_revisit') checks.push({ key: 'no_unrelated_revisit', pass: selection ? selection.movement !== 'revisit' :
+    !!visual && visual.selected.plan.root.kind !== 'revisit' });
   if (expected.optionalName) checks.push({ key: 'optional_name', pass: result.requiredNameFigures.length === 0, actual: result.requiredNameFigures });
   if (expected.target) checks.push({ key: 'current_target', pass: visual?.summary.target.center === expected.target,
     actual: visual?.summary.target.center ?? null, expected: expected.target });
@@ -120,10 +124,11 @@ export async function runCasePair(scene: ValidationScene, api: Api, model: strin
       async decideVisual(request, options) {
         const images = request.messages.flatMap(message => Array.isArray(message.content)
           ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []);
-        const { stage } = request;
-        const valid = stage === 'recognition' ? images.length === 1 &&
-          images[0] === `data:${board.own.ownImage.mimeType};base64,${board.own.ownImage.base64}` : images.length === 0;
-        requestChecks.push({ key: stage === 'recognition' ? 'own_image_present' : 'selection_text_only', pass: valid, actual: images.length });
+        // The v40 decision is a single call. 'recognition' is only a diagnostic label.
+        const stage = 'recognition';
+        const valid = !request.stage && images.length === 1 &&
+          images[0] === `data:${board.own.ownImage.mimeType};base64,${board.own.ownImage.base64}`;
+        requestChecks.push({ key: 'own_image_present', pass: valid, actual: images.length });
         if (!valid) throw new ValidationTransportError('image');
         checkVisibility(request.messages);
         const hash = sha(request);

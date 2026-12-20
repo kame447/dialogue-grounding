@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { V40_SELECTION_INSTRUCTIONS, V40_VISUAL_INSTRUCTIONS } from '../../jev-strategy-trial/visual-decision.ts';
+import { V40_VISUAL_INSTRUCTIONS } from '../../jev-strategy-trial/visual-decision.ts';
 import type { VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 
 export type ValidationChatRequest = Readonly<{
@@ -60,15 +60,14 @@ export class ValidationTransportError extends Error {
 
 // Runtime and Worker expose a shared visual_decision phase. Identify the fixed
 // instruction, independently of the image count that diagnostics must check.
-export function visualStage(messages: readonly unknown[]): VisualDecisionRequest['stage'] {
+export function visualStage(messages: readonly unknown[]): 'recognition' {
   const first = object(messages[0]);
   if (first?.role === 'system' && first.content === V40_VISUAL_INSTRUCTIONS) return 'recognition';
-  if (first?.role === 'system' && first.content === V40_SELECTION_INSTRUCTIONS) return 'selection';
   throw new ValidationTransportError('unknown_visual_stage');
 }
 
 export function stageTimings(rows: readonly CallRecord[]) {
-  return ['recognition', 'selection', 'generation'].map(stage => {
+  return ['recognition', 'generation'].map(stage => {
     const calls = rows.filter(r => r.event === 'settle' && r.stage === stage);
     const times = calls.map(r => r.elapsedMs!).sort((a, b) => a - b);
     const mid = Math.floor(times.length / 2);

@@ -66,7 +66,9 @@ test('v41 assigns agreed lines to the intended stages and keeps the existing par
   assert.ok(C.includes(instructions.V41_AGREED_INSTRUCTIONS));
   assert.deepEqual(lines, { repair_now: section(53, 55), revisit: section(68, 70), hold: section(77),
     carry: section(108), practical: section(115) });
-  for (const line of V40_PARTICIPANT_INSTRUCTIONS.split('\n').slice(-3)) assert.ok(D.includes(line));
+  // The third-to-last instruction was revised for the staged profile only.
+  assert.ok(D.includes("判断が未評価であることや命名操作が未指定・見送りであることだけを、対象が共有できていない、見え方が食い違うという根拠にしないでください。確認や見送りの理由を説明する必要はありません。説明する場合は画像と公開対話に沿ってください。"));
+  for (const line of V40_PARTICIPANT_INSTRUCTIONS.split('\n').slice(-2)) assert.ok(D.includes(line));
   assert.match(D, /自分が誤った説明をしたり/);
   assert.match(D, /資料に記載されていない特徴が存在しないとは限りません/);
 });

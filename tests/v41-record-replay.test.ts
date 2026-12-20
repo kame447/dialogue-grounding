@@ -36,7 +36,8 @@ test('history projection omits extra fields, rejects divergent queues and stops 
     const result = await mock(stage, messages, timeout);
     return { ...result, text: stage === 'generation' ? 'unpublished' : result.text };
   });
-  assert.deepEqual(calls, ['recognition', 'selection', 'generation', 'recovery', 'recognition', 'generation', 'recovery']);
+  assert.deepEqual(calls, ['recognition', 'generation', 'recovery', 'recognition', 'generation', 'recovery']);
+  assert.ok(rows.every(row => !Object.hasOwn(row.trace, 'selection')));
   assert.equal(rows[0].execution.issues[0].action.kind, 'hold');
   assert.deepEqual(rows[0].attempts, ['in_progress']);
   assert.deepEqual(rows.map(r => r.turn), [3, 5]);

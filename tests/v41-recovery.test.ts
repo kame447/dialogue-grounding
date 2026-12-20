@@ -60,6 +60,7 @@ test('v41 uses visual_decision for A/B/C, records timing and resumes after each 
   assert.equal(traces[0].visualRuntimeVersion, V41_RUNTIME_VERSION);
   for (const timing of ['visualDecision', 'visualEvaluation', 'visualSelection']) assert.ok(traces[0].timings[timing] >= 0);
   const decision = traces[0].research.visualDecision;
+  assert.ok(decision.selection);
   assert.equal(decision.selection.status, 'ok');
   const id = decision.gaps[0].issueId;
   // The issue is new at this turn, so B has no earlier recognition to compare with.

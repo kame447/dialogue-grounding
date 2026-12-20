@@ -185,7 +185,8 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
   const replayed: string[] = [];
   const ports: Pick<TrialTurnPorts, 'decideVisual' | 'generate'> & { v41HoldVariant?: V41HoldVariant } = {
     async decideVisual(request) {
-      const raw = scene.saved[request.stage as keyof DScene['saved']];
+      if (!request.stage) stop('stage_refused');
+      const raw = scene.saved[request.stage];
       if (raw === undefined) stop('saved_missing:' + scene.id + ':' + request.stage);
       replayed.push(request.stage);
       return raw;
@@ -215,6 +216,7 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
   if (!isDRequest(captured)) stop('stage_refused');
   const { execution } = projection;
   const { trace } = visual;
+  if (!trace.selection) stop('stage_refused');
   // How each replayed stage ended, and what C chose and what was executed.
   // Read from the trace, not from what was replayed: a stage whose saved reply is missing is requested but never replayed.
   const stages = { recognition: trace.status, evaluation: trace.evaluation?.status ?? 'not_called', selection: trace.selection.status };

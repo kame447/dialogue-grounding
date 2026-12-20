@@ -13,7 +13,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -26,16 +26,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -81,7 +72,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -94,16 +85,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -160,7 +142,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -173,16 +155,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -228,7 +201,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -241,16 +214,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -299,7 +263,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -312,16 +276,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -367,7 +322,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -380,16 +335,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -438,7 +384,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -451,16 +397,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -506,7 +443,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -519,16 +456,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -592,7 +520,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -605,16 +533,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -660,7 +579,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -673,16 +592,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -746,7 +656,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -759,16 +669,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -814,7 +715,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -827,16 +728,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -900,7 +792,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -913,16 +805,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -968,7 +851,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -981,16 +864,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -1047,7 +921,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -1060,16 +934,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -1115,7 +980,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -1128,16 +993,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -1186,7 +1042,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -1199,16 +1055,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -1254,7 +1101,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -1267,16 +1114,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -1325,7 +1163,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -1338,16 +1176,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -1393,7 +1222,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -1406,16 +1235,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -1479,7 +1299,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -1492,16 +1312,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -1547,7 +1358,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -1560,16 +1371,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},
@@ -1633,7 +1435,7 @@
     "status": "ok",
     "planStateMode": "compact_with_evidence",
     "visualDecision": {
-     "version": "terra_visual_decision_v2",
+     "version": "terra_visual_decision_v1",
      "status": "ok",
      "inputBudget": null,
      "gaps": [],
@@ -1646,16 +1448,7 @@
         "s-0001"
        ]
       }
-     ],
-     "selection": {
-      "status": "not_called",
-      "reasons": [],
-      "decide": [],
-      "revisitCandidates": 0,
-      "handling": [],
-      "movement": null,
-      "inputBudget": null
-     }
+     ]
     },
     "choices": {},
     "candidates": [
@@ -1701,7 +1494,7 @@
     }
    },
    "visualDecision": {
-    "version": "terra_visual_decision_v2",
+    "version": "terra_visual_decision_v1",
     "status": "ok",
     "inputBudget": null,
     "gaps": [],
@@ -1714,16 +1507,7 @@
        "s-0001"
       ]
      }
-    ],
-    "selection": {
-     "status": "not_called",
-     "reasons": [],
-     "decide": [],
-     "revisitCandidates": 0,
-     "handling": [],
-     "movement": null,
-     "inputBudget": null
-    }
+    ]
    },
    "routeChoices": {},
    "detailChoices": {},

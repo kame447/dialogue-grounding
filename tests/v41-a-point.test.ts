@@ -105,7 +105,7 @@ test('v40 decoding is unchanged: no point field, and a new issue keeps its discr
     originQuoteId: null, actual: 'unknown', continueHere: 'unknown', benefitElsewhere: 'unknown' };
   delete row.point;
   const { initiative, figurePass, work, ...v40 } = response(q, {});
-  const decision = prepared.decode(JSON.stringify({ ...v40, gaps: [row] })).decision;
+  const decision = prepared.decode(JSON.stringify({ ...v40, gaps: [row] }));
   assert.equal(decision.selected.plan.issues[0]!.subject.point, '同じ図形かまだ判断できない');
   assert.equal(Object.hasOwn(decision.trace.gaps[0]!, 'point'), false);
 });
@@ -149,6 +149,7 @@ test('a new point is saved, survives a snapshot restore, reaches the next A inpu
     privateState: await first.runtime.initializePrivateState() });
   assert.deepEqual(first.calls.map(c => c.stage), ['recognition', 'evaluation', 'selection', 'generation']);
   const trace1 = first.traces[0]!.research.visualDecision;
+  assert.ok(trace1.selection);
   const id = trace1.gaps[0]!.issueId;
   assert.equal(trace1.gaps[0]!.point, saved);
   assert.deepEqual(trace1.initiative, { lead: 'human', quoteIds: [q2] });
@@ -176,6 +177,7 @@ test('a new point is saved, survives a snapshot restore, reaches the next A inpu
   assert.deepEqual(field(rejected.messages, 'issues').map((i: Row) => [i.id, i.point]), [[id, saved]]);
   assert.match(String(repaired.messages.at(-1)!.content), /既存論点では gaps\[\]\.point=null/u);
   const trace2 = second.traces.at(-1)!.research.visualDecision;
+  assert.ok(trace2.selection);
   assert.deepEqual(trace2.gaps.map(g => [g.issueId, g.point, g.gap]), [[id, saved, 'explicit']]);
   assert.deepEqual(trace2.work, { figureId: a, quoteId: q4 });
   assert.equal(trace2.selection.status, 'ok');

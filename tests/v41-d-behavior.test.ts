@@ -6,7 +6,7 @@ import { buildRotationMemoryComparisonIndex } from '../dialogue-model/runtime/je
 import { createTrialTurns, v38DecisionTrace, type TrialTurnState } from '../dialogue-model/runtime/jev-strategy-trial/turn.ts';
 import { v38Context } from '../dialogue-model/runtime/jev-strategy-trial/v38-variant.ts';
 import { resolveV39 } from '../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts';
-import type { VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { V41VisualDecisionRequest, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import * as prompts from '../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
 import { stagedDecision, evaluation, stageRows } from './support/v41-staged-decision.ts';
@@ -49,7 +49,7 @@ function material(request: Pick<VisualDecisionRequest, 'messages'>) {
   return JSON.parse(request.messages.find(m => typeof m.content === 'string' && m.content.startsWith('{'))!.content as string);
 }
 async function run(fixture: Row = {}, options: { index?: number; prior?: typeof waiting; strategy?: 'bypass-enabled' | 'repair-first';
-  respond?: (stage: VisualDecisionRequest['stage'], response: Row) => Row; assess?: Parameters<typeof stagedDecision>[2];
+  respond?: (stage: V41VisualDecisionRequest['stage'], response: Row) => Row; assess?: Parameters<typeof stagedDecision>[2];
   /** Go through a saved checkpoint (JSON round trip) before generating. */
   via?: 'checkpoint'; priorState?: TrialTurnState; onRequest?: (request: VisualDecisionRequest) => void } = {}) {
   const sent: Pick<VisualDecisionRequest, 'messages'>[] = [];
@@ -57,6 +57,7 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
     participantV41: true,
     async jev() { assert.fail('unexpected JEV'); },
     async decideVisual(request) {
+      assert.ok(request.stage);
       options.onRequest?.(request);
       const response = stagedDecision(request, { ...base, ...fixture }, options.assess);
       return JSON.stringify(options.respond ? options.respond(request.stage, response) : response);
@@ -77,6 +78,7 @@ async function run(fixture: Row = {}, options: { index?: number; prior?: typeof 
   const result = await runtime.runTurn(input, strategy);
   assert.equal(result.status, 'published');
   const trace = result.prepared.visualDecision!.trace;
+  assert.ok(trace.selection);
   assert.equal(trace.status, 'ok', 'the recognition fixture must be valid');
   assert.notEqual(trace.evaluation?.status, 'unavailable');
   assert.notEqual(trace.selection.status, 'unavailable');

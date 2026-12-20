@@ -18,7 +18,6 @@ test('synthetic cases use a real rendered image and no shape answer hidden in th
 test('oracles have public antecedents, preserve the comparator agreement, and never contain future evidence', () => {
   const scenes = validationScenes();
   assert.equal(new Set(scenes.map(s => s.id)).size, scenes.length);
-  assert.equal(scenes.filter(s => s.expected.selection).length, 13);
   for (const scene of scenes) {
     assert.equal(scene.provenance, 'synthetic_mechanism');
     assert.equal(scene.publicTurns.at(-1)?.speaker, 'human');
@@ -27,10 +26,6 @@ test('oracles have public antecedents, preserve the comparator agreement, and ne
     assert.equal(currentNamingAgreement(scene.prior.naming, VALIDATION_SLOTS[0])?.proposal.name, 'スカートの人');
     const through = scene.publicTurns.at(-1)!.turn;
     assert.ok(scene.prior.issues.every(i => !i.resolution || i.resolution.turn <= through));
-    for (const issue of scene.prior.issues) for (const attempt of issue.attempts) {
-      assert.ok(attempt.turn < through);
-      assert.ok(attempt.evidence.every(q => evidence.quotes[q] && evidence.quotes[q]!.turn < attempt.turn));
-    }
     assert.ok(scene.prior.naming.agreements.every(a => a.turn <= through));
   }
   const full = scenes.find(s => s.id === 'full-literal-name')!;

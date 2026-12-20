@@ -142,14 +142,17 @@ export async function runMockScenes(samples: Samples, version: Version = 'v40') 
     const changed = allowed.generationHash !== repair.generationHash;
     const matches = (i: number, action?: Action) => actions[i]?.length === (action ? 1 : 0) && actions[i]?.[0] === action;
     const equalDecisions = JSON.stringify(allowed.decisionRequests) === JSON.stringify(repair.decisionRequests);
-    const expectedCalls = version === 'v41' ? expectedV41Calls(scene.expected) : scene.expected.selection === 'not_called' ? 3 : 4;
-    const handling = allowed.visual.trace.selection.handling[0];
+    const expectedCalls = version === 'v41' ? expectedV41Calls(scene.expected) : 3;
+    const selection = allowed.visual.trace.selection;
+    if (!!selection !== (version === 'v41')) throw Error('unexpected_selection_trace');
+    const handling = selection?.handling[0];
     const repeated = version === 'v41' && (repeat || scene.id === 'p3-used');
     const priorHold = !repeated || !!handling && 'previousAiHold' in handling && handling.previousAiHold;
     const pass = result.pass && priorHold && equalDecisions && changed === replaced && matches(0, expected) &&
       matches(1, replaced ? alternative : expected) && captures.length === expectedCalls;
-    rows.push({ id: scene.id, pass, equalDecisions, changed, repeat, internal: allowed.visual.trace.selection.handling.map(h => h.action),
-      movement: allowed.visual.trace.selection.movement, executed: actions, speechReview: null,
+    rows.push({ id: scene.id, pass, equalDecisions, changed, repeat, internal: selection ? selection.handling.map(h => h.action) :
+      allowed.visual.selected.plan.issues.map(i => i.action.kind),
+      movement: selection ? selection.movement : allowed.visual.selected.plan.root.kind, executed: actions, speechReview: null,
       elapsedMs: result.conditions.map(c => c.elapsedMs) });
   }
   return rows;

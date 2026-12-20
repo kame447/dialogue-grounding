@@ -90,9 +90,10 @@ test('all v41 requests pass the agreed-line audit, including generation after in
   }
 });
 
-test('mock service binding captures the two v40 decisions and six distinct generation plans', async () => {
+test('mock service binding captures the combined v40 decision and six distinct generation plans', async () => {
   const samples = await negativeControl();
-  assert.equal(samples.size, 8);
+  assert.equal(samples.size, 7);
+  assert.ok(samples.has('recognition') && !samples.has('selection'));
   for (const a of actions) assert.ok(samples.has('generation-' + a));
   const reports = [...samples.values()].map(s => audit(lines, s));
   assert.ok(reports.every(r => !r.pass && r.rows[0].missing));

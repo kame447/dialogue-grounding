@@ -16,6 +16,19 @@ export function attachReports(published: string, response: string) {
   return [published, ...reports].join('\n');
 }
 
+// A valid combined v40 response includes the AI strategy. Historical recovery keeps human requests and
+// resolved issues, but must not attribute a counterfactual AI hold or destination to the public dialogue.
+function neutralV40State(raw: string) {
+  const response = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, ''));
+  for (const gap of response.gaps) {
+    if (gap.origin === 'ai' && gap.action !== 'resolve') gap.action = 'in_progress';
+  }
+  if (response.movement.kind === 'advance' || response.movement.kind === 'revisit') {
+    response.movement = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none', quoteId: null };
+  }
+  return JSON.stringify(response);
+}
+
 type SelectJev = (turn: number, messages: readonly RequestMessage[], check: (messages: readonly RequestMessage[]) => void) =>
   Promise<{ text: string } | { unusable: string }>;
 
@@ -55,13 +68,13 @@ async function* replayTurns(input: ReplayInput, check: Check, model: string, com
       return text;
     }
 
-    async function prepare(side: 'terra' | 'jev' | 'state') {
+    async function prepare(side: 'terra' | 'jev' | 'state', neutralV40 = false) {
       let replayed = 0;
       let attempted = false;
       let generationCall = 0;
       let shared = false;
       const turns = bind({
-        async decideVisual({ stage, messages }, { timeoutMs }) {
+        async decideVisual({ stage = 'recognition', messages }, { timeoutMs }) {
           if (failure) throw failure;
           if (side === 'state' && stage !== 'recognition') throw Error('neutral_selection');
           // A rejected Jev answer reaches the runtime's format repair. Never dispatch it.
@@ -79,7 +92,8 @@ async function* replayTurns(input: ReplayInput, check: Check, model: string, com
               }
               const entry = saved[replayed++];
               if (!entry || stage !== entry.stage || wire !== entry.wire) throw Error('decision_replay');
-              return entry.raw;
+              // Replay any earlier rejection verbatim, including one that led to a format repair.
+              return neutralV40 && replayed === saved.length ? neutralV40State(entry.raw) : entry.raw;
             }
             if (side === 'terra') {
               // Never give Jev the repair instruction for a rejected Terra response.
@@ -149,10 +163,10 @@ async function* replayTurns(input: ReplayInput, check: Check, model: string, com
       jev: { trace: jev.visual.trace, unusable: unusable ?? null,
         conditions: [(await jev.generate('bypass-enabled')).condition, (await jev.generate('repair-first')).condition] },
     };
-    const restored = await prepare('state');
+    const restored = await prepare('state', version === 'v40' && terra.visual.trace.status === 'ok');
     const { published, state } = (await restored.generate('bypass-enabled')).generated;
     if (published.text !== historical.text || published.turn !== turn || state.turn !== turn ||
-        restored.visual.trace.selection.status === 'ok' || restored.visual.trace.evaluation?.status === 'ok') throw Error('neutral_state');
+        restored.visual.trace.selection?.status === 'ok' || restored.visual.trace.evaluation?.status === 'ok') throw Error('neutral_state');
     priorState = state;
     yield { turn, calls, elapsedMs: calls.slice(0, first.condition.generationCall).reduce((sum, c) => sum + c.elapsedMs, 0),
       trace: terra.visual.trace, execution: first.generated.projection.execution, comparison,

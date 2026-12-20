@@ -121,7 +121,8 @@ async function handover(sceneId: string, strategy: Strategy) {
     },
   }).runTurn({ task: TASK, publicTurns: scene.publicTurns, priorState }, strategy);
   assert.equal(result.status, 'published');
-  assert.equal(result.prepared.visualDecision!.trace.selection.status, 'ok');
+  assert.ok(result.prepared.visualDecision?.trace.selection);
+  assert.equal(result.prepared.visualDecision.trace.selection.status, 'ok');
   const { execution } = result.projection;
   assert.deepEqual(execution.handover, result.prepared.visualDecision!.trace.handover);
   assert.equal(execution.handover?.leadAfter, 'ai');
@@ -154,7 +155,8 @@ test('A02: a handover without a carry or revisit has no independent move to conf
   const { result } = await chooseNext('stay');
   const { execution } = v38DecisionTrace(result.selected, result.projection, result.prepared.generationContext);
   assert.equal(result.projection.execution.handover?.leadAfter, 'ai');
-  assert.equal(result.prepared.visualDecision!.trace.selection.status, 'ok');
+  assert.ok(result.prepared.visualDecision?.trace.selection);
+  assert.equal(result.prepared.visualDecision.trace.selection.status, 'ok');
   assert.equal(execution.root.kind, 'human');
   assert.deepEqual(execution.issues, []);
   assert.equal(execution.moveEstablishment, undefined);

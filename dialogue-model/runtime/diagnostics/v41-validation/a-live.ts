@@ -15,7 +15,7 @@ import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../../je
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { visualStageRepair } from '../../jev-strategy-trial/turn.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
-import type { PreparedVisualDecision, V41WorkEntry, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import type { V41PreparedVisualDecision, V41WorkEntry, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 import { V41_RECOGNITION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError } from '../v40-vision-validation/transport.ts';
@@ -101,7 +101,7 @@ export function aCases(): ACase[] {
 export function isARequest(messages: Messages): boolean {
   return messages[0]?.role === 'system' && messages[0].content === V41_RECOGNITION_INSTRUCTIONS;
 }
-export function aRecognition(c: ACase): PreparedVisualDecision {
+export function aRecognition(c: ACase): V41PreparedVisualDecision {
   const { own, observationMemo } = mechanismBoard();
   return prepareVisualDecision({ participantV41: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo, prior: c.prior,
     previousAttention: c.focus, workHistory: c.history });
@@ -132,7 +132,7 @@ export function rawWorkOf(text: string): RawWork {
  * A's work recognition and the fields it is read with. `met` compares the work figure with the oracle only when the raw
  * answer stated the work field explicitly; an omitted or empty field is format-accepted but never a semantic success.
  */
-export function aOutcome(c: ACase, decoded: ReturnType<PreparedVisualDecision['decode']>, text: string) {
+export function aOutcome(c: ACase, decoded: ReturnType<V41PreparedVisualDecision['decode']>, text: string) {
   const { trace, summary } = decoded.decision;
   const work = trace.work ?? null, rawWork = rawWorkOf(text);
   return { work, rawWork, target: summary.target,

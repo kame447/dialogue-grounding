@@ -6,7 +6,7 @@ import { anchors, observationMemo, ownImage, slots } from './v26-scenarios/fixtu
 
 /**
  * Research records of the v40 runtime for naming declarations that are or are not accepted. The recorded bytes of these
- * sessions were taken at 569192b9 (before the v41 D revision) and are fixed in tests/fixtures/v40-research-record-golden.json.
+ * sessions were taken at 5bda3399 (main, #345) and are fixed in tests/fixtures/v40-research-record-golden.json.
  */
 const own = { ownAnchors: anchors, ownImage };
 const [a, b] = slots;

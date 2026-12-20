@@ -78,6 +78,7 @@ test('first gap, first undetermined and a later gap on the same issue: only a pr
   // Turn 1: A first finds an undetermined point. There is nothing earlier to compare.
   const first = await run({ gaps: [gap(0, 'undetermined', null, '鳥かどうかまだ判断できない')] }, 0, createTrialMemory());
   assert.deepEqual(first.stages, ['recognition', 'evaluation', 'selection']);
+  assert.ok(first.trace.selection);
   assert.equal(first.trace.selection.status, 'ok');
   const [row] = material(first.B!).priorRecognitions as V41PriorRecognition[];
   assert.deepEqual(row, { id: first.trace.gaps[0].issueId, basis: 'new_issue', previous: null, now: 'undetermined',

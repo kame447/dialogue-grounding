@@ -43,7 +43,7 @@ async function main([mode, source, directory]: string[]) {
   const table = auditTable(reports);
   if (mode === '--mock-v40') {
     writeFileSync(join(path, 'audit.md'), table, { mode: 0o600, flag: 'wx' });
-    if (reports.length !== 8 || reports.some(r => !r.rows[0].missing || r.pass)) throw Error('negative_control');
+    if (reports.length !== 7 || reports.some(r => !r.rows[0].missing || r.pass)) throw Error('negative_control');
     console.log(JSON.stringify({ requests: reports.length, missingShared: reports.filter(r => r.rows[0].missing).length }));
   } else {
     process.stdout.write(table);

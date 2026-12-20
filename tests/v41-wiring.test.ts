@@ -23,7 +23,7 @@ test('adding v41 preserves the v39 and v40 Worker pins', () => {
   assert.deepEqual(resolveWorkerV39(input).pin, { version: 'v39_pin_v1',
     profileSha256: 'ac4bea4a3a0659c449c61d262e402e3f24533b2fe11fcd281257304caaafadb3' });
   assert.deepEqual(resolveWorkerV40(input).pin, { version: 'v40_pin_v1',
-    profileSha256: 'a628fc14eaa487cb544d28a209bbef02cc4ea624a67455e75c7f1864245bed25' });
+    profileSha256: '3aec4cc90b01f08aea601363f95b50668fe0a3578eed5fcd959d99138dbed54a' });
 });
 
 test('v41 recognizes a gap, selects a strategy and reuses all three decisions after cold restore', { timeout: 15000 }, async t => {

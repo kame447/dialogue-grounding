@@ -70,6 +70,7 @@ export async function connectionCases() {
     const calls: string[] = [];
     const runtime = harness('v41', mockModel, board)({
       async decideVisual({ stage, messages }) {
+        assert.ok(stage);
         calls.push(stage);
         if (stage === 'recognition') return fixedA;
         if (stage === 'evaluation') return JSON.stringify(evaluate(messages));
@@ -149,6 +150,7 @@ export async function runConnection(probe: Connection, send: Send) {
   const runtime = harness('v41', mockModel, board)({
     async decideVisual({ stage, messages }, { timeoutMs }) {
       try {
+        assert.ok(stage);
         if (stage === 'recognition') {
           assert.equal(++aCalls, 1);
           assert.deepEqual(messages, fixed.request.messages);
@@ -169,6 +171,7 @@ export async function runConnection(probe: Connection, send: Send) {
   const { trace, selected } = prepared.visualDecision!;
   assert.equal(trace.status, 'ok');
   assert.equal(trace.evaluation?.status, 'ok');
+  assert.ok(trace.selection);
   assert.equal(trace.selection.status, 'ok');
   assert.deepEqual(forwarded, trace.evaluation.evaluations);
   assert.ok(previous);

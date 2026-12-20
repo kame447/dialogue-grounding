@@ -51,7 +51,7 @@ test('v41 offline preflight freezes both byte representations, labels downstream
   assert.deepEqual(restored.slice(0, 7).flatMap((e, i) => e.rpcSha256 === restored[i + 7].rpcSha256 ? [] : [i]), [5]);
   assert.equal(restored[5].stage, 'generation');
   assert.equal(restored[6].stage, 'final_submission');
-  assert.equal(of('v40').length, 11);
+  assert.deepEqual(of('v40').map(e => e.stage), Array(3).fill(['recognition', 'generation', 'generation']).flat());
   const dPlan: DPlan = JSON.parse(dPlanText);
   assert.equal(new Set(of('D').map(e => e.messagesSha256)).size, 8);
   assert.ok(dPlan.scenes.every(s => s.group === 'verify' && !s.source));
