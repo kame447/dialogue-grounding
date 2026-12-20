@@ -219,6 +219,8 @@ export type RecognizedNewIssue = Readonly<{
   /** Candidate quotes merged into this issue. The first is the one Jev picked as the trigger. */
   evidence: readonly QuoteId[];
   figures: readonly FigureId[] | null;
+  /** v42 A: the normalized point (a neutral question) of a new issue. Older stages leave it out. */
+  point?: string;
 }>;
 
 /**

@@ -1,0 +1,1560 @@
+{
+ "bypass-enabled/fresh/correct": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_5",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_5",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_5"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_5": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_5",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [
+    {
+     "figureId": "s-0001",
+     "name": "鳥",
+     "quoteId": "q_5_1_2",
+     "proposedBy": "ai",
+     "turn": 5
+    }
+   ],
+   "agreements": [],
+   "withdrawals": []
+  }
+ },
+ "bypass-enabled/fresh/other_figure": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_5",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_5",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_5"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_5": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_5",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": []
+  }
+ },
+ "bypass-enabled/fresh/name_missing": {
+  "text": "どうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_5",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_5",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_5"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_5": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_5",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": []
+  }
+ },
+ "bypass-enabled/kept/correct": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_11",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_11",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_11"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_11": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_11",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": [],
+   "humanSources": [
+    {
+     "quoteId": "q_2_0_20",
+     "proposedBy": "human",
+     "figureId": "s-0001",
+     "span": {
+      "start": 10,
+      "end": 11,
+      "name": "鳥"
+     }
+    }
+   ],
+   "unadoptedHumanProposalQuoteIds": [
+    "q_2_0_20"
+   ]
+  }
+ },
+ "bypass-enabled/kept/other_figure": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_11",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_11",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_11"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_11": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_11",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": [],
+   "humanSources": [
+    {
+     "quoteId": "q_2_0_20",
+     "proposedBy": "human",
+     "figureId": "s-0001",
+     "span": {
+      "start": 10,
+      "end": 11,
+      "name": "鳥"
+     }
+    }
+   ],
+   "unadoptedHumanProposalQuoteIds": [
+    "q_2_0_20"
+   ]
+  }
+ },
+ "bypass-enabled/kept/name_missing": {
+  "text": "どうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_11",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_11",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_11"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_11": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_11",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": [],
+   "humanSources": [
+    {
+     "quoteId": "q_2_0_20",
+     "proposedBy": "human",
+     "figureId": "s-0001",
+     "span": {
+      "start": 10,
+      "end": 11,
+      "name": "鳥"
+     }
+    }
+   ],
+   "unadoptedHumanProposalQuoteIds": [
+    "q_2_0_20"
+   ]
+  }
+ },
+ "repair-first/fresh/correct": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_5",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_5",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_5"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_5": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_5",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [
+    {
+     "figureId": "s-0001",
+     "name": "鳥",
+     "quoteId": "q_5_1_2",
+     "proposedBy": "ai",
+     "turn": 5
+    }
+   ],
+   "agreements": [],
+   "withdrawals": []
+  }
+ },
+ "repair-first/fresh/other_figure": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_5",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_5",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_5"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_5": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_5",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": []
+  }
+ },
+ "repair-first/fresh/name_missing": {
+  "text": "どうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_5",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_5",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_5"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_5": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_5",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": []
+  }
+ },
+ "repair-first/kept/correct": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_11",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_11",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_11"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_11": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_11",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": [],
+   "humanSources": [
+    {
+     "quoteId": "q_2_0_20",
+     "proposedBy": "human",
+     "figureId": "s-0001",
+     "span": {
+      "start": 10,
+      "end": 11,
+      "name": "鳥"
+     }
+    }
+   ],
+   "unadoptedHumanProposalQuoteIds": [
+    "q_2_0_20"
+   ]
+  }
+ },
+ "repair-first/kept/other_figure": {
+  "text": "「鳥」でどうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_11",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_11",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_11"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_11": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_11",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": [],
+   "humanSources": [
+    {
+     "quoteId": "q_2_0_20",
+     "proposedBy": "human",
+     "figureId": "s-0001",
+     "span": {
+      "start": 10,
+      "end": 11,
+      "name": "鳥"
+     }
+    }
+   ],
+   "unadoptedHumanProposalQuoteIds": [
+    "q_2_0_20"
+   ]
+  }
+ },
+ "repair-first/kept/name_missing": {
+  "text": "どうかな？",
+  "research": {
+   "units": [
+    {
+     "id": "q_4_0_11",
+     "kind": "whole_utterance_guard",
+     "source": "fallback_whole"
+    }
+   ],
+   "prestage": {
+    "status": "ok",
+    "planStateMode": "compact_with_evidence",
+    "visualDecision": {
+     "version": "terra_visual_decision_v1",
+     "status": "ok",
+     "inputBudget": null,
+     "gaps": [],
+     "rejectedNaming": [],
+     "references": [
+      {
+       "quoteId": "q_4_0_11",
+       "role": "target",
+       "figures": [
+        "s-0001"
+       ]
+      }
+     ]
+    },
+    "choices": {},
+    "candidates": [
+     {
+      "id": "local_1",
+      "quoteId": "q_4_0_11"
+     }
+    ],
+    "existing": [],
+    "links": [],
+    "newIssues": [],
+    "attention": {
+     "mode": "single",
+     "figures": [
+      "s-0001"
+     ],
+     "center": "s-0001"
+    },
+    "referents": {
+     "status": "recorded",
+     "throughTurn": 4,
+     "unknown": [],
+     "values": {
+      "m_4_0_11": [
+       "s-0001"
+      ]
+     }
+    },
+    "judgments": [],
+    "requests": {
+     "direction": {
+      "kind": "none"
+     },
+     "affectedScope": [],
+     "holds": []
+    },
+    "replies": [],
+    "resolutions": [],
+    "parentCoverage": [],
+    "reobserve": null,
+    "observation": {
+     "status": "not_applicable"
+    }
+   },
+   "visualDecision": {
+    "version": "terra_visual_decision_v1",
+    "status": "ok",
+    "inputBudget": null,
+    "gaps": [],
+    "rejectedNaming": [],
+    "references": [
+     {
+      "quoteId": "q_4_0_11",
+      "role": "target",
+      "figures": [
+       "s-0001"
+      ]
+     }
+    ]
+   },
+   "routeChoices": {},
+   "detailChoices": {},
+   "plan": {
+    "frame": "visual",
+    "branch": "ordinary",
+    "inactive": [],
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   },
+   "execution": {
+    "root": {
+     "kind": "stay"
+    },
+    "movement": "stay",
+    "issues": [],
+    "replies": [],
+    "close": "continue",
+    "confirmDirection": false,
+    "arrival": null
+   }
+  },
+  "naming": {
+   "proposals": [],
+   "agreements": [],
+   "withdrawals": [],
+   "humanSources": [
+    {
+     "quoteId": "q_2_0_20",
+     "proposedBy": "human",
+     "figureId": "s-0001",
+     "span": {
+      "start": 10,
+      "end": 11,
+      "name": "鳥"
+     }
+    }
+   ],
+   "unadoptedHumanProposalQuoteIds": [
+    "q_2_0_20"
+   ]
+  }
+ }
+}

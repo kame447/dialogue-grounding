@@ -21,7 +21,7 @@
 
 保存記録には有効時だけ `options.localGrounding: true` が入り、claim は既存の `queueState.privateState.graph` と一緒に復元されます。再開時には研究者側から同じ抽出器・分類器を再注入してください。元々オフだった保存試行は、再注入だけではオンになりません。
 
-**本番の判断と観察（2026-11-27反映）：** 新しい受付（`participant_model_pin_v3`）では、Jevが対話行動を選び、Terra（`gpt-6.1-terra`）が観察・抽出・発話の生成と再生成・最終提出の文章生成を担います。初回観察にはサーバーが固定した `structured_outputs_v1` を使います。pinを保存した旧受付では、そのpinを使います。モデルの割当は[正本の「対話モデルと情報の統制」](../README.md#対話モデルと情報の統制)、設計の経緯は[決定0002](../decisions/0002-jev-decision-and-visual-observation.md)を参照してください。
+**従来の Jev 経路での判断と観察（2026-11-27反映）**　当時の新しい受付（`participant_model_pin_v3`）では、Jevが対話行動を選び、Terra（`gpt-6.1-terra`）が観察・抽出・発話の生成と再生成・最終提出の文章生成を担います。初回観察にはサーバーが固定した `structured_outputs_v1` を使います。pinを保存した旧受付では、そのpinを使います。明示選択する v40・v42 の分担は[正本の「対話モデルと情報の統制」](../README.md#対話モデルと情報の統制)と[版の対応表](../../docs/dialogue-profile-versions.md)、従来の設計の経緯は[決定0002](../decisions/0002-jev-decision-and-visual-observation.md)を参照してください。
 
 ## 公開版（v2）
 

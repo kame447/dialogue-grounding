@@ -16,7 +16,9 @@ import type { RecognizedNewIssue } from './options.ts';
 import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty, ProgressJudgment } from './prestage.ts';
 import { V40_DECISION_VERSION } from './visual-contract.ts';
-import type { PreparedVisualDecision, VisualDecision, VisualDecisionInput, VisualDecisionRequest, VisualSummary } from './visual-contract.ts';
+import type { PreparedVisualDecision, V42PreparedVisualDecision, VisualDecision, VisualDecisionInput, VisualSummary } from './visual-contract.ts';
+import { v42PrepareVisualDecision, v42VisualDecisionRepairHint } from './v42-visual-decision.ts';
+export { normalizeIssuePoint, priorRecognitionFor, readV42Evaluations, splitV42Material } from './v42-visual-decision.ts';
 
 // This shape is sent as a JSON contract in the prompt. The proxy need not forward response_format.
 export const VISUAL_DECISION_SHAPE = {
@@ -83,6 +85,7 @@ const repairHints = new Map([
 ]);
 /** Only known contract failures are exposed; provider errors and arbitrary exception text stay private. */
 export function visualDecisionRepairHint(error: unknown): string | null {
+  if (error instanceof TypeError && error.message.startsWith('invalid_v42')) return v42VisualDecisionRepairHint(error);
   return error instanceof TypeError ? repairHints.get(error.message) ?? null : null;
 }
 const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : fail();
@@ -94,7 +97,11 @@ function one<const T extends string>(value: unknown, allowed: readonly T[]): T {
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
-export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisualDecision {
+export function prepareVisualDecision(input: VisualDecisionInput & { participantV42: true }): V42PreparedVisualDecision;
+export function prepareVisualDecision(input: VisualDecisionInput & { participantV42?: never }): PreparedVisualDecision;
+export function prepareVisualDecision(input: VisualDecisionInput & { participantV42?: true }): PreparedVisualDecision | V42PreparedVisualDecision;
+export function prepareVisualDecision(input: VisualDecisionInput & { participantV42?: true }): PreparedVisualDecision | V42PreparedVisualDecision {
+  if (input.participantV42) return v42PrepareVisualDecision(input);
   const { prior, own, publicTurns } = input;
   const figures = own.ownAnchors.map(anchor => anchor.id);
   if (!figures.length || new Set(figures).size !== figures.length) fail();
@@ -136,7 +143,7 @@ export function prepareVisualDecision(input: VisualDecisionInput): PreparedVisua
   });
   const projected = JSON.parse(budget.state) as Row;
   const offered = budget.state;
-  const request: VisualDecisionRequest = {
+  const request: PreparedVisualDecision['request'] = {
     version: V40_DECISION_VERSION, format: 'prompt_json_v1' as const, inputBudget: budget.report,
     messages: [
       { role: 'system' as const, content: V40_VISUAL_INSTRUCTIONS },

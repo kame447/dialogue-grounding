@@ -1,5 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, V36_RUNTIME_VERSION,
+  V37_RUNTIME_VERSION, V38_RUNTIME_VERSION } from "../dialogue-model/runtime/jev-strategy-trial/contract.ts";
+import { V39_PARTICIPANT_PROFILE } from "../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts";
+import { V40_PARTICIPANT_PROFILE, V40_DECISION_VERSION, V40_RUNTIME_VERSION, V42_PARTICIPANT_PROFILE,
+  V42_RECOGNITION_VERSION, V42_RUNTIME_VERSION } from "../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts";
 import { buildTurnSheet, renderTurnSheet } from "../workers/tangram-experiment/src/admin/turn-sheet.ts";
 import { escapeHtml } from "../workers/tangram-experiment/src/admin/render.ts";
 import { summarizeLatency } from "../workers/tangram-experiment/src/admin/latency.ts";
@@ -175,4 +181,89 @@ test('v36 shows retry class, wire axes and page decisions while escaping stored 
     assert.ok(html.includes(marker), marker);
   }
   assert.doesNotMatch(html, /<field>|<issue>|<bad-code>|cache-secret/u);
+});
+
+// v39, v40 and v42 share the v38 trace version. The record's profile survives a failed attempt.
+function v42Sheet(strategy: string, trace: Record<string, unknown>) {
+  const failed = trace.status === "error";
+  return render({
+    strategy, options: { participantDialogueProfile: V42_PARTICIPANT_PROFILE },
+    events: events.slice(0, failed ? 3 : 4),
+    turnTimings: [{ ...record.turnTimings[1], outcome: failed ? "error" : "returned" }],
+    jevTraces: [{ version: V38_RUNTIME_VERSION, turnIndex: 3, lastEventId: "h2", attemptNumber: 8,
+      ...(!failed && { status: "committed", visualRuntimeVersion: V42_RUNTIME_VERSION }), ...trace }],
+  }).replace(/<details\b[\s\S]*?<\/details>/gu, "");
+}
+
+for (const strategy of ["repair-first", "bypass-enabled"]) {
+  for (const gap of ["undetermined", "explicit", "suspected"]) {
+    test("v42 shows the recorded discrepancy and measured stages for " + strategy + " / " + gap, () => {
+      // B or C can fail without discarding A's gaps. A failed generation has no visualRuntimeVersion.
+      for (const outcome of ["ok", "evaluation_failed", "selection_failed", "generation_failed"]) {
+        const skipSelection = outcome === "evaluation_failed";
+        const html = v42Sheet(strategy, {
+          ...(outcome === "generation_failed" && { status: "error", recoveryStage: "generation" }),
+          research: { visualDecision: { version: V42_RECOGNITION_VERSION, status: "ok",
+            gaps: [{ gap, point: "論点", discrepancy: "判定の内容<例>" }],
+            evaluation: { status: skipSelection ? "unavailable" : "ok" },
+            selection: { status: skipSelection ? "not_called" : outcome === "selection_failed" ? "unavailable" : "ok" } } },
+          timings: { prestage: 123, visualDecision: 123, visualEvaluation: 21, ...(!skipSelection && { visualSelection: 17 }),
+            plan: 0, planDetails: 0, generation: 45, total: 180 },
+        });
+        const label = gap === "undetermined" ? "判断が未確定" : "認識のずれ";
+        assert.ok(html.includes(label + "：</span>判定の内容&lt;例&gt;"), outcome);
+        assert.doesNotMatch(html, /論点|<例>|前段のJev判断|意味単位抽出の時間|計画(?:詳細)?の時間/u);
+        assert.doesNotMatch(html, gap === "undetermined" ? /認識のずれ/u : /判断が未確定/u);
+        assert.equal(html.match(/123 ms/gu)?.length, 1);
+        assert.match(html, /段階型の判断の時間：<\/span>123 ms/u);
+        assert.match(html, /進展評価の時間：<\/span>21 ms/u);
+        if (skipSelection) assert.doesNotMatch(html, /方略選択の時間/u);
+        else assert.match(html, /方略選択の時間：<\/span>17 ms/u);
+        assert.match(html, /発話生成の時間：<\/span>45 ms/u);
+        assert.match(html, /合計の時間：<\/span>180 ms/u);
+      }
+    });
+  }
+}
+
+test("v42 keeps the measured decision time when A is unavailable or interrupted and omits unmeasured stages", () => {
+  const unavailable = v42Sheet("repair-first", {
+    research: { visualDecision: { version: V42_RECOGNITION_VERSION, status: "unavailable", fallbackReason: "request_failed",
+      gaps: [], evaluation: { status: "not_called" }, selection: { status: "not_called" } } },
+    timings: { prestage: 22, visualDecision: 22, plan: 0, planDetails: 0, generation: 14, total: 38 },
+  });
+  assert.match(unavailable, /判断の不足：<\/span>request_failed/u);
+  assert.match(unavailable, /段階型の判断の時間：<\/span>22 ms/u);
+  const interrupted = v42Sheet("bypass-enabled", {
+    status: "error", recoveryStage: "prestage", timings: { prestage: 19, total: 20 },
+  });
+  assert.match(interrupted, /障害の段階：<\/span>段階型の判断/u);
+  assert.match(interrupted, /段階型の判断の時間：<\/span>19 ms/u);
+  assert.doesNotMatch(interrupted, /発話生成の時間/u);
+  assert.doesNotMatch(unavailable + interrupted, /前段のJev判断|進展評価の時間|方略選択の時間|認識のずれ|判断が未確定/u);
+});
+
+test("default and v36–v40 retain the complete turn sheet HTML from main at 5bda3399", () => {
+  const profiles = [
+    V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, V39_PARTICIPANT_PROFILE, V40_PARTICIPANT_PROFILE,
+  ];
+  const samples = [record, ...profiles.map(participantDialogueProfile => {
+    const version = participantDialogueProfile === V36_PARTICIPANT_PROFILE ? V36_RUNTIME_VERSION :
+      participantDialogueProfile === V37_PARTICIPANT_PROFILE ? V37_RUNTIME_VERSION : V38_RUNTIME_VERSION;
+    const visual = participantDialogueProfile === V40_PARTICIPANT_PROFILE;
+    return { events: events.slice(0, 4), options: { participantDialogueProfile }, turnTimings: [record.turnTimings[1]],
+      jevTraces: [{ version, turnIndex: 3, lastEventId: "h2", attemptNumber: 8, status: "committed",
+        timings: { ...(visual ? { visualDecision: 17 } : { semanticUnits: 4 }), prestage: 17, plan: 3, planDetails: 2, generation: 13, total: 40 },
+        ...(visual && { visualRuntimeVersion: V40_RUNTIME_VERSION, research: { visualDecision: { version: V40_DECISION_VERSION,
+          status: "ok", gaps: [{ issueId: "gap-1", quoteId: "q_3_0_2", discrepancy: "記録上の差" }] } } }) }] };
+  })];
+  // Captured with turn-sheet.ts and its runtime imports at 5bda339979b6a3cc0bea72423be72bbe77c70e30.
+  assert.deepEqual(samples.map(sample => createHash("sha256").update(render(sample)).digest("hex")), [
+    "c40e69879b85e9f627d6489a7be211cc49a900e2fb23444363625d7ac94acfcc", // default
+    "6c9eaacdef90f20e2c2a821c6b2452c038ad7cba34bab496e48e4de81f5280a6", // v36
+    "f906dbe715aabe47d1f83d823a8c1d68ee6e5498e3b3be3d092d9e883cd9837a", // v37
+    "179bc03a2b262c81ed9f5ea81fdc1b352760519b17ad56ca2322b0370f2414b3", // v38
+    "152fdbe71be4db3a789595f3490f612ef8407318202f9747cfe4b34c5e09e717", // v39
+    "025f96a77a21bd58b8ba7b8268410e036fd0dd056e89ba2467d9715ff5989b68", // v40
+  ]);
 });

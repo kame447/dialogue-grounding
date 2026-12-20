@@ -4,6 +4,20 @@
 
 接続経路は、研究用Node.js対話プログラム → 認証付きCloudflare Worker → OpenAI/Gemini互換API です。上流のAPIキーはWorker側だけが保持します。
 
+## 参加者用の対話プロフィール
+
+[Tangram Worker](../tangram-experiment/README.md#新しい受付で-v42-を試す) の v42 は、内部バインディング `PARTICIPANT_AI_PROXY` から [InternalParticipantProxy](src/worker.ts) を使います。受付を許可するときに、`participantUsagePolicyV3` で取得したモデル情報を固定します。通常の対話手番の A〜D は `participantUsageGeneration` を経由します。プロキシは、用途が `dialogue_turn` であり、受付で固定した Terra の期待返却 ID がプロキシの生成モデルの ID と一致することを確認します。公開 HTTP 経路の `DIALOGUE_MODEL` の値だけでは、参加者の使用モデルを判定できません。
+
+| 処理 | phase | 自側画像 |
+|---|---|---|
+| v40 の一括判断、v42 の A（状況認定） | `visual_decision` | あり |
+| v42 の B（進展評価）・C（方略選択） | `visual_decision` | なし |
+| v40 の発話生成、v42 の D（発話生成） | `generation` | あり |
+
+処理階層は、受付で固定した方針と phase から**稼働中のプロキシ**が決めます。2026-12-20 の確認時点の本番版 `f923be19` では、方針 `terra_tier_pre_publication_fast_v1` のとき `generation` で Fast を要求し、`visual_decision` では階層を指定しません（Standard）。リポジトリ上の[対応表](../../dialogue-model/runtime/web/terra-service-tier.ts)には `060118b2` から `visual_decision` も含まれます。Tangram Worker の自動配備ではこのプロキシを更新しません。
+
+[検証・配備の記録](../../docs/validation/v42-release.md)では、設定から分かる要求階層と上流の実返却を区別します。試行記録で処理階層を確認するときは、段階名、要求した階層（`requested`）、上流が返した階層（`served`）を照らし合わせます。返却情報がない場合は実際の処理階層を確定できません。
+
 ## 初回デプロイ
 
 Node.js 22以上、Cloudflare Wranglerのログインが必要です。リポジトリのルートから次を実行します。

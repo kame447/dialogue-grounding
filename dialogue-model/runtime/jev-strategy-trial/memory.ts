@@ -5,6 +5,7 @@ import type { EvidenceIssue, QuoteId, VerifiedQa } from './evidence.ts';
 import { currentNamingAgreement, emptyNamingLedger } from './naming.ts';
 import type { NamingLedger } from './naming.ts';
 import type { V38Judgment } from './transition-v38.ts';
+import type { V42Evaluation, V42SavedRecognition } from './visual-contract.ts';
 
 export type TrialOrigin =
   | Readonly<{ kind: 'ai' }>
@@ -18,11 +19,21 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
   | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
+  // v42: information gathering on an undetermined issue (not a repair; it never discloses a gap).
+  | Readonly<{ kind: 'gather' }>
   // Older trial records predate origin attribution. New turns always record it.
   | Readonly<{ kind: 'practical'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'hold'; origin: TrialOrigin }>
   | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
 );
+/**
+ * Read-only history: before researcher policy #31614 (D-3) a v42 AI move made while the partner led the work was recorded
+ * here instead of in `attempts`. Records written then still carry it and are restored; nothing writes it any more. It is not
+ * an attempt, so C never read it as work done.
+ */
+export type ProposedMove = Readonly<{
+  id: string; turn: number; evidence: readonly QuoteId[]; kind: 'carry' | 'revisit'; destination: WorkTarget;
+}>;
 export type IssueResolution = Readonly<{ turn: number; evidence: readonly [QuoteId, ...QuoteId[]] }>;
 export type ParentAgreementRef = Readonly<{ figureId: FigureId; name: string; agreementTurn: number }>;
 export type ParentCoverage = Readonly<{
@@ -32,7 +43,7 @@ export type ParentCoverage = Readonly<{
 }>;
 /** Where the gap came from. A suspected gap is the AI's own unspoken noticing, tied to the partner's quote that prompted it. */
 export type IssueAspect = 'whole' | 'contrast' | 'orientation' | 'naming' | 'other';
-export type GapLabel = 'explicit' | 'unnarrowed' | 'mismatch' | 'doubtful';
+export type GapLabel = 'explicit' | 'unnarrowed' | 'mismatch' | 'doubtful' | 'undetermined';
 export type IssueGap = Readonly<{
   origin: 'explicit' | 'suspected';
   /** v38 preserves the original choice and distinguishes an unknown target from an empty set. */
@@ -43,9 +54,18 @@ export type IssueGap = Readonly<{
   /** Turn of the first published AI hold or repair on this gap. Absent until the gap has been raised in public. */
   publiclyDisclosedTurn?: number;
 }>;
+export type SavedEvaluation = V42Evaluation & Readonly<{
+  turn: number;
+  attempt: Readonly<Pick<TrialAttempt, 'kind' | 'turn'>> | null;
+}>;
 export type TrialIssue = EvidenceIssue & Readonly<{
+  evaluations?: readonly SavedEvaluation[];
+  /** v42: A's latest recognition of this issue. Turns where A did not recognize it leave it unchanged. */
+  latestRecognition?: V42SavedRecognition;
   targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
+  /** Proposals to move away from or back to this issue. Only records written before researcher policy #31614 carry it (read, never written). */
+  proposedMoves?: readonly ProposedMove[];
   adjustments?: readonly V38Judgment[];
   resolution: IssueResolution | null;
   parentCoverage: readonly ParentCoverage[];
@@ -58,6 +78,8 @@ export type TrialMemory = Readonly<{
   naming: NamingLedger;
 }>;
 export type TrialUpdates = Readonly<{
+  evaluations?: readonly (V42Evaluation & { turn: number })[];
+  recognitions?: readonly (V42SavedRecognition & Readonly<{ issueId: string }>)[];
   targetCorrections?: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[]; turn: number }>[];
   adjustments?: readonly V38Judgment[];
   newIssues?: readonly (EvidenceIssue & Readonly<{ gap?: IssueGap }>)[];
@@ -65,6 +87,7 @@ export type TrialUpdates = Readonly<{
   disclosures?: readonly Readonly<{ issueId: string; turn: number }>[];
   evidence?: readonly Readonly<{ issueId: string; quoteIds: readonly QuoteId[] }>[];
   attempts?: readonly Readonly<{ issueId: string; attempt: TrialAttempt }>[];
+  proposedMoves?: readonly Readonly<{ issueId: string; move: ProposedMove }>[];
   resolutions?: readonly Readonly<{ issueId: string; resolution: IssueResolution }>[];
   parentCoverage?: readonly Readonly<{ issueId: string; coverage: ParentCoverage }>[];
   qa?: readonly VerifiedQa[];
@@ -132,7 +155,19 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
         })]) };
     });
   }
+  for (const { issueId, ...saved } of updates.recognitions ?? []) {
+    update(issueId, () => ({ latestRecognition: Object.freeze({ ...saved,
+      figures: Object.freeze([...saved.figures]), evidence: Object.freeze([...saved.evidence]) }) }));
+  }
   // Pair only a previously published action, before appending the actions of this publication.
+  for (const row of updates.evaluations ?? []) {
+    update(row.id, issue => {
+      const attempt = lastAiAttempt(issue);
+      const saved = Object.freeze({ ...row, attempt });
+      const previous = (issue.evaluations ?? []).filter(other => other.turn !== row.turn);
+      return { evaluations: Object.freeze([...previous.slice(-1), saved]) };
+    });
+  }
   for (const row of updates.adjustments ?? []) {
     const { attempt } = row;
     if (!attempt) continue;
@@ -147,6 +182,12 @@ export function applyTrialUpdates(memory: TrialMemory, updates: TrialUpdates): T
   for (const { issueId, attempt } of updates.attempts ?? []) {
     update(issueId, issue => issue.attempts.some(item => item.id === attempt.id)
       ? {} : { attempts: Object.freeze([...issue.attempts, copyAttempt(attempt)]) });
+  }
+  for (const { issueId, move } of updates.proposedMoves ?? []) {
+    update(issueId, issue => (issue.proposedMoves ?? []).some(item => item.id === move.id) ? {} : { proposedMoves: Object.freeze([
+      ...(issue.proposedMoves ?? []), Object.freeze({ ...move, evidence: Object.freeze([...move.evidence]),
+        destination: Object.freeze({ ...move.destination,
+          ...(move.destination.kind === 'ai_choice' && { figures: Object.freeze([...move.destination.figures]) }) }) })]) });
   }
   for (const { issueId, resolution } of updates.resolutions ?? []) {
     update(issueId, () => ({
@@ -192,6 +233,17 @@ export function currentParentCoverage(issue: TrialIssue, ledger: NamingLedger): 
     const agreement = currentNamingAgreement(ledger, parent.figureId);
     return agreement?.turn === parent.agreementTurn && agreement.proposal.name === parent.name;
   }) ? latest : null;
+}
+
+/** Neutral entries record no selected action and cannot be the first half of a repair pair. */
+export function lastAiAttempt(issue: TrialIssue): SavedEvaluation['attempt'] {
+  for (let i = issue.attempts.length - 1; i >= 0; i--) {
+    const attempt = issue.attempts[i];
+    if (attempt.kind === 'in_progress' || attempt.kind === 'observation' ||
+        'origin' in attempt && attempt.origin?.kind === 'human') continue;
+    return Object.freeze({ kind: attempt.kind, turn: attempt.turn });
+  }
+  return null;
 }
 
 /** An AI-initiated hold has already been used on this issue. */
