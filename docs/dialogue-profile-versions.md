@@ -15,7 +15,7 @@
 | v39 | `participant_dialogue_v39_jev_strategy` | 可 | いいえ | 2026-12-14 |
 | v40 | `participant_dialogue_v40_visual_strategy` | 可 | いいえ | 2026-12-15 |
 | v41 | `participant_dialogue_v41_staged_strategy` | 不可、開発時の版 | いいえ | 未導入 |
-| v42 | `participant_dialogue_v42_staged_strategy` | 可、明示選択 | いいえ | 未確認 |
+| v42 | `participant_dialogue_v42_staged_strategy` | 可、明示選択 | いいえ | 配備前。[初回配備の記録先](validation/v42-release.md#本番環境)は v42 登録 PR のコメント |
 
 v35 は対象の実装にプロフィールの定義がない。選択肢と保存可能な値は [reception-settings.ts](../workers/tangram-experiment/src/admin/reception-settings.ts) で別々に定める。管理画面のボタンには ID から `participant_dialogue_` を除いた文字列を表示する。未保存のまま選択扱いになるのは環境の既定が v36 の場合だけで、旧設定の `default` や v37・v38 では選び直す。v39・v40・v42 は [受付プロトコル v3 と明示選択](../workers/tangram-experiment/src/participant-configuration.ts) が必要である。
 
@@ -33,11 +33,11 @@ v35 は対象の実装にプロフィールの定義がない。選択肢と保�
 
 Worker を `5bda3399` に戻す場合は、未完了の v42 受付と進行中の試行がないことを確認する。**切り戻す前に、v42 に対応した Worker の管理画面で、受付の設定を旧版でも選べる値に保存し、再読込で確かめる。** 旧版で選べるのは v36・v39・v40。
 
-ローカルの予備試験は統合元 `90b2abb2` の v41 で実施した。v42 の最終候補での結果は未確認。
+候補 `734d81b5` と旧版 `5bda3399` を同じ保存状態で切り替えた。ローカルの workerd（Node 24・22）で次の結果を確認した。切り戻し前に保存し直した版は v36。本番の切り戻しは未検証。
 
-- 選択を残して旧版に戻すと、設定画面の取得、v36 の保存、待機中の受付の許可は 503。別の参加者の新規受付は 409（`reception_unavailable`）。
-- 先に v36 に保存し直すと、旧版の設定画面は 200 で、新規の v36 を許可・開始できた。既存の v41 の開始・復元は 409。統合元に戻すと同じ受付を開始・再開でき、提出まで進んだ。
-- v41 の受付が残る旧版では、受付一覧の HTML が 200 でも一部を取得できず、`Accept: application/json` では 503 になった。v42 の受付も削除せず、全機能の復旧には v42 対応の Worker を再配備する。[切り戻しの手順と検証範囲](validation/v42-release.md#切り戻し)を参照。
+- v42 の選択を残して旧版に戻すと、設定画面の取得、v36 の保存、待機中の受付の許可はすべて 503。別の参加者の新規受付は 409（`reception_unavailable`）。
+- 先に v36 に保存し直すと、旧版の設定画面は 200 で、新規の v36 を許可・開始できた。既存の v42 は許可済みの開始も途中の復元も 409。候補に戻すと同じ受付を開始・再開でき、提出まで進んだ。
+- v42 の受付が残る旧版では、受付一覧の HTML が 200 でも一部を取得できず、`Accept: application/json` では 503 になった。受付は削除せず、全機能の復旧には v42 対応の Worker を再配備する。[切り戻しの手順と検証範囲](validation/v42-release.md#切り戻し)を参照。
 
 ## 実行・生成・判断・固定の識別子
 
@@ -78,10 +78,10 @@ Jev の各版には独立した `decisionVersion` がない。v34 の方略は `
 | v39 | [構成の固定](../dialogue-model/runtime/jev-strategy-trial/v39-profile.ts)・[抽出](../dialogue-model/runtime/diagnostics/v38-combo-extraction.ts)・[次の作業](../dialogue-model/runtime/diagnostics/v38-combo-next-text.ts)・[生成](../dialogue-model/runtime/diagnostics/v38-combo-generation-text.ts) | [受付](../tests/v39-approval.test.ts)・[復元](../tests/v39-recovery.test.ts) |
 | v40 | [一括判断](../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts)・[ずれ](../dialogue-model/runtime/jev-strategy-trial/options.ts)・[命名](../dialogue-model/runtime/jev-strategy-trial/naming-v38.ts)・[生成](../dialogue-model/runtime/jev-strategy-trial/generation.ts) | [実装結果](validation/v40-implementation-results.md)・[通し模擬試験](validation/v40-long-dialogue-results.md) |
 | v41 | 統合時点 `90b2abb2` の `dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts` と `generation.ts` | [合成場面](validation/v41-scene-validation.md)・[D の改修と統合試験](validation/v41-d-generation.md) |
-| v42 | [A〜D の教示](../dialogue-model/runtime/jev-strategy-trial/v42-instructions.ts)・[判断材料](../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts)・[生成時の指示](../dialogue-model/runtime/jev-strategy-trial/generation.ts) | [登録・照合・試験・配備](validation/v42-release.md) |
+| v42 | [A〜D の教示](../dialogue-model/runtime/jev-strategy-trial/v42-instructions.ts)・[命名](../dialogue-model/runtime/jev-strategy-trial/naming-v38.ts)・[判断材料と方略の候補](../dialogue-model/runtime/jev-strategy-trial/v42-visual-decision.ts)・[生成時の指示](../dialogue-model/runtime/jev-strategy-trial/generation.ts) | [登録・照合・試験・配備](validation/v42-release.md) |
 
 ## v40・v41・v42 の記録を読むとき
 
 - **v40** は本番の `5bda3399` を基準にする。開発時の[分割案の試験](validation/v40-decision-split-validation.md)は `terra_visual_decision_v2` の記録である。同じプロフィール ID と pin の版名でも、教示やハッシュが異なる。
 - **v41** は [#348](https://github.com/kame447/dialogue-grounding/pull/348) の `ffed53b9` から改修を重ねた。v42 は改修を統合した `90b2abb2` の A〜D を引き継ぎ、同じ入力に対してモデルへ送る system・user メッセージをバイト単位で同じに保つ。開発時の記録には測定したコミットを併記し、v41 名義の資料を一括して v42 の実測に読み替えない。
-- **v42** の記録では [manifest](../dialogue-model/runtime/jev-strategy-trial/v42-profile.ts) の `decisionVersion`、`evaluationVersion`、`selectionVersion` と手番の判断記録に上表の v42 の識別子を使う。A のモデル入力の `material.version` は `terra_v41_recognition_v1` のままにする。検証した要求とバイトをそろえるための入力形式名であり、受付や集計の版はプロフィールと pin から判定する。入力方針も `full_public_history_v1` を維持する。[要求の照合範囲](validation/v42-release.md#要求と保存記録の照合)を参照。
+- **v42** の記録では [manifest](../dialogue-model/runtime/jev-strategy-trial/v42-profile.ts) の `decisionVersion`、`evaluationVersion`、`selectionVersion` と手番の判断記録に上表の v42 の識別子を使う。A のモデル入力の `material.version` には、[入力形式名](../dialogue-model/runtime/jev-strategy-trial/v42-visual-decision.ts)として `terra_v41_recognition_v1` を残す。統合時に検証した要求とバイトをそろえるためである。受付や集計の版はプロフィールと pin から判定する。入力方針も `full_public_history_v1` を維持する。[要求の照合範囲](validation/v42-release.md#要求と保存記録の照合)を参照。
