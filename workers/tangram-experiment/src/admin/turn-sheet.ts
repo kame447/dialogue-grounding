@@ -242,14 +242,21 @@ const V26_STAGE_LABELS: Readonly<Record<string, string>> = Object.freeze({
 const V36_STAGE_LABELS: Readonly<Record<string, string>> = {
   semanticUnits: "意味単位抽出", prestage: "前段のJev判断", plan: "計画", planDetails: "計画詳細", generation: "生成", total: "合計",
 };
+// A–C share one timer. B and C are measured within it when called. The Jev plan stages return immediately.
+const V42_STAGE_LABELS = {
+  visualDecision: "段階型の判断", visualEvaluation: "うち進展評価", visualSelection: "うち方略選択",
+  generation: "条件介入・発話生成", total: "合計",
+};
 
-function renderV36Decision(trace: Data, line: Line) {
+function renderV36Decision(trace: Data, line: Line, v42: boolean) {
   const destination = trace.destination;
   const visual = trace.research?.visualDecision;
   const recovery = trace.recoveryKind === "transient_fault" ? "一過性障害" : trace.recoveryKind === "limit_paused" ? "上限待機" :
     trace.recoveryKind === "deterministic_fault" ? "決定的失敗" :
       trace.recoveryKind === "transient_exhausted" ? "一過性障害・自動再試行上限到達" : "";
-  const stages: Record<string, string> = { extract_units: "意味単位抽出", triage: "論点の振り分け", prestage: "前段のJev判断", plan: "計画",
+  const stages: Record<string, string> = v42
+    ? { prestage: V42_STAGE_LABELS.visualDecision, generation: V42_STAGE_LABELS.generation }
+    : { extract_units: "意味単位抽出", triage: "論点の振り分け", prestage: "前段のJev判断", plan: "計画",
     plan_details: "計画詳細", generation: "生成" };
   const eliminated = obj(trace.pagedEliminatedLabels) ? Object.values(trace.pagedEliminatedLabels).reduce<number>((count, labels) =>
     count + (Array.isArray(labels) ? labels.length : 0), 0) : null;
@@ -268,7 +275,7 @@ function renderV36Decision(trace: Data, line: Line) {
     line("再訪機会", typeof trace.revisitOpportunity === "boolean" ? trace.revisitOpportunity ? "あり" : "なし" : "") +
     (visual ? line("画像を使う判断", visual.status) + line("入力削減", visual.inputBudget?.mode) +
       line("入力文字数", typeof visual.inputBudget?.sentChars === "number" ? `${visual.inputBudget.sentChars} / ${visual.inputBudget.originalChars}` : "") +
-      line("判断の不足", visual.fallbackReason) + records(visual.gaps).map(gap => trace.version === V42_RUNTIME_VERSION
+      line("判断の不足", visual.fallbackReason) + records(visual.gaps).map(gap => v42
         ? line(gap.gap === "undetermined" ? "判断が未確定" : "認識のずれ", gap.discrepancy)
         : line("認識のずれ", values([gap.kind, gap.point]))).join("") :
       line("公開後の抽出", trace.extractionStatus)) + '</div>';
@@ -277,6 +284,9 @@ function renderV36Decision(trace: Data, line: Line) {
 export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, time}: Format): string {
   const { rows, unmatched } = buildTurnSheet(record, latency);
   const v26State = v26PrivateState(record);
+  // The shared engine writes v38 to trace.version. Failed attempts may lack visualRuntimeVersion.
+  const v42 = record.options?.participantDialogueProfile === V42_PARTICIPANT_PROFILE;
+  const stageLabels = v42 ? V42_STAGE_LABELS : V36_STAGE_LABELS;
   const line = (label: string, value: unknown) => scalar(value) ? '<div><span class="muted">' + escape(label) + '：</span>' + escape(value) + '</div>' : "";
   const empty = '<span class="muted">—</span>';
   const details = (entries: Entry[]) => entries.map(({label,value}) => '<details class="turn-entry"><summary>' +
@@ -320,7 +330,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
         records(pending?.candidates).map(v => line("公開発話の論点", values([v.quote, v.act, v.aspect]))).join("");
     }).join("");
     const decision = (traces.map(t => {
-      if (isV36Trace(t)) return renderV36Decision(t, line);
+      if (isV36Trace(t)) return renderV36Decision(t, line, v42);
       if (isV26Trace(t)) return renderV26Decision(t, line, e.speaker === "human");
       if (v26State) return "";
       const publication = t.generatedPublication;
@@ -391,8 +401,9 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       '<div>' + escape(values([v.kind ?? v.phase, v.status, v.model, typeof v.latencyMs === "number" ? Math.round(v.latencyMs) + " ms" : "", v.errorCode])) + '</div>').join("");
     const timing = row.entries.filter(x => x.label === "実行時刻").map(({value:v}) => line("要求", values([v.requestSeq, v.outcome,
       typeof v.startedAtMs === "number" && typeof v.endedAtMs === "number" ? Math.round(v.endedAtMs-v.startedAtMs) + " ms" : "", v.errorCode])) + line("入力発話", Array.isArray(v.pendingEventIds) ? v.pendingEventIds.map((id:unknown) => rows.find(r => r.event.id === id && r.event.speaker === "human")?.event.seq).filter(number).join(", ") : "")).join("");
-    const decisionTiming = traces.filter(t => isV26Trace(t) || isV36Trace(t)).map(t => Object.entries(isV36Trace(t) ? V36_STAGE_LABELS : V26_STAGE_LABELS).map(([stage, label]) => {
-      const ms = t.timings?.[stage];
+    const decisionTiming = traces.filter(t => isV26Trace(t) || isV36Trace(t)).map(t => Object.entries(isV36Trace(t) ? stageLabels : V26_STAGE_LABELS).map(([stage, label]) => {
+      // An interrupted prepareTurn can leave only prestage, before its duration is copied to visualDecision.
+      const ms = t.timings?.[stage] ?? (stage === "visualDecision" ? t.timings?.prestage : undefined);
       return typeof ms === "number" && Number.isFinite(ms) ? line(label + "の時間", Math.round(ms) + " ms") : "";
     }).join("")).join("");
     const link = row.responseTo === null ? "" : '<a href="#utterance-' + row.responseTo + '">入力：発話 ' + row.responseTo + '</a>';
@@ -404,7 +415,7 @@ export function renderTurnSheet(record: Data, latency: LatencySummary, {escape, 
       '<p class="utterance">' + escape(e.text) + '</p>' + details(row.entries) + '</div>' : empty;
     return '<tr' + id + '><td class="seq">' + escape(e.seq) + '</td><td class="speaker">' +
       escape(e.speaker === "human" ? "人間" : e.speaker === "ai" ? "AI" : e.speaker) +
-      (record.options?.participantDialogueProfile === V42_PARTICIPANT_PROFILE ? line("版", "v42") : record.options?.participantDialogueProfile === V40_PARTICIPANT_PROFILE ? line("版", "v40") : record.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ? line("版", "v39") : "") + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
+      (v42 ? line("版", "v42") : record.options?.participantDialogueProfile === V40_PARTICIPANT_PROFILE ? line("版", "v40") : record.options?.participantDialogueProfile === V39_PARTICIPANT_PROFILE ? line("版", "v39") : "") + '</td><td class="when">' + time(e.at) + '</td><td class="utterance">' +
       escape(e.text) + (e.origin ? line("由来", e.origin) : "") + '</td><td>' + (candidate || empty) + '</td><td>' + (humanClassification + decision || empty) +
       '</td><td>' + (humanExecution + execution + postStatus + applicationStatus + link || empty) + (row.responseMs === null ? "" : line("応答", Math.round(row.responseMs) + " ms")) +
       '</td><td>' + (timing + decisionTiming + calls + recordedJevCalls || empty) + '</td><td>' + detailPanel + '</td></tr>';
