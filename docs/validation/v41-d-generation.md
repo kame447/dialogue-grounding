@@ -252,7 +252,7 @@ K3 の確認（文ごと、`generation.ts` の `v41Initiative`／`v41Direction` 
 **C 単体**　`4fc1d149`（tree `5d1b2b66`）で標準 12 場面と追加の対照 4 場面を各 3 反復した。48 回すべて受理され、形式の修正依頼は 0 回（`run-c-live-fix1-standard.log`、`run-c-live-fix1-p3.log`）。`6c951f6c` で再構成した計画の SHA-256 は、標準（`738e9a2f…`）・対照（`9bfcebb7…`）とも送信時と一致したため、この版にも同じ結果を適用した。
 
 - P3 の基本 2 場面（`ccase-p3-new`、`ccase-p3-repeat`）で C が `hold` を選んだのは 0/6 回。すべて `gather` だった。
-- 追加の対照では `hold` が 10/12 回。相手が説明を続ける予兆を加えず、B の継続見込みだけを `high` にした `ccase-p3-new-high` で 1/3 回、予兆を加えた残り 3 場面で 9/9 回だった。
+- 追加の対照では `hold` が 10/12 回。相手が説明を続ける予兆を加えず、B の「相手の補足」（`partnerContinuation`）だけを `high` にした `ccase-p3-new-high` で 1/3 回、予兆を加えた残り 3 場面で 9/9 回だった。
 
 **統合 E2E**　`6c951f6c`（tree `1b7438e8`、計画の SHA-256 `645c7229…`）で計 198 回送信し、形式の修正依頼は 0 回。記録は `runs/wv-fix1-6c951f6c…/` の各段の `summary.json`、`results.jsonl`、`publications.jsonl` と `runs/wv-fix1-check-all.json`。両条件で同じ場面・反復を比べたものを 1 組とする。
 
