@@ -15,8 +15,8 @@ import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../../je
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { visualStageRepair } from '../../jev-strategy-trial/turn.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
-import type { V41PreparedVisualDecision, V41WorkEntry, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
-import { V41_RECOGNITION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import type { V42PreparedVisualDecision, V42WorkEntry, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import { V42_RECOGNITION_INSTRUCTIONS } from '../../jev-strategy-trial/v42-instructions.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError } from '../v40-vision-validation/transport.ts';
 import type { BLimits, Send } from './b-live.ts';
@@ -31,7 +31,7 @@ type Turn = { turn: number; speaker: 'human' | 'ai'; text: string };
 type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
 /** `expected` is the figure the partner's last utterance actually works on, null for none, 'open' for a qualitative case. */
 export type ACase = Readonly<{ id: string; repeats: number; publicTurns: readonly Turn[]; prior: TrialMemory; focus: Focus;
-  history: readonly V41WorkEntry[]; expected: string | null | 'open'; note: string }>;
+  history: readonly V42WorkEntry[]; expected: string | null | 'open'; note: string }>;
 /** The raw work field of A's answer, apart from what the decoder makes of it. */
 export type RawWork = 'explicit' | 'absent' | 'null' | 'empty' | 'other';
 type Messages = VisualDecisionRequest['messages'];
@@ -59,10 +59,10 @@ export function aCases(): ACase[] {
   const tip = '左の図形、上の先が右に尖ってるよね？鳥の頭みたい。', tipReply = 'こちらでは、その先は左に尖って見えます。向きが違うかもしれません。';
   const onLeft: Focus = { mode: 'single', figures: [left], center: left };
   const legsTip = [['legs', middle, 1], ['tip', left, 3]] as const;
-  const history: V41WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: left }];
+  const history: V42WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: left }];
   const cases: ACase[] = [];
   const add = (id: string, lines: readonly string[], expected: ACase['expected'], note: string,
-    prior = (t: Turn[]) => memory(t, legsTip), focus: Focus = onLeft, before: readonly V41WorkEntry[] = history) => {
+    prior = (t: Turn[]) => memory(t, legsTip), focus: Focus = onLeft, before: readonly V42WorkEntry[] = history) => {
     const t = dialogue(lines);
     cases.push({ id: 'acase-' + id, repeats: A_REPEATS, publicTurns: t, prior: prior(t), focus, history: before, expected, note });
   };
@@ -99,11 +99,11 @@ export function aCases(): ACase[] {
 
 /** Only A may be sent: A's fixed instruction first. Any other stage is refused before dispatch. */
 export function isARequest(messages: Messages): boolean {
-  return messages[0]?.role === 'system' && messages[0].content === V41_RECOGNITION_INSTRUCTIONS;
+  return messages[0]?.role === 'system' && messages[0].content === V42_RECOGNITION_INSTRUCTIONS;
 }
-export function aRecognition(c: ACase): V41PreparedVisualDecision {
+export function aRecognition(c: ACase): V42PreparedVisualDecision {
   const { own, observationMemo } = mechanismBoard();
-  return prepareVisualDecision({ participantV41: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo, prior: c.prior,
+  return prepareVisualDecision({ participantV42: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo, prior: c.prior,
     previousAttention: c.focus, workHistory: c.history });
 }
 export function prepareACases(cases: readonly ACase[] = aCases()) {
@@ -132,7 +132,7 @@ export function rawWorkOf(text: string): RawWork {
  * A's work recognition and the fields it is read with. `met` compares the work figure with the oracle only when the raw
  * answer stated the work field explicitly; an omitted or empty field is format-accepted but never a semantic success.
  */
-export function aOutcome(c: ACase, decoded: ReturnType<V41PreparedVisualDecision['decode']>, text: string) {
+export function aOutcome(c: ACase, decoded: ReturnType<V42PreparedVisualDecision['decode']>, text: string) {
   const { trace, summary } = decoded.decision;
   const work = trace.work ?? null, rawWork = rawWorkOf(text);
   return { work, rawWork, target: summary.target,

@@ -19,7 +19,7 @@ import type { PrestageResult, ReplyDuty } from "./prestage.ts";
 import { projectProgressInput } from "./progress.ts";
 import type { ProgressFacts } from "./progress.ts";
 import type { V38Context } from "./v38-variant.ts";
-import type { V41Handover } from "./visual-contract.ts";
+import type { V42Handover } from "./visual-contract.ts";
 import type { ObserveV39Opportunities, V39Opportunities, V39OpportunityRow } from "./v39-contract.ts";
 import type { GapLabel } from "./memory.ts";
 import { projectV38Judgment } from "./transition-v38.ts";
@@ -54,7 +54,7 @@ export type PlanSubject = EvidenceIssue & Readonly<{
   gap?: Readonly<{ origin: "explicit" | "suspected"; quoteId: QuoteId; aspect: IssueAspect; gapLabel?: GapLabel }>;
 }>;
 /**
- * The trial removes consulting as a fallback. A refused hold or carry is repaired on the spot. v41 only: a refused AI
+ * The trial removes consulting as a fallback. A refused hold or carry is repaired on the spot. v42 only: a refused AI
  * hold, or a refused AI carry of an issue A recognizes as undetermined, becomes active information gathering instead.
  */
 export type Alternative = "repair_now" | "gather";
@@ -70,7 +70,7 @@ type Carry = Readonly<{ kind: "carry"; correctBefore?: QuoteId }> & (
 );
 export type IssueAction =
   | Readonly<{ kind: "in_progress" | "no_issue" | "unrelated_this_turn" | "repair_now" | "repair_before_revisit" | "consult" }>
-  // v41: information gathering on an undetermined issue. It is not a repair and does not disclose a gap.
+  // v42: information gathering on an undetermined issue. It is not a repair and does not disclose a gap.
   | Readonly<{ kind: "gather" }>
   | Readonly<{ kind: "practical"; origin: TrialOrigin }>
   | Readonly<{ kind: "confirm_request"; quoteId: QuoteId }>
@@ -93,8 +93,8 @@ type RevisitFacts = Readonly<{
 }>;
 export type TrialPlan = RevisitFacts & Readonly<{
   root: PlanRoot;
-  /** v41: the partner handed the next step to the AI (kept apart from the root and the requests for D). */
-  handover?: V41Handover;
+  /** v42: the partner handed the next step to the AI (kept apart from the root and the requests for D). */
+  handover?: V42Handover;
   severity?: Readonly<Record<string, V38IssueSeverity>>;
   destinationSubject?: PlanSubject;
   requests: RecognizedRequests;

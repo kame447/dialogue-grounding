@@ -1,8 +1,8 @@
-import { createWorkerParticipantRuntime, resolveWorkerV40, resolveWorkerV41, type ParticipantService } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
+import { createWorkerParticipantRuntime, resolveWorkerV40, resolveWorkerV42, type ParticipantService } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
 import { INITIAL_OBSERVATION_STRUCTURED_V2 } from '../../observation/initial-observation-generation.ts';
 import { ParticipantUsageLedger, type ParticipantUsageSnapshot } from '../../web/participant-usage.ts';
 import { TERRA_TIER_PRE_PUBLICATION_FAST_V1 } from '../../web/terra-service-tier.ts';
-import { V40_PARTICIPANT_PROFILE, V41_PARTICIPANT_PROFILE, type V41Evaluation, type V41PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE, type V42Evaluation, type V42PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
 import { mechanismBoard, VALIDATION_SLOTS, type ValidationScene } from '../v40-vision-validation/cases.ts';
 import { runCasePair } from '../v40-vision-validation/run-cases.ts';
 import { visualStage } from '../v40-vision-validation/transport.ts';
@@ -35,11 +35,11 @@ export function combinedV40({ initiative, gaps, ...recognized }: ReturnType<type
       : action === 'revisit' ? { ...stay, kind: 'revisit', issueId, quoteId: null } : recognized.movement };
 }
 
-export function evaluate(messages: Capture['messages'], namingImpact: V41Evaluation['namingImpact'] = 'partly_hindered') {
+export function evaluate(messages: Capture['messages'], namingImpact: V42Evaluation['namingImpact'] = 'partly_hindered') {
   // Stay inside the comparison cases B is offered for each issue.
-  const allowed = new Map(material<V41PriorRecognition>(messages, 'priorRecognitions').map(row => [row.id, row.allowed]));
+  const allowed = new Map(material<V42PriorRecognition>(messages, 'priorRecognitions').map(row => [row.id, row.allowed]));
   const pick = <T extends string>(wanted: T, options?: readonly T[]) => !options || options.includes(wanted) ? wanted : options[0];
-  return { evaluations: material<string>(messages, 'evaluate').map((id): V41Evaluation => ({
+  return { evaluations: material<string>(messages, 'evaluate').map((id): V42Evaluation => ({
     id, progress: pick('partial', allowed.get(id)?.progress), transition: pick('narrowed', allowed.get(id)?.transition),
     partnerContinuation: 'high', continuation: 'unknown', benefitElsewhere: 'low', namingImpact,
   })) };
@@ -103,7 +103,7 @@ export async function capturePair(scene: ValidationScene, action?: Action, versi
     },
   };
   const { client } = createWorkerParticipantRuntime({ pin, proxy, usage, own: board.own,
-    ...(version === 'v41' ? { participantDialogueProfile: V41_PARTICIPANT_PROFILE, v41Resolved: resolveWorkerV41(params) }
+    ...(version === 'v41' ? { participantDialogueProfile: V42_PARTICIPANT_PROFILE, v42Resolved: resolveWorkerV42(params) }
       : { participantDialogueProfile: V40_PARTICIPANT_PROFILE, v40Resolved: resolveWorkerV40(params) }),
     initialObservationGeneration: INITIAL_OBSERVATION_STRUCTURED_V2,
     terraServiceTier: { policy, calls: [] }, cache: { async read() { return undefined; }, async putIfAbsent(_key, entry) { return entry; } } });

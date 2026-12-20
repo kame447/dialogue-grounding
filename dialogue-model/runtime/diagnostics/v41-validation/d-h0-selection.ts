@@ -1,6 +1,6 @@
 // Offline selection for #31746. See d-h0-selection.md. Full records are used only to exclude contamination.
 import { createHash } from 'node:crypto';
-import { V41_HOLD_H0 } from '../../jev-strategy-trial/v41-instructions.ts';
+import { V42_HOLD_H0 } from '../../jev-strategy-trial/v42-instructions.ts';
 import type { PublicTurn } from '../../v26/contract.ts';
 
 export const H0_SEED = 20261220;
@@ -11,12 +11,12 @@ export const H0_GROUPS = ['view', 'shape', 'other'] as const;
 type Group = typeof H0_GROUPS[number];
 type Candidate = { source: string; cutoff: number; group: Group; rank: string; excluded: string[] };
 
-const examples = [...V41_HOLD_H0.matchAll(/^・人「([^」]+)」→「([^」]+)」$/gmu)];
+const examples = [...V42_HOLD_H0.matchAll(/^・人「([^」]+)」→「([^」]+)」$/gmu)];
 if (examples.length !== 6) throw Error('h0_examples');
 // The earlier five prompts are unchanged. Pin their earlier replies too, including spaces.
 const oldReplies = ['白鳥かぁ どうだろうな', 'あーなんとなく方向性は分かるんだけど', 'くちばしか なるほど？',
   '鳥かぁ うーん', 'それっぽいの探してみるわ'];
-export const previousH0 = V41_HOLD_H0.slice(0, V41_HOLD_H0.indexOf('・人「')) +
+export const previousH0 = V42_HOLD_H0.slice(0, V42_HOLD_H0.indexOf('・人「')) +
   oldReplies.map((reply, i) => `・人「${examples[i][1]}」→「${reply}」`).join('\n');
 const lines = [...new Set([...examples.flatMap(([, prompt, reply]) => [prompt, reply]), ...oldReplies])];
 const normalize = (s: string) => s.normalize('NFC').replace(/[\p{White_Space}\p{P}]/gu, '');

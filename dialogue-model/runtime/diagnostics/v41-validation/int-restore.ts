@@ -1,11 +1,11 @@
 // A synthetic two-turn dialogue. Every resumed suffix is rebuilt with a new runtime and the same offline replies.
 // Neither the snapshots nor this dispatch function may be used to replay paid calls.
 import assert from 'node:assert/strict';
-import { resolveWorkerV41 } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
-import { createV41TurnRuntime } from '../../jev-strategy-trial/participant-runtime.ts';
+import { resolveWorkerV42 } from '../../../../workers/tangram-experiment/src/participant-runtime.ts';
+import { createV42TurnRuntime } from '../../jev-strategy-trial/participant-runtime.ts';
 import type { CandidateSnapshot, CandidateState } from '../../jev-strategy-trial/extraction-contract.ts';
-import { V41_RECOGNITION_INSTRUCTIONS, V41_EVALUATION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS,
-  V41_PARTICIPANT_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import { V42_RECOGNITION_INSTRUCTIONS, V42_EVALUATION_INSTRUCTIONS, V42_SELECTION_INSTRUCTIONS,
+  V42_PARTICIPANT_INSTRUCTIONS } from '../../jev-strategy-trial/v42-instructions.ts';
 import { researchHash } from '../../v2/research-profile.ts';
 import { TERRA_TIER_PRE_PUBLICATION_FAST_V1 } from '../../web/terra-service-tier.ts';
 import { mechanismBoard, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
@@ -15,8 +15,8 @@ import { visible } from './pair.ts';
 import type { Capture } from './audit.ts';
 
 const stages = new Map<string, Capture['stage']>([
-  [V41_RECOGNITION_INSTRUCTIONS, 'recognition'], [V41_EVALUATION_INSTRUCTIONS, 'evaluation'],
-  [V41_SELECTION_INSTRUCTIONS, 'selection'], [V41_PARTICIPANT_INSTRUCTIONS, 'generation'],
+  [V42_RECOGNITION_INSTRUCTIONS, 'recognition'], [V42_EVALUATION_INSTRUCTIONS, 'evaluation'],
+  [V42_SELECTION_INSTRUCTIONS, 'selection'], [V42_PARTICIPANT_INSTRUCTIONS, 'generation'],
 ]);
 const [first, next] = VALIDATION_SLOTS;
 const name = '小さな火山';
@@ -32,13 +32,13 @@ export async function restoredDialogue(strategy: 'bypass-enabled' | 'repair-firs
   const { own, observationMemo } = mechanismBoard();
   const memo = researchHash(observationMemo);
   const modelPin = { schemaVersion: 'participant_model_pin_v3', terraModelId: mockModel, jevModelId: 'typesafe/jev-1.14-20261014' } as const;
-  const resolved = resolveWorkerV41({ modelPin, rotationMode: 'relative_90_180_270',
+  const resolved = resolveWorkerV42({ modelPin, rotationMode: 'relative_90_180_270',
     terraServiceTierPolicy: TERRA_TIER_PRE_PUBLICATION_FAST_V1 });
   const checkpoints = new Map<number, CandidateSnapshot>();
   const calls: Entry[] = [];
   let turn = 2;
   function make() {
-    return createV41TurnRuntime({
+    return createV42TurnRuntime({
       strategy, own, resolved, timeouts: profileFor(own).timeouts,
       observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { throw Error('reobserve'); } },
       async onPersistInFlight(snapshot) {

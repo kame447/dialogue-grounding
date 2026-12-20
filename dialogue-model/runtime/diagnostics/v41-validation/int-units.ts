@@ -1,6 +1,6 @@
 // Fixed inputs for the integrated offline preflight. Nothing in this module dispatches to a remote model.
 import assert from 'node:assert/strict';
-import { V41_HOLD_H0 } from '../../jev-strategy-trial/v41-instructions.ts';
+import { V42_HOLD_H0 } from '../../jev-strategy-trial/v42-instructions.ts';
 import { VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 import { prepareACases } from './a-live.ts';
 import { bCases } from './b-scenes.ts';
@@ -20,7 +20,7 @@ function preview<T extends FixedCase, R>(c: T, prepare: (cases: T[]) => R[], all
   try { return prepare([c])[0]; }
   catch (error) {
     if (!allow || !(error instanceof Error) ||
-        !/^invalid_v41_recognition:(?:existing_issue_point_must_be_null|new_issue_point_required)$/u.test(error.message)) throw error;
+        !/^invalid_v42_recognition:(?:existing_issue_point_must_be_null|new_issue_point_required)$/u.test(error.message)) throw error;
     const response = structuredClone(c.response);
     if (!Array.isArray(response.gaps)) throw error;
     for (const g of response.gaps) {
@@ -45,7 +45,7 @@ export function singleStages(allowPreview = false) {
 }
 
 const normalize = (text: string) => text.normalize('NFC').replace(/[\s\p{P}]/gu, '');
-const examples = [...V41_HOLD_H0.matchAll(/・人「([^」]+)」→「([^」]+)」/gu)].flatMap(m => m.slice(1).map(normalize));
+const examples = [...V42_HOLD_H0.matchAll(/・人「([^」]+)」→「([^」]+)」/gu)].flatMap(m => m.slice(1).map(normalize));
 export function checkExamples(turns: readonly { text: string }[]) {
   assert.equal(examples.length, 12);
   if (turns.some(t => examples.includes(normalize(t.text)))) throw Error('h0_example_overlap');

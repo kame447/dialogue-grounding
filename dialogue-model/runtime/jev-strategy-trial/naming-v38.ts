@@ -51,7 +51,7 @@ export const V40_NAMING_INSTRUCTIONS = [...namingInstructions,
   'handling が adopt の案は今回採るという判断です。名前の採否を尋ねられ、同じ対象と呼び名を共有できていれば、まだAIが返事していないことを保留の理由にしません。対象が不明なら keep にします。一回の発話で採用する人の案は一つまでです。',
 ].join('\n');
 
-export const V41_NAMING_INSTRUCTIONS = [...namingInstructions,
+export const V42_NAMING_INSTRUCTIONS = [...namingInstructions,
   'handling が adopt の案は課題に十分な対象共有があり採用可能という判断です。実際の採否とタイミングは発話生成に委ねます。名前の採否を尋ねられ、同じ対象と呼び名を共有できていれば、まだAIが返事していないことを保留の理由にしません。対象が不明なら keep にします。一回の発話で採用する人の案は一つまでです。',
 ].join('\n');
 

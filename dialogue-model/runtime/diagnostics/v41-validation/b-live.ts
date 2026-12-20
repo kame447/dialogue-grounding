@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { visualStageRepair } from '../../jev-strategy-trial/turn.ts';
-import type { PreparedVisualSelection, V41Evaluation, V41PriorRecognition, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
-import { V41_EVALUATION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import type { PreparedVisualSelection, V42Evaluation, V42PriorRecognition, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import { V42_EVALUATION_INSTRUCTIONS } from '../../jev-strategy-trial/v42-instructions.ts';
 import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError } from '../v40-vision-validation/transport.ts';
 import { bCases, bRequest, type BCase } from './b-scenes.ts';
 import { v41CallOptions } from './pair.ts';
@@ -28,7 +28,7 @@ export type Send = (messages: Messages) => Promise<{ text: string; usage: { inpu
 function stop(code: string): never { throw new ValidationTransportError(code); }
 /** Only B may be sent: B's fixed instruction first, text only. Any other stage (A, C, D) is refused before dispatch. */
 export function isBRequest(messages: Messages): boolean {
-  return messages[0]?.role === 'system' && messages[0].content === V41_EVALUATION_INSTRUCTIONS &&
+  return messages[0]?.role === 'system' && messages[0].content === V42_EVALUATION_INSTRUCTIONS &&
     messages.every(m => typeof m.content === 'string');
 }
 
@@ -52,7 +52,7 @@ export function prepareBCases(cases: readonly BCase[] = bCases()) {
     const { request } = built;
     if (request.stage !== 'evaluation' || !isBRequest(request.messages)) stop('stage_refused');
     if (request.inputFailure) stop('input_' + request.inputFailure.reason);
-    const rows = materialRows<V41PriorRecognition>(request.messages, 'priorRecognitions');
+    const rows = materialRows<V42PriorRecognition>(request.messages, 'priorRecognitions');
     if (rows.length !== 1 || rows[0].basis !== c.expected.basis ||
         JSON.stringify(rows[0].allowed.transition) !== JSON.stringify(c.expected.allowedTransition)) stop('case_mismatch:' + c.id);
     const wire = JSON.stringify(request.messages);
@@ -91,7 +91,7 @@ export async function runBCases(prepared: ReturnType<typeof prepareBCases>, send
       if (!decoded && !attempt) sent = visualStageRepair(p.request, cause);
     }
     const rows = decoded?.decision.trace.evaluation?.evaluations ?? [];
-    const row = rows.find(r => r.id === p.id) as V41Evaluation | undefined;
+    const row = rows.find(r => r.id === p.id) as V42Evaluation | undefined;
     const { judge } = p.c.expected;
     const transitionVerdict = verdict(row?.transition, judge?.transition), progressVerdict = verdict(row?.progress, judge?.progress);
     const transitionMatch = row ? judge ? transitionVerdict === 'accept' : row.transition === p.c.expected.transition : null;

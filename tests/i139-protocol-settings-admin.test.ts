@@ -115,7 +115,7 @@ test('dialogue version buttons only submit an allowed profile and a single revis
   const form = html.split('<form method="post" action="/admin/reception-settings/dialogue-profile" class="actions">')[1].split('</form>')[0];
   assert.match(form, /name="expectedRevision" value="0"/u);
   assert.doesNotMatch(form, /<select|checked|selected|<script/u);
-  const values = ['participant_dialogue_v36_jev_strategy', 'participant_dialogue_v39_jev_strategy', 'participant_dialogue_v40_visual_strategy', 'participant_dialogue_v41_staged_strategy'];
+  const values = ['participant_dialogue_v36_jev_strategy', 'participant_dialogue_v39_jev_strategy', 'participant_dialogue_v40_visual_strategy', 'participant_dialogue_v42_staged_strategy'];
   assert.deepEqual([...form.matchAll(/<button name="value" value="([^"]+)">/gu)].map(m => m[1]), values);
   for (const value of values) {
     const response = await handleAdmin(post('dialogue-profile', 'expectedRevision=2&value=' + value), f.deps);

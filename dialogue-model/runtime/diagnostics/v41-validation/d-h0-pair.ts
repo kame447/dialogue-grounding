@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import type { RequestMessage } from '../../v26/contract.ts';
 import { v26Events, v26PublicTurns } from '../../v26/state.ts';
-import { V41_HOLD_H0, V41_PARTICIPANT_INSTRUCTIONS, V41_REVISIT_APPROACH } from '../../jev-strategy-trial/v41-instructions.ts';
+import { V42_HOLD_H0, V42_PARTICIPANT_INSTRUCTIONS, V42_REVISIT_APPROACH } from '../../jev-strategy-trial/v42-instructions.ts';
 import { ValidationTransportError } from '../v40-vision-validation/transport.ts';
 import type { DPlan, DSourceMaterial } from './d-compare.ts';
 import { H0_BEFORE, H0_RULES, H0_SEED, h0Candidates, previousH0 } from './d-h0-selection.ts';
@@ -30,9 +30,15 @@ export async function loadBefore() {
   }
   const generation: typeof import('../../jev-strategy-trial/generation.ts') =
     await import(new URL(trial + 'generation.ts', archive).href);
-  const instructions: typeof import('../../jev-strategy-trial/v41-instructions.ts') =
+  const instructions: { V41_REVISIT_APPROACH: string } =
     await import(new URL(trial + 'v41-instructions.ts', archive).href);
-  return { capture: generation.captureGeneration, revisit: instructions.V41_REVISIT_APPROACH };
+  // The archived D reads the original field names. Forward exactly the current values and execution.
+  const capture: typeof generation.captureGeneration = (context, execution, authority) => {
+    const { participantV42, v42Input, v42HoldVariant, ...shared } = context;
+    const previous = { ...shared, participantV41: participantV42, v41Input: v42Input, v41HoldVariant: v42HoldVariant };
+    return generation.captureGeneration(previous, execution, authority);
+  };
+  return { capture, revisit: instructions.V41_REVISIT_APPROACH };
 }
 
 export function validateH0Pair(plan: DPlan, pair: H0Pair) {
@@ -82,10 +88,10 @@ export function beforeSystem(text: string) {
 export function updateBefore(messages: readonly RequestMessage[], revisit: string, group: 'p3' | 'verify'): RequestMessage[] {
   const initial = messages[0]?.content;
   if (typeof initial !== 'string' || !beforeSystem(initial) ||
-      sha(V41_PARTICIPANT_INSTRUCTIONS) !== 'd6348c84472c6b8083ac74ff0f3ca7ae792f4ac8c689a8db84c6c98399f34234') stop('pair_common');
+      sha(V42_PARTICIPANT_INSTRUCTIONS) !== 'd6348c84472c6b8083ac74ff0f3ca7ae792f4ac8c689a8db84c6c98399f34234') stop('pair_common');
   let changed = 0;
   const updated = messages.map((m, i) => {
-    if (i === 0) return { ...m, content: V41_PARTICIPANT_INSTRUCTIONS };
+    if (i === 0) return { ...m, content: V42_PARTICIPANT_INSTRUCTIONS };
     if (typeof m.content !== 'string') return m;
     if (i === messages.length - 1 && m.role === 'system') return { ...m, content: m.content.replace(
       '見送る場合は理由の説明は不要です。私用行「##見送り 引用ID」', '私用行「##見送り 引用ID」') };
@@ -96,7 +102,7 @@ export function updateBefore(messages: readonly RequestMessage[], revisit: strin
     const oldText = group === 'p3' ? previousH0 : revisit;
     for (const row of rows ?? []) {
       if (typeof row?.指示 === 'string' && row.指示.includes(oldText)) {
-        row.指示 = row.指示.replace(oldText, group === 'p3' ? V41_HOLD_H0 : V41_REVISIT_APPROACH);
+        row.指示 = row.指示.replace(oldText, group === 'p3' ? V42_HOLD_H0 : V42_REVISIT_APPROACH);
         changed++;
       }
     }

@@ -101,7 +101,7 @@ test('approve and cancel require same origin before reading or mutating receptio
   }
 });
 test('no saved selection and no v36 default keeps cancellation and links to settings instead of approval', async () => {
-  for (const profile of [undefined, 'participant_dialogue_v39_jev_strategy', 'participant_dialogue_v40_visual_strategy', 'participant_dialogue_v41_staged_strategy']) {
+  for (const profile of [undefined, 'participant_dialogue_v39_jev_strategy', 'participant_dialogue_v40_visual_strategy', 'participant_dialogue_v42_staged_strategy']) {
     const f = fixture();
     f.deps.participantDialogueProfile = profile;
     const html = await (await handleAdmin(get(), f.deps)).text();

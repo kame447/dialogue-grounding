@@ -5,7 +5,7 @@ import type { EvidenceIssue, QuoteId, VerifiedQa } from './evidence.ts';
 import { currentNamingAgreement, emptyNamingLedger } from './naming.ts';
 import type { NamingLedger } from './naming.ts';
 import type { V38Judgment } from './transition-v38.ts';
-import type { V41Evaluation, V41SavedRecognition } from './visual-contract.ts';
+import type { V42Evaluation, V42SavedRecognition } from './visual-contract.ts';
 
 export type TrialOrigin =
   | Readonly<{ kind: 'ai' }>
@@ -19,7 +19,7 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'observation' }>
   | Readonly<{ kind: 'in_progress'; origin?: TrialOrigin }>
   | Readonly<{ kind: 'repair_now' | 'consult' | 'revisit' }>
-  // v41: information gathering on an undetermined issue (not a repair; it never discloses a gap).
+  // v42: information gathering on an undetermined issue (not a repair; it never discloses a gap).
   | Readonly<{ kind: 'gather' }>
   // Older trial records predate origin attribution. New turns always record it.
   | Readonly<{ kind: 'practical'; origin?: TrialOrigin }>
@@ -27,7 +27,7 @@ export type TrialAttempt = AttemptRecord & (
   | Readonly<{ kind: 'carry'; origin: TrialOrigin; destination: WorkTarget }>
 );
 /**
- * Read-only history: before researcher policy #31614 (D-3) a v41 AI move made while the partner led the work was recorded
+ * Read-only history: before researcher policy #31614 (D-3) a v42 AI move made while the partner led the work was recorded
  * here instead of in `attempts`. Records written then still carry it and are restored; nothing writes it any more. It is not
  * an attempt, so C never read it as work done.
  */
@@ -54,14 +54,14 @@ export type IssueGap = Readonly<{
   /** Turn of the first published AI hold or repair on this gap. Absent until the gap has been raised in public. */
   publiclyDisclosedTurn?: number;
 }>;
-export type SavedEvaluation = V41Evaluation & Readonly<{
+export type SavedEvaluation = V42Evaluation & Readonly<{
   turn: number;
   attempt: Readonly<Pick<TrialAttempt, 'kind' | 'turn'>> | null;
 }>;
 export type TrialIssue = EvidenceIssue & Readonly<{
   evaluations?: readonly SavedEvaluation[];
-  /** v41: A's latest recognition of this issue. Turns where A did not recognize it leave it unchanged. */
-  latestRecognition?: V41SavedRecognition;
+  /** v42: A's latest recognition of this issue. Turns where A did not recognize it leave it unchanged. */
+  latestRecognition?: V42SavedRecognition;
   targetCorrections?: readonly Readonly<{ turn: number; before: readonly FigureId[]; after: readonly FigureId[]; evidence: readonly QuoteId[] }>[];
   attempts: readonly TrialAttempt[];
   /** Proposals to move away from or back to this issue. Only records written before researcher policy #31614 carry it (read, never written). */
@@ -78,8 +78,8 @@ export type TrialMemory = Readonly<{
   naming: NamingLedger;
 }>;
 export type TrialUpdates = Readonly<{
-  evaluations?: readonly (V41Evaluation & { turn: number })[];
-  recognitions?: readonly (V41SavedRecognition & Readonly<{ issueId: string }>)[];
+  evaluations?: readonly (V42Evaluation & { turn: number })[];
+  recognitions?: readonly (V42SavedRecognition & Readonly<{ issueId: string }>)[];
   targetCorrections?: readonly Readonly<{ issueId: string; figures: readonly FigureId[]; evidence: readonly QuoteId[]; turn: number }>[];
   adjustments?: readonly V38Judgment[];
   newIssues?: readonly (EvidenceIssue & Readonly<{ gap?: IssueGap }>)[];

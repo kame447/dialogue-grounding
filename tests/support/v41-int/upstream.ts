@@ -5,10 +5,10 @@ import { inflateSync } from 'node:zlib';
 import { Response as LocalResponse } from 'miniflare';
 import { createTrialV2 } from '../../../dialogue-model/runtime/stimuli/scatter-v2.mjs';
 import { visible } from '../../../dialogue-model/runtime/diagnostics/v41-validation/pair.ts';
-import { V41_EVALUATION_INSTRUCTIONS, V41_GATHER_DIRECTIVE, V41_GENERATION_LINES, V41_HOLD_H0,
-  V41_PARTICIPANT_INSTRUCTIONS, V41_RECOGNITION_INSTRUCTIONS, V41_SELECTION_INSTRUCTIONS } from '../../../dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts';
+import { V42_EVALUATION_INSTRUCTIONS, V42_GATHER_DIRECTIVE, V42_GENERATION_LINES, V42_HOLD_H0,
+  V42_PARTICIPANT_INSTRUCTIONS, V42_RECOGNITION_INSTRUCTIONS, V42_SELECTION_INSTRUCTIONS } from '../../../dialogue-model/runtime/jev-strategy-trial/v42-instructions.ts';
 import type { RequestMessage } from '../../../dialogue-model/runtime/v26/contract.ts';
-import type { V41Evaluation } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import type { V42Evaluation } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { Lab } from '../v39-workerd/run.ts';
 
 export const name = '風を受ける帆';
@@ -33,8 +33,8 @@ export function script(scenario: Scenario, repair: boolean) {
 }
 
 const instructions = new Map([
-  [V41_RECOGNITION_INSTRUCTIONS, 'A'], [V41_EVALUATION_INSTRUCTIONS, 'B'],
-  [V41_SELECTION_INSTRUCTIONS, 'C'], [V41_PARTICIPANT_INSTRUCTIONS, 'D'],
+  [V42_RECOGNITION_INSTRUCTIONS, 'A'], [V42_EVALUATION_INSTRUCTIONS, 'B'],
+  [V42_SELECTION_INSTRUCTIONS, 'C'], [V42_PARTICIPANT_INSTRUCTIONS, 'D'],
 ] as const);
 const stages = { A: 'recognition', B: 'evaluation', C: 'selection', D: 'generation' } as const;
 const stay = { kind: 'stay', figureId: null, issueId: null, aspect: null, choose: 'none' };
@@ -57,7 +57,7 @@ export function installUpstream(lab: Lab, board: Trial, scenario: Scenario, repa
   assert.notEqual(ownPixels, pixels(board.human.png));
   const forbidden = [...Object.keys(board.key.human), ...Object.values(board.key.ai), board.trialId, '合成0', '合成1', '合成2'];
   const receipts: Receipt[] = [];
-  const evaluations: V41Evaluation[] = [];
+  const evaluations: V42Evaluation[] = [];
   const upstream = lab.upstream;
 
   // Lab binds fetch when the Worker boots. Its dispatcher looks up reply on each send.
@@ -126,7 +126,7 @@ export function installUpstream(lab: Lab, board: Trial, scenario: Scenario, repa
         } else if (label === 'B') {
           assert.equal(data.evaluate.length, 1);
           if (scenario === 'carry') assert.equal(data.recognized.gaps[0].point, point);
-          const evaluation: V41Evaluation = { id: data.evaluate[0], progress: 'none',
+          const evaluation: V42Evaluation = { id: data.evaluate[0], progress: 'none',
             transition: index === 2 ? 'unchanged' : 'not_applicable', partnerContinuation: scenario === 'hold' ? 'high' : 'low',
             continuation: index === 2 ? 'low' : 'unknown', benefitElsewhere: index === 2 ? 'high' : 'low', namingImpact: 'hindered' };
           evaluations.push(evaluation);
@@ -141,8 +141,8 @@ export function installUpstream(lab: Lab, board: Trial, scenario: Scenario, repa
           assert.ok(!/"(?:evaluations|candidates)"\s*:/u.test(message.content));
           if (action !== 'name') {
             const directive = data.論点への指示[0].指示;
-            assert.ok(directive.includes(action === 'gather' ? V41_GATHER_DIRECTIVE : V41_GENERATION_LINES[action]));
-            assert.equal(directive.includes(V41_HOLD_H0), action === 'hold');
+            assert.ok(directive.includes(action === 'gather' ? V42_GATHER_DIRECTIVE : V42_GENERATION_LINES[action]));
+            assert.equal(directive.includes(V42_HOLD_H0), action === 'hold');
             if (action === 'carry') assert.deepEqual(data.次の作業.行き先, { kind: 'ai_choice', 候補: [slots[2]] });
             else assert.equal(data.次の作業, undefined);
             // Only the projected action's instruction and its destination may differ in this paired script.

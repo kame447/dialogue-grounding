@@ -4,13 +4,13 @@ import type { RequestMessage } from '../../v26/contract.ts';
 import { mechanismBoard, type ValidationScene } from '../v40-vision-validation/cases.ts';
 import { evaluateCase } from '../v40-vision-validation/run-cases.ts';
 import { harness, task, v41SceneState } from './runtime.ts';
-import type { V41WorkEntry } from '../../jev-strategy-trial/visual-contract.ts';
+import type { V42WorkEntry } from '../../jev-strategy-trial/visual-contract.ts';
 import { messageTexts, type Capture } from './audit.ts';
 
 export type Dispatch = (stage: Capture['stage'], messages: readonly RequestMessage[], timeoutMs: number) => Promise<string>;
 export type V41Scene = ValidationScene & {
   /** A's recorded work for a synthetic v41 checkpoint. An empty list means no work, even with a previous target. */
-  workHistory?: readonly V41WorkEntry[];
+  workHistory?: readonly V42WorkEntry[];
   /**
    * `selection` is the expectation for C. `evaluation` is the one for B, when it differs from the usual pairing (both
    * skipped, or both called): only held issues remain after a successful B, so C is legitimately skipped.

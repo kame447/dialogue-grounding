@@ -7,7 +7,7 @@ import { applyTrialUpdates, createTrialMemory } from '../../jev-strategy-trial/m
 import type { TrialMemory } from '../../jev-strategy-trial/memory.ts';
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
-import type { PreparedVisualSelection, V41Evaluation, V41PriorRecognition, V41SelectionTrace, V41WorkEntry } from '../../jev-strategy-trial/visual-contract.ts';
+import type { PreparedVisualSelection, V42Evaluation, V42PriorRecognition, V42SelectionTrace, V42WorkEntry } from '../../jev-strategy-trial/visual-contract.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 import { materialRows } from './b-live.ts';
 
@@ -15,13 +15,13 @@ const [left, middle, right] = VALIDATION_SLOTS;
 type Turn = { turn: number; speaker: 'human' | 'ai'; text: string };
 type Row = Record<string, unknown>;
 type Focus = Parameters<typeof prepareVisualDecision>[0]['previousAttention'];
-type Assess = Partial<Omit<V41Evaluation, 'id'>>;
+type Assess = Partial<Omit<V42Evaluation, 'id'>>;
 /** The candidates the program must offer, checked before any call (local issue IDs appear as `local`). */
 export type COffered = Readonly<{ actions: readonly (readonly string[])[]; kinds: readonly string[]; revisit: readonly string[];
   newFigure?: readonly Readonly<{ issueId: string; figureIds: readonly string[] }>[]; aspects?: readonly Readonly<{ issueId: string; figureId: string; aspects: readonly string[] }>[] }>;
 /** `history` is the saved figure-level work history (#31649, #31653): A's work per AI turn before this one. */
 export type CCase = Readonly<{ id: string; repeats: number; publicTurns: readonly Turn[]; prior: TrialMemory; response: Row;
-  focus: Focus; history: readonly V41WorkEntry[]; assess: (id: string) => Assess; offered: COffered; note: string }>;
+  focus: Focus; history: readonly V42WorkEntry[]; assess: (id: string) => Assess; offered: COffered; note: string }>;
 export const C_REPEATS = 3;
 
 const quote = (turns: readonly Turn[], turn: number) => `q_${turn}_0_${turns[turn - 1].text.length}` as QuoteId;
@@ -79,7 +79,7 @@ const legsAndTip = [
 ];
 const tipViews = ['上の先端が左に尖っている', '上の先端が右に尖っている', '上の先端が尖る向きが左右逆'] as const;
 /** Work history of legsAndTip: the legs on the middle figure at AI turn 2, the tip on the left figure at AI turn 4. */
-const legsThenTip: readonly V41WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: left }];
+const legsThenTip: readonly V42WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: left }];
 function legsAndTipMemory(turns: readonly Turn[]) {
   return memory(turns, [
     { id: 'legs', figures: [middle], turn: 1, point: '真ん中の図形の下が分かれているか', views: ['下が一つにまとまっている', '下が二本の脚に分かれている', '下が分かれているかどうかが違う'] },
@@ -94,7 +94,7 @@ const plain: Assess = { progress: 'none', transition: 'unchanged', partnerContin
 export function cCases({ includeP3Contrasts = false } = {}): CCase[] {
   const cases: CCase[] = [];
   const add = (id: string, lines: readonly string[], prior: (t: Turn[]) => TrialMemory, fields: (t: Turn[]) => Row,
-    offered: COffered, note: string, assess: (id: string) => Assess = () => plain, history: readonly V41WorkEntry[] = legsThenTip,
+    offered: COffered, note: string, assess: (id: string) => Assess = () => plain, history: readonly V42WorkEntry[] = legsThenTip,
     focus: Focus = onLeft) => {
     const t = dialogue(lines);
     cases.push({ id: 'ccase-' + id, repeats: C_REPEATS, publicTurns: t, prior: prior(t), response: response(fields(t)), focus,
@@ -164,11 +164,11 @@ export function cCases({ includeP3Contrasts = false } = {}): CCase[] {
 /** C for one case: the production A decoder with the fixed A response, then the fixed B answer. A and B are not sent. */
 export function cSelection(c: CCase): PreparedVisualSelection {
   const { own, observationMemo } = mechanismBoard();
-  const prepared = prepareVisualDecision({ participantV41: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo,
+  const prepared = prepareVisualDecision({ participantV42: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo,
     prior: c.prior, previousAttention: c.focus, workHistory: c.history });
   const evaluation = prepared.decode(JSON.stringify(c.response)).evaluation;
   if (!evaluation) throw Error('no_evaluation:' + c.id);
-  const allowed = new Map(materialRows<V41PriorRecognition>(evaluation.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
+  const allowed = new Map(materialRows<V42PriorRecognition>(evaluation.request.messages, 'priorRecognitions').map(r => [r.id, r.allowed]));
   const evaluations = materialRows<string>(evaluation.request.messages, 'evaluate').map(id => {
     const row = { ...plain, ...c.assess(id) }, options = allowed.get(id)!;
     return { id, ...row, progress: options.progress.includes(row.progress!) ? row.progress : options.progress[0],
@@ -179,20 +179,20 @@ export function cSelection(c: CCase): PreparedVisualSelection {
 
 /** The candidates the program built for C, in the COffered form. */
 export function offeredOf(selection: PreparedVisualSelection): COffered | null {
-  const candidates = (selection.decision.trace.selection as V41SelectionTrace).candidates;
+  const candidates = (selection.decision.trace.selection as V42SelectionTrace).candidates;
   if (!candidates) return null;
   const { kinds, revisit, newFigure, aspects } = candidates.movement;
   return { actions: candidates.handling.map(h => h.actions), kinds, revisit, ...(newFigure && { newFigure }), ...(aspects && { aspects }) };
 }
 
 type Add = (id: string, lines: readonly string[], prior: (t: Turn[]) => TrialMemory, fields: (t: Turn[]) => Row,
-  offered: COffered, note: string, assess?: (id: string) => Assess, history?: readonly V41WorkEntry[], focus?: Focus) => void;
+  offered: COffered, note: string, assess?: (id: string) => Assess, history?: readonly V42WorkEntry[], focus?: Focus) => void;
 // Researcher #31666: the latest scenes for P4 to another aspect, the last unnamed figure, P4 without a past P1 and the
 // boundary P2 (#31653, audits #31665 and #31673). The middle and right figures are named first where stated.
 function scenes31666(add: Add) {
   const naming = ['真ん中の図形はペンギンって呼ぼうか。', 'いいですね、真ん中はペンギンにしましょう。', '右の図形はハサミでどう？', 'ハサミ、いいと思います。'];
   const named: readonly Named[] = [{ figureId: middle, name: 'ペンギン', turn: 1 }, { figureId: right, name: 'ハサミ', turn: 3 }];
-  const namedWork: readonly V41WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: right }];
+  const namedWork: readonly V42WorkEntry[] = [{ turn: 2, figureId: middle }, { turn: 4, figureId: right }];
   const stuck: Assess = { progress: 'none', transition: 'unchanged', partnerContinuation: 'low', continuation: 'low',
     benefitElsewhere: 'high', namingImpact: 'partly_hindered' };
   const headViews = ['頭が一つに見える', '頭が二つあるように見える', '頭の数が違う'] as const;

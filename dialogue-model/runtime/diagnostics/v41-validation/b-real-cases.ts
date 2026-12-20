@@ -10,7 +10,7 @@ import { applyTrialUpdates, createTrialMemory, type TrialMemory } from '../../je
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { emptyNamingLedger, type NamingLedger } from '../../jev-strategy-trial/naming.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
-import type { V41GapKind, V41PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
+import type { V42GapKind, V42PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
 import type { ObservationInput } from '../../observation/contract.ts';
 import { v26Events, v26PublicTurns } from '../../v26/state.ts';
 import { TASK } from '../v40-vision-validation/cases.ts';
@@ -18,16 +18,16 @@ import { restoreBoard } from '../v41-record-replay/record.ts';
 import type { BBoard, BCase } from './b-scenes.ts';
 
 type Judge = { accept: string[]; reject: string[] };
-type View = { gap: V41GapKind; figures: string[]; ownView: string; partnerView: string; discrepancy: string; evidenceTurns: number[] };
+type View = { gap: V42GapKind; figures: string[]; ownView: string; partnerView: string; discrepancy: string; evidenceTurns: number[] };
 export type RealCase = {
   id: string; source: string; cutoff: number; repeats: number;
   /** false: the current recognition does not call B on the normal route (for example a plain resolution). Checked, never sent. */
   call: boolean;
   naming: { figureId: string; name: string; proposedBy: 'ai' | 'human'; proposalTurn: number; evidenceTurn: number; agreementTurn: number; mode: 'full' | 'practical' }[];
-  issue: { id: string; figures: string[]; point: string; firstTurn: number; evidenceTurns: number[]; origin: V41GapKind };
+  issue: { id: string; figures: string[]; point: string; firstTurn: number; evidenceTurns: number[]; origin: V42GapKind };
   previous: View & { turn: number };
   current: View & { status: 'open' | 'resolved'; observations: string[] };
-  expected: { basis: V41PriorRecognition['basis']; allowedTransition: string[]; transition: Judge; progress: Judge } | null;
+  expected: { basis: V42PriorRecognition['basis']; allowedTransition: string[]; transition: Judge; progress: Judge } | null;
   /** Frozen plan: SHA-256 of the exact B messages rebuilt from this case. Required before any call. */
   requestSha256?: string;
 };
@@ -118,7 +118,7 @@ export function loadRealPlan(planPath: string, planSha256: string) {
     const publicTurns = publicPrefix(source.record.events, c.cutoff);
     const { prior, response } = caseMaterial(c, publicTurns);
     if (!c.call) {
-      const prepared = prepareVisualDecision({ participantV41: true, task: TASK, publicTurns, ...source.board, prior, previousAttention: null });
+      const prepared = prepareVisualDecision({ participantV42: true, task: TASK, publicTurns, ...source.board, prior, previousAttention: null });
       routes.push({ id: c.id, evaluation: !!prepared.decode(JSON.stringify(response)).evaluation });
       continue;
     }

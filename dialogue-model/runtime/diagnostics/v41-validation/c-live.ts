@@ -13,8 +13,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { projectExecution } from '../../jev-strategy-trial/intervention.ts';
 import { visualStageRepair } from '../../jev-strategy-trial/turn.ts';
-import type { V41SelectionTrace, VisualDecision, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
-import { V41_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
+import type { V42SelectionTrace, VisualDecision, VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import { V42_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v42-instructions.ts';
 import { createValidationTransport, openRemoteValidationProxy, ValidationTransportError } from '../v40-vision-validation/transport.ts';
 import type { BLimits, Send } from './b-live.ts';
 import { cCases, cSelection, offeredOf, type CCase } from './c-scenes.ts';
@@ -29,7 +29,7 @@ type Log = (file: string, row: unknown) => void;
 function stop(code: string): never { throw new ValidationTransportError(code); }
 /** Only C may be sent: C's fixed instruction first, text only. Any other stage (A, B, D) is refused before dispatch. */
 export function isCRequest(messages: Messages): boolean {
-  return messages[0]?.role === 'system' && messages[0].content === V41_SELECTION_INSTRUCTIONS &&
+  return messages[0]?.role === 'system' && messages[0].content === V42_SELECTION_INSTRUCTIONS &&
     messages.every(m => typeof m.content === 'string');
 }
 
@@ -67,7 +67,7 @@ export function selectedCCases(list?: string): CCase[] {
 
 /** C's choice and its projection into both conditions (the program's step after C; D is not called). */
 export function outcome(decision: VisualDecision) {
-  const selection = decision.trace.selection as V41SelectionTrace;
+  const selection = decision.trace.selection as V42SelectionTrace;
   const { plan } = decision.selected;
   const next = plan.root.kind === 'stay' ? null : plan.root.destination;
   const to = !next ? null : next.kind === 'issue' ? next.issueId : next.kind === 'aspect' ? `aspect:${next.figureId}:${next.aspect}`

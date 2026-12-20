@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { PublicTurn, Strategy } from '../../v26/contract.ts';
 import { v38DecisionTrace, type TrialTurnState } from '../../jev-strategy-trial/turn.ts';
 import type { ProjectedExecution } from '../../jev-strategy-trial/intervention.ts';
-import type { V41PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
+import type { V42PriorRecognition } from '../../jev-strategy-trial/visual-contract.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 import { aCases } from './a-live.ts';
@@ -60,7 +60,7 @@ function recognition(id: Id | 'opening', row: PublicTurn, existing: string | nul
 // This is exactly the A input of prepareTurn on the restored state. The separate A-only probe stops at its decoder.
 export function connectionA(probe: Connection, board = mechanismBoard()) {
   const { state, publicTurns } = probe;
-  return prepareVisualDecision({ task: probe.id === 'e' ? TASK : task, publicTurns, participantV41: true, own: board.own, observationMemo: state.observationMemo,
+  return prepareVisualDecision({ task: probe.id === 'e' ? TASK : task, publicTurns, participantV42: true, own: board.own, observationMemo: state.observationMemo,
     prior: state.memory, previousAttention: state.attention, previousDestination: state.destinationFigure, workHistory: state.workHistory });
 }
 
@@ -119,7 +119,7 @@ export function unknownStart(fixedA: string): Connection {
 
 // Fail before sending B if a v40-like missing recognition or evaluation reappears in the restored v41 controls.
 export function checkPrevious(probe: Connection, messages: Capture['messages']) {
-  const rows = materialRows<V41PriorRecognition>(messages, 'priorRecognitions');
+  const rows = materialRows<V42PriorRecognition>(messages, 'priorRecognitions');
   assert.equal(rows.length, 1);
   const [row] = rows;
   assert.notEqual(row.basis, 'unrecorded');
@@ -145,7 +145,7 @@ export async function runConnection(probe: Connection, send: Send) {
   const board = mechanismBoard(), fixed = connectionA(probe, board);
   const priorState = saved(probe.state);
   let aCalls = 0, failure: unknown, condition: Strategy | null = null, projection: ProjectedExecution | undefined;
-  let previous: V41PriorRecognition | undefined;
+  let previous: V42PriorRecognition | undefined;
   let forwarded: unknown[] | undefined;
   const runtime = harness('v41', mockModel, board)({
     async decideVisual({ stage, messages }, { timeoutMs }) {

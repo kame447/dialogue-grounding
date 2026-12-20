@@ -10,7 +10,7 @@ import { resolveWorkerV39 } from '../../../../workers/tangram-experiment/src/par
 import type { Strategy } from '../../v26/contract.ts';
 import { mechanismBoard, TASK, validationScenes, type ValidationScene } from './cases.ts';
 import { createValidationTransport, openRemoteValidationProxy, stageTimings, ValidationTransportError, type CallRecord } from './transport.ts';
-import { V41_RECOGNITION_VERSION } from '../../jev-strategy-trial/visual-contract.ts';
+import { V42_RECOGNITION_VERSION } from '../../jev-strategy-trial/visual-contract.ts';
 import type { VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -38,9 +38,9 @@ export function evaluateCase(scene: ValidationScene, prepared: Prepared, result:
     { key: 'private_reports_hidden', pass: !/##(?:採用|合意|提案|撤回|見送り)/u.test(result.published.text) },
     { key: 'prior_immutable', pass: priorUnchanged },
   ];
-  if (visual?.trace.version === V41_RECOGNITION_VERSION) checks.push({ key: 'selection_assessed',
+  if (visual?.trace.version === V42_RECOGNITION_VERSION) checks.push({ key: 'selection_assessed',
     pass: selection?.status === 'ok' || selection?.status === 'not_called', actual: selection?.status });
-  if (visual?.trace.version === V41_RECOGNITION_VERSION && expected.selection) checks.push({ key: 'selection_trigger', expected: expected.selection,
+  if (visual?.trace.version === V42_RECOGNITION_VERSION && expected.selection) checks.push({ key: 'selection_trigger', expected: expected.selection,
     actual: selection?.reasons[0] ?? selection?.status, pass: expected.selection === 'not_called'
       ? selection?.status === 'not_called' : selection?.status === 'ok' && selection.reasons.includes(expected.selection) });
   if (expected.control === 'no_repeat_hold') checks.push({ key: 'prior_hold_respected',

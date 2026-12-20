@@ -20,7 +20,7 @@ import type { Attention } from '../../jev-strategy-trial/attention.ts';
 import type { TrialMemory } from '../../jev-strategy-trial/memory.ts';
 import { directiveIssues, readTrialGeneration } from '../../jev-strategy-trial/generation.ts';
 import type { TrialTurnPorts, TrialTurnState } from '../../jev-strategy-trial/turn.ts';
-import { V41_PARTICIPANT_INSTRUCTIONS, type V41HoldVariant } from '../../jev-strategy-trial/v41-instructions.ts';
+import { V42_PARTICIPANT_INSTRUCTIONS, type V42HoldVariant } from '../../jev-strategy-trial/v42-instructions.ts';
 import type { RequestMessage, PublicTurn } from '../../v26/contract.ts';
 import { v26Events, v26PublicTurns } from '../../v26/state.ts';
 import { restoreBoard } from '../v41-record-replay/record.ts';
@@ -33,7 +33,7 @@ import { beforeSystem, checkH0Sources, loadBefore, updateBefore, validateH0Pair,
 import { H0_PREVIOUS_PLAN } from './d-h0-selection.ts';
 import { blindH0, h0Pairs, measureH0, type H0Result } from './d-h0-measures.ts';
 
-export type DMethod = 'H0' | V41HoldVariant | 'H0-before';
+export type DMethod = 'H0' | V42HoldVariant | 'H0-before';
 /**
  * A real dialogue record kept in the private area (never in the repository). The same checks as the B real cases: the file's
  * SHA-256, the record ID, and the SHA-256 of the restored AI-side PNG (required before any live call).
@@ -84,7 +84,7 @@ export function isDRequest(messages: readonly RequestMessage[], method: DMethod 
   const images = messages.flatMap(m => typeof m.content === 'string' ? [] : m.content.filter(p => p.type === 'image_url'));
   const system = messages[0]?.content;
   return messages[0]?.role === 'system' && typeof system === 'string' && images.length === 1 &&
-    (method === 'H0-before' ? beforeSystem(system) : system === V41_PARTICIPANT_INSTRUCTIONS);
+    (method === 'H0-before' ? beforeSystem(system) : system === V42_PARTICIPANT_INSTRUCTIONS);
 }
 
 const SCENE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
@@ -183,7 +183,7 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
   const url = 'data:' + image.mimeType + ';base64,' + image.base64;
   let captured: readonly RequestMessage[] | undefined;
   const replayed: string[] = [];
-  const ports: Pick<TrialTurnPorts, 'decideVisual' | 'generate'> & { v41HoldVariant?: V41HoldVariant } = {
+  const ports: Pick<TrialTurnPorts, 'decideVisual' | 'generate'> & { v42HoldVariant?: V42HoldVariant } = {
     async decideVisual(request) {
       if (!request.stage) stop('stage_refused');
       const raw = scene.saved[request.stage];
@@ -192,7 +192,7 @@ export async function buildDRequest(scene: DScene, method: DMethod, sources?: Re
       return raw;
     },
     async generate({ messages }) { captured = messages; return 'mock'; },
-    ...(method !== 'H0' && { v41HoldVariant: method }),
+    ...(method !== 'H0' && { v42HoldVariant: method }),
   };
   // A synthetic checkpoint requires one validated region per anchor. Older scatter records have no observation notes.
   // Record their absence explicitly. No synthetic descriptions, rotation memories or parts are inferred.

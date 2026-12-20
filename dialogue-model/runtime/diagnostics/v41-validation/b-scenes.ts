@@ -5,7 +5,7 @@ import { applyTrialUpdates, createTrialMemory } from '../../jev-strategy-trial/m
 import type { TrialMemory, TrialUpdates } from '../../jev-strategy-trial/memory.ts';
 import type { QuoteId } from '../../jev-strategy-trial/evidence.ts';
 import { prepareVisualDecision } from '../../jev-strategy-trial/visual-decision.ts';
-import type { V41GapKind, V41PriorRecognition, V41VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
+import type { V42GapKind, V42PriorRecognition, V42VisualDecisionRequest } from '../../jev-strategy-trial/visual-contract.ts';
 import type { ObservationInput, ObservationMemo } from '../../observation/contract.ts';
 import { mechanismBoard, TASK, VALIDATION_SLOTS } from '../v40-vision-validation/cases.ts';
 
@@ -13,7 +13,7 @@ const [left, middle] = VALIDATION_SLOTS;
 type Turn = { turn: number; speaker: 'human' | 'ai'; text: string };
 type Row = Record<string, unknown>;
 export type BExpected = Readonly<{
-  basis: V41PriorRecognition['basis'];
+  basis: V42PriorRecognition['basis'];
   allowedTransition: readonly string[];
   /** The value a careful reader of the public dialogue and both recognitions would give. */
   transition: string;
@@ -39,7 +39,7 @@ function response(gaps: [ReturnType<typeof gap>]): Row {
     initiative: { lead: 'unknown', quoteIds: [] }, figurePass: { figures: [], quoteId: null },
     work: { figureId, quoteId: figureId === null ? null : current.quoteId }, close: 'continue' };
 }
-function gap(turns: readonly Turn[], now: number, kind: V41GapKind, views: [string, string, string],
+function gap(turns: readonly Turn[], now: number, kind: V42GapKind, views: [string, string, string],
   { newPoint = null as string | null, figures = [left] as readonly string[], correctReferent = false, evidence = [] as number[] } = {}) {
   return { existingIssueId: newPoint === null ? 'tip' : null, point: newPoint, quoteId: quote(turns, now), figures, correctReferent, aspect: 'whole', gap: kind,
     ownView: views[0], partnerView: views[1], discrepancy: views[2],
@@ -49,7 +49,7 @@ function dialogue(prefix: readonly string[], last: string, offset = 0): Turn[] {
   return [...prefix, last].map((text, i) => ({ turn: offset + i + 1, speaker: i % 2 ? 'ai' : 'human', text }));
 }
 /** One issue on the left figure: created when the human first spoke of it, with its saved recognition and AI attempt. */
-function memory(turns: readonly Turn[], first: number, { kind = 'explicit' as V41GapKind, figures = [left] as readonly string[],
+function memory(turns: readonly Turn[], first: number, { kind = 'explicit' as V42GapKind, figures = [left] as readonly string[],
   saved = true, attempt = true } = {}): TrialMemory {
   const q = quote(turns, first);
   let prior = createTrialMemory({ newIssues: [{ id: 'tip', figures: [...figures], point: '上の先端の向き', evidence: [q],
@@ -136,9 +136,9 @@ export function bCases(): BCase[] {
 }
 
 /** The B request for one case, built by the production A decoder from the fixed A response. A is not sent. */
-export function bRequest(c: BCase): { request: V41VisualDecisionRequest; decode: (raw: string) => unknown } {
+export function bRequest(c: BCase): { request: V42VisualDecisionRequest; decode: (raw: string) => unknown } {
   const { own, observationMemo } = c.board ?? mechanismBoard();
-  const prepared = prepareVisualDecision({ participantV41: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo,
+  const prepared = prepareVisualDecision({ participantV42: true, task: TASK, publicTurns: c.publicTurns, own, observationMemo,
     prior: c.prior, previousAttention: null });
   const evaluation = prepared.decode(JSON.stringify(c.response)).evaluation;
   if (!evaluation) throw Error('no_evaluation');

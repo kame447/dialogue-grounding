@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { MODEL_CONTRACT_V2 } from '../../model-identity-contract.ts';
-import { readV41Evaluations, splitV41Material } from '../../jev-strategy-trial/visual-decision.ts';
-import { V41_P1, V41_P2, V41_P3, V41_P4, V41_P5, V41_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v41-instructions.ts';
-import type { V41Candidates, V41HandlingAction } from '../../jev-strategy-trial/visual-contract.ts';
+import { readV42Evaluations, splitV42Material } from '../../jev-strategy-trial/visual-decision.ts';
+import { V42_P1, V42_P2, V42_P3, V42_P4, V42_P5, V42_SELECTION_INSTRUCTIONS } from '../../jev-strategy-trial/v42-instructions.ts';
+import type { V42Candidates, V42HandlingAction } from '../../jev-strategy-trial/visual-contract.ts';
 import { audit, messageTexts, type Capture } from './audit.ts';
 
 export type JevProxy = {
@@ -32,7 +32,7 @@ function verify(ok: unknown): asserts ok {
   if (!ok) throw Error('jev_selection_audit');
 }
 
-// Invert the ordinary fragments and packed object entries emitted by splitV41Material.
+// Invert the ordinary fragments and packed object entries emitted by splitV42Material.
 // Re-splitting below also checks offsets, order, roles and exact JSON bytes.
 function reassemble(parts: Capture['messages']): Row {
   const state: Row = Object.create(null);
@@ -78,7 +78,7 @@ function ids(value: unknown): string[] {
 }
 
 // v41 C: each question offers only the actions in Terra's own candidates for that issue (the same code-built sets).
-const handling: Record<V41HandlingAction, string> = { repair_now: V41_P1, hold: V41_P3, carry: V41_P4, practical: V41_P5,
+const handling: Record<V42HandlingAction, string> = { repair_now: V42_P1, hold: V42_P3, carry: V42_P4, practical: V42_P5,
   gather: '判断が未確定の論点を通常の対話として確かめ、判断に必要な情報を能動的に集める。修復ではなく、ずれを認定したことも意味しない。' };
 const questionFor = (id: string) => 'この質問では、decide の論点 ' + id + ' への対応を一つ選んでください。';
 const revisit = 'この質問では、revisitCandidates の論点へ再訪するかどうかを選んでください。';
@@ -87,7 +87,7 @@ const aspectQuestion = (withRevisit: boolean) => 'この質問では、' + (with
   'candidates.movement.aspects にある、carry する論点と同じ図形の独立した別の側面への移行をするかどうかを選んでください。';
 const aspectStay = (withRevisit: boolean) => (withRevisit ? '再訪も、' : '') + '同じ図形の別の側面への移行もしない。';
 const aspectCriterion = (issueId: string, figureId: string, aspect: string) =>
-  V41_P4 + '持ち越す論点：' + issueId + '、移る先：同じ図形 ' + figureId + ' の側面 ' + aspect;
+  V42_P4 + '持ち越す論点：' + issueId + '、移る先：同じ図形 ' + figureId + ' の側面 ' + aspect;
 type AspectMove = { issueId: string; figureId: string; aspect: string };
 const handlingKey = (i: number) => 'handling_' + (i + 1);
 const revisitKey = (i: number) => 'revisit_' + (i + 1);
@@ -95,13 +95,13 @@ const aspectKey = (i: number) => 'aspect_' + (i + 1);
 
 function prepare(messages: Capture['messages'], record: JevRecorder) {
   const [system, ...parts] = messages;
-  verify(system?.role === 'system' && system.content === V41_SELECTION_INSTRUCTIONS);
+  verify(system?.role === 'system' && system.content === V42_SELECTION_INSTRUCTIONS);
   const prefix = system.content.split('\n').slice(0, -2).join('\n') + '\n';
   const state = reassemble(parts);
-  verify(isDeepStrictEqual(splitV41Material(state, 1), parts));
+  verify(isDeepStrictEqual(splitV42Material(state, 1), parts));
   const decide = ids(state.decide), evaluate = ids(state.evaluate);
   verify(object(state.candidates));
-  const offered = state.candidates as V41Candidates;
+  const offered = state.candidates as V42Candidates;
   verify(Array.isArray(offered.handling) && isDeepStrictEqual(offered.handling.map(h => h.id), decide) &&
     object(offered.movement) && Array.isArray(offered.movement.revisit));
   const candidates = ids(offered.movement.revisit);
@@ -130,7 +130,7 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   verify(evaluate.length && later.every(id => revisitIds.includes(id)) &&
     isDeepStrictEqual(current.filter(id => decide.includes(id)), decide) &&
     current.filter(id => !decide.includes(id)).every(id => gapIds.includes(id)));
-  readV41Evaluations(state.evaluations, evaluate);
+  readV42Evaluations(state.evaluations, evaluate);
   const questions: Record<string, JevQuestion> = {};
   decide.forEach((id, i) => {
     const actions = offered.handling[i].actions;
@@ -141,12 +141,12 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   const movementInstructions = aspects.length ? aspectQuestion(candidates.length > 0) : revisit;
   if (candidates.length || aspects.length) {
     const criteria: Record<string, string> = { stay: aspects.length ? aspectStay(candidates.length > 0) : '再訪しない。' };
-    candidates.forEach((id, i) => { criteria[revisitKey(i)] = V41_P2 + '再訪する論点：' + id; });
+    candidates.forEach((id, i) => { criteria[revisitKey(i)] = V42_P2 + '再訪する論点：' + id; });
     aspects.forEach((m, i) => { criteria[aspectKey(i)] = aspectCriterion(m.issueId, m.figureId, m.aspect); });
     questions.movement = { type: 'choice', instructions: prefix + movementInstructions, criteria };
   }
   const request = { model: MODEL_CONTRACT_V2.requested, state: JSON.stringify(state), questions };
-  const expected = V41_SELECTION_INSTRUCTIONS.split('\n').slice(0, -2).join('\n') + '\n';
+  const expected = V42_SELECTION_INSTRUCTIONS.split('\n').slice(0, -2).join('\n') + '\n';
   verify(Object.keys(questions).length === decide.length + Number(!!(candidates.length || aspects.length)));
   decide.forEach((id, i) => {
     const q = questions[handlingKey(i)];
@@ -155,7 +155,7 @@ function prepare(messages: Capture['messages'], record: JevRecorder) {
   if (candidates.length || aspects.length) {
     const q = questions.movement;
     verify(q.instructions === expected + movementInstructions && Object.keys(q.criteria).length === candidates.length + aspects.length + 1);
-    candidates.forEach((id, i) => verify(q.criteria[revisitKey(i)] === V41_P2 + '再訪する論点：' + id));
+    candidates.forEach((id, i) => verify(q.criteria[revisitKey(i)] === V42_P2 + '再訪する論点：' + id));
     aspects.forEach((m, i) => verify(q.criteria[aspectKey(i)] === aspectCriterion(m.issueId, m.figureId, m.aspect)));
   }
   const wire: Capture['messages'] = [
