@@ -15,7 +15,7 @@
 | v39 | `participant_dialogue_v39_jev_strategy` | 可 | いいえ | 2026-12-14 |
 | v40 | `participant_dialogue_v40_visual_strategy` | 可 | いいえ | 2026-12-15 |
 | v41 | `participant_dialogue_v41_staged_strategy` | 不可、開発時の版 | いいえ | 未導入 |
-| v42 | `participant_dialogue_v42_staged_strategy` | 可、明示選択 | いいえ | 配備前。[初回配備の記録先](validation/v42-release.md#本番環境)は v42 登録 PR のコメント |
+| v42 | `participant_dialogue_v42_staged_strategy` | 可、明示選択 | いいえ | 配備前。初回配備の記録は[PR #351](https://github.com/kame447/dialogue-grounding/pull/351)のコメントを参照 |
 
 v35 は対象の実装にプロフィールの定義がない。選択肢と保存可能な値は [reception-settings.ts](../workers/tangram-experiment/src/admin/reception-settings.ts) で別々に定める。管理画面のボタンには ID から `participant_dialogue_` を除いた文字列を表示する。未保存のまま選択扱いになるのは環境の既定が v36 の場合だけで、旧設定の `default` や v37・v38 では選び直す。v39・v40・v42 は [受付プロトコル v3 と明示選択](../workers/tangram-experiment/src/participant-configuration.ts) が必要である。
 
@@ -31,13 +31,15 @@ v35 は対象の実装にプロフィールの定義がない。選択肢と保�
 
 管理画面では `v42_staged_strategy` を選ぶ。ボタンが保存する値は `participant_dialogue_v42_staged_strategy`。表示は[受付一覧と記録詳細](../workers/tangram-experiment/src/admin/render.ts)で確認できる。新規受付だけを従来の版に戻すときは選択を戻す。許可済みの受付に影響はない。
 
-Worker を `5bda3399` に戻す場合は、未完了の v42 受付と進行中の試行がないことを確認する。**切り戻す前に、v42 に対応した Worker の管理画面で、受付の設定を旧版でも選べる値に保存し、再読込で確かめる。** 旧版で選べるのは v36・v39・v40。
+Worker を `5bda3399` に戻す場合は、未完了の v42 受付と進行中の試行がないことを確認する。これは旧版で v42 を開始・再開できないためで、すべての受付を終えても一覧の制限は残る。**切り戻す前に、v42 に対応した Worker の管理画面で、受付の設定を旧版でも選べる値に保存し、再読込で確かめる。** 旧版で選べるのは v36・v39・v40。
 
 候補 `734d81b5` と旧版 `5bda3399` を同じ保存状態で切り替えた。ローカルの workerd（Node 24・22）で次の結果を確認した。切り戻し前に保存し直した版は v36。本番の切り戻しは未検証。
 
 - v42 の選択を残して旧版に戻すと、設定画面の取得、v36 の保存、待機中の受付の許可はすべて 503。別の参加者の新規受付は 409（`reception_unavailable`）。
 - 先に v36 に保存し直すと、旧版の設定画面は 200 で、新規の v36 を許可・開始できた。既存の v42 は許可済みの開始も途中の復元も 409。候補に戻すと同じ受付を開始・再開でき、提出まで進んだ。
-- v42 の受付が残る旧版では、受付一覧の HTML が 200 でも一部を取得できず、`Accept: application/json` では 503 になった。受付は削除せず、全機能の復旧には v42 対応の Worker を再配備する。[切り戻しの手順と検証範囲](validation/v42-release.md#切り戻し)を参照。
+- 許可済み・進行中の v42 の受付を含むページは、HTML が 200 でも一部を取得できず、`Accept: application/json` では 503 になった。
+
+**受付は完了・中断しても自動では消えない。** 旧版は一覧を100件ずつ読み、許可済みの v42 の受付（開始前・進行中・完了・中断）を1件でも含むページで上記の制限が続く。取り消した受付は一覧に出ず、許可前の受付には計画がないため、いずれも対象外となる。受付は削除せず、全機能の復旧には v42 対応の Worker を再配備する。[切り戻しの手順と検証範囲](validation/v42-release.md#切り戻し)を参照。
 
 ## 実行・生成・判断・固定の識別子
 
