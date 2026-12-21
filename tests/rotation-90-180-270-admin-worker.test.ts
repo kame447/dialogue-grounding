@@ -24,7 +24,7 @@ test('the default is effective end to end: the page\'s preselected rotation is s
   const input = h.inputs.find(i => !i.restore);
   assert.equal(input.rotationMode, chosen[0]);
   const turns = relativeTurns(input);
-  assert.equal(turns.length, 3);
+  assert.equal(turns.length, 6);
   assert.ok(turns.every(turn => [90, 180, 270].includes(turn)), JSON.stringify(turns));
   await h.done();
 });

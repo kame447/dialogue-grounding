@@ -228,6 +228,8 @@ export async function migrateRotationDefault(storage: SettingsStorage, now: numb
   return revision;
 }
 
+/** Current basic task (2026-12-22, researcher decision). Saved protocols keep their own count. */
+export const DEFAULT_RECEPTION_FIGURE_COUNT = 6;
 /** Current allocations specify three to six figures. Legacy implicit counts and static presets must be resaved explicitly. */
 export function receptionFigureCount(protocol: object): number | undefined {
   const { figureSelection: selection } = protocol as { figureSelection?: ProtocolFigureSelection };

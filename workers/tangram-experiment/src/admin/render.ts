@@ -18,7 +18,7 @@ import { createTrialV2, participantView, ROTATION_MODES } from '../../../../dial
 import { FIGURE_BANK, FIGURE_BANK_VERSION, FIGURE_SETS, FIGURE_SET_SIZE, SUPPORTED_FIGURE_COUNTS, validateResolvedFigureSelection } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import type { FigurePreset } from './figure-presets.ts';
 import { DEFAULT_ROTATION_MODE, ROTATION_CHOICES } from './rotation-choices.ts';
-import { effectiveDialogueProfile, selectableSetting, receptionFigureCount, SELECTABLE_DIALOGUE_PROFILES, usesSupportedFigures } from './reception-settings.ts';
+import { effectiveDialogueProfile, selectableSetting, receptionFigureCount, DEFAULT_RECEPTION_FIGURE_COUNT, SELECTABLE_DIALOGUE_PROFILES, usesSupportedFigures } from './reception-settings.ts';
 import { isParticipantDialogueProfile } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { BankFigure } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { ABSOLUTE_ROTATIONS, rotationMemoryEntry, rotationMemoryPin } from '../../../../dialogue-model/runtime/stimuli/rotation-memory.ts';
@@ -553,7 +553,7 @@ export function renderSettings(view: SettingsView, observations?: PreparedObserv
     ? `<p class="bad">現在の設定は${savedCount ? savedCount + '図形の旧方式' : '旧方式'}のため、新しい受付を許可できません。図形数を選んで保存してください。</p>` : '';
   const sharedNotice = p && usesSupportedFigures(p) && p.figureSetPolicy === 'shared'
     ? '<p class="muted">保存済みの設定は全試行で同じ図形です。保存し直すと試行ごとに別になります。</p>' : '';
-  const count = p ? receptionFigureCount(p) ?? 3 : 3;
+  const count = (p ? receptionFigureCount(p) : undefined) ?? DEFAULT_RECEPTION_FIGURE_COUNT;
   const countOptions = SUPPORTED_FIGURE_COUNTS.map(n => `<option value="${n}"${n === count ? ' selected' : ''}>${n}</option>`).join('');
   const figureSource = `<fieldset class="figure-source"><legend>図形セット</legend>
 <label>1回あたりの図形数 <select name="figureCount">${countOptions}</select></label>
