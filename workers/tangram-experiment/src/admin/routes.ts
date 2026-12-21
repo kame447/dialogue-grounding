@@ -8,7 +8,7 @@ import type { AdminSessionPort } from "./session.ts";
 import { RECEPTIONS_LIVE_JS } from './receptions-live.ts';
 import { RECEPTIONS_BULK_JS } from './receptions-bulk.ts';
 import { LOG_LIVE_JS } from './log-live.ts';
-import { isDialogueProfileChoice } from './reception-settings.ts';
+import { DEFAULT_RECEPTION_FIGURE_COUNT, isDialogueProfileChoice } from './reception-settings.ts';
 import { ADMIN_CSS, ADMIN_LOGIN_CSS, renderLogin, applyFilter, parseFilter, renderDetail, renderList, renderMessage, renderReceptions, renderEntry, renderSettings, renderExperimentPreview, renderFigures, renderFigureMemo, renderFigurePresets, renderFigurePresetEditor } from "./render.ts";
 import { FIGURE_SETS, FIGURE_BANK, isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { OBJECT_ID, RECORD_ID } from "./summary.ts";
@@ -304,7 +304,7 @@ function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSe
       figureSelection = { mode: 'managed_preset', ...preset };
     }
   } else if (mode[0] === 'seeded_random') {
-    const seeds = form.getAll('selectionSeed'), figureCount = count ?? 3;
+    const seeds = form.getAll('selectionSeed'), figureCount = count ?? DEFAULT_RECEPTION_FIGURE_COUNT;
     if (seeds.length > 1) return null;
     const raw = (seeds[0] ?? '').trim();
     if (raw === '') figureSelection = { mode: 'seeded_random', selectionSeed: null, figureCount };
@@ -328,7 +328,7 @@ function figureFields(form: URLSearchParams): Pick<ProtocolFormFields, 'figureSe
   } else return null;
   return { figureSelection, figureSetPolicy: policy };
 }
-/** Require the protocol choices. The random figure count defaults to three within its source. */
+/** Require the protocol choices. The random figure count defaults to the basic task's count within its source. */
 function protocolForm(form: URLSearchParams): ProtocolFormInput | null {
   const keys = [...new Set(form.keys())];
   if (keys.some(k => k !== 'orders' && k !== 'expectedRevision' && !Object.hasOwn(SINGLE, k) && !FIGURE_KEYS.includes(k))) return null;

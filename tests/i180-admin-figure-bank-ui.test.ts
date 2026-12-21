@@ -144,9 +144,9 @@ test('protocol form: each figure mode and policy is explicit, and the saved fiel
   assert.equal(preset.status, 303);
   assert.deepEqual(preset.fields.figureSelection, { mode: 'preset', setId: 'bank-set-b' }); assert.equal(preset.fields.figureSetPolicy, 'shared');
   const auto = await saved([['figureMode', 'seeded_random'], ['selectionSeed', '']]);
-  assert.equal(auto.status, 303); assert.deepEqual(auto.fields.figureSelection, { mode: 'seeded_random', selectionSeed: null, figureCount: 3 }); assert.equal(auto.fields.figureSetPolicy, 'per_trial');
+  assert.equal(auto.status, 303); assert.deepEqual(auto.fields.figureSelection, { mode: 'seeded_random', selectionSeed: null, figureCount: 6 }); assert.equal(auto.fields.figureSetPolicy, 'per_trial');
   const fixed = await saved([['figureMode', 'seeded_random'], ['selectionSeed', ' -17 '], ['figureSetPolicy', 'shared']]);
-  assert.deepEqual(fixed.fields.figureSelection, { mode: 'seeded_random', selectionSeed: -17, figureCount: 3 });
+  assert.deepEqual(fixed.fields.figureSelection, { mode: 'seeded_random', selectionSeed: -17, figureCount: 6 });
   const ids = ['F30', 'F2', 'F11', 'F7', 'F19', 'F25'];
   const custom = await saved([['figureMode', 'custom'], ...ids.map(id => ['figureIds', id]), ['figureSetPolicy', 'shared']]);
   assert.equal(custom.status, 303);
@@ -224,12 +224,12 @@ test('settings form keeps explicit 3–6 counts, and requires reselection for im
   assert.match(v2, /6図形の旧方式のため、新しい受付を許可できません/u);
   assert.match(v2, /name="rotationMode" value="relative_pm90" required checked/u);
   assert.doesNotMatch(v2, /name="figureMode"[^>]*checked/u);
-  countOptions(v2, 3);
+  countOptions(v2, 6);
   for (const selection of [{ mode: 'seeded_random', selectionSeed: 41 }, { mode: 'preset', setId: 'pilot-four-v1' }, { mode: 'preset', setId: 'bank-set-d' }]) {
     const html = v3('shared', selection);
     assert.match(html, /旧方式のため、新しい受付を許可できません/u);
     assert.doesNotMatch(html, /name="figureMode"[^>]*checked/u);
-    countOptions(html, 3);
+    countOptions(html, 6);
   }
   for (const n of [3, 4, 5, 6]) {
     const ids = Array.from({ length: n }, (_, i) => 'F' + (i + 1));
@@ -246,7 +246,7 @@ test('settings form keeps explicit 3–6 counts, and requires reselection for im
     assert.doesNotMatch(seeded, /name="figureSetPolicy"|新しい受付を許可できません/u);
   }
   const unsaved = renderSettings({ protocol: null, mode: { value: 'unset', revision: 0 }, protocolHistory: [], modeHistory: [] });
-  countOptions(unsaved, 3);
+  countOptions(unsaved, 6);
   assert.deepEqual([...unsaved.matchAll(/name="(\w+)" value="([^"]*)" required checked/gu)].map(m => m.slice(1)), [['rotationMode', 'relative_90_180_270']]);
   assert.match(unsaved, /保存しても、許可済みの受付の計画は変わりません。/u);
 });
