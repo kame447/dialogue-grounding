@@ -343,6 +343,55 @@ for (const right of ['ai_retained', 'human_settled'] as const) test('v43 #8 人�
   }
 });
 
+test('v43 #8 未確定の角について人が求めた P5 を置換し、同じ舟の旗だけを修復する', async () => {
+  const flag: Step = { human: humanGap, recognition: { gaps: [gap(quote(4, humanGap))] },
+    handling: [{ id: second, action: 'repair_now' }], reply: ask };
+  const human = '左の舟の角がいくつあるかはまだ分からないけど、呼び名はこのままでいい？';
+  const q = quote(6, human);
+  const corners = 'issue_6_local_1';
+  const { allow, repair } = await pair([offered, flag, { human, recognition: {
+    gaps: [{ ...gap(q, 'undetermined'), aspect: 'whole', point: '舟の角は何個か',
+      ownView: '角が三つ見える', partnerView: '個数はまだ分からない', discrepancy: '角の数が一致するかは未確定',
+      humanLed: 'practical', humanLedQuoteId: q, judgmentRight: 'ai_retained' }] },
+    reply: 'うん、角の数が分からなくてもその呼び名で通じそうだね。', repairReply: ask }], false);
+  for (const run of [allow, repair]) {
+    assert.deepEqual(run.jevTraces[0].recordedProposal, { figure: a, name: '帆船' });
+    const previous = openGap(run, second);
+    assert.equal(previous.latestRecognition?.gap, 'explicit');
+    assert.equal(previous.latestRecognition?.turn, 4);
+    assert.equal(run.memory.issues.find(row => row.id === corners)?.latestRecognition?.gap, 'undetermined');
+    assert.deepEqual(run.plan.issues.map(row => row.id), [corners]);
+    const action = run.plan.issues[0].action;
+    assert.ok(action.kind === 'practical');
+    assert.equal(action.origin.kind, 'human');
+    assert.equal(action.judgmentRight, 'ai_retained');
+    assert.equal(run.execution.root.kind, 'stay');
+    names(run.plan.naming, []);
+    names(run.trace.naming, []);
+    assert.equal(run.execution.namingRestricted, undefined);
+    assert.equal(run.metrics.namingRestrictions, 0);
+    assert.equal(run.metrics.p5.ai.executed, 0);
+    assert.equal(run.metrics.p5.ai.replaced, 0);
+    missed(run);
+  }
+  assert.deepEqual(allow.trace.planIssues, [{ id: corners, action: 'practical', origin: 'human' }]);
+  assert.equal(allow.metrics.p5.human.executed, 1);
+  assert.equal(allow.metrics.p5.human.replaced, 0);
+  // The intervention identifies the original human P5. The repair addresses a different issue.
+  assert.deepEqual(repair.trace.intervention.map(({ issueId, from, to }) => ({ issueId, from, to })),
+    [{ issueId: corners, from: 'practical', to: 'repair_now' }]);
+  assert.equal(repair.metrics.p5.human.executed, 0);
+  assert.equal(repair.metrics.p5.human.replaced, 1);
+  assert.equal(repair.metrics.p5.human.repair_now, 1);
+  assert.deepEqual(repair.trace.planIssues, [{ id: corners, action: 'in_progress' }, { id: second, action: 'repair_now' }]);
+  const directives: { 指示?: string; 過去の認定?: { 違い: string } }[] = repair.payload.論点への指示;
+  const instructions = directives.filter(row => row.指示);
+  assert.equal(instructions.length, 1);
+  assert.equal(instructions[0].過去の認定?.違い, disagreement);
+  assert.equal(instructions[0].指示, V43_REPAIR_DIRECTIVES.explicit + '\n' + V42_GENERATION_LINES.repair_now);
+  assert.doesNotMatch(repair.system, /命名の制限/u);
+});
+
 for (const change of ['人の新案', '以前のAI案', '単独撤回'] as const) test('v43 #9 ' + change, async () => {
   const old = '左の舟は「小舟」で決まり。';
   const oldQuote = quote(4, old);
