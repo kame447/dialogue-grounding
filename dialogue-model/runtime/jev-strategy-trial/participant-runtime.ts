@@ -58,9 +58,11 @@ import { V40_DECISION_VERSION, V40_GENERATION_VERSION, V40_PARTICIPANT_PROFILE, 
 import type { VisualDecisionPort } from './visual-contract.ts';
 import { readV42Evaluations } from './visual-decision.ts';
 import { V42_EVALUATION_VERSION, V42_GENERATION_VERSION, V42_PARTICIPANT_PROFILE, V42_PIN_VERSION,
-  V42_RECOGNITION_VERSION, V42_RUNTIME_VERSION, V42_SELECTION_VERSION } from './visual-contract.ts';
+  V42_RECOGNITION_VERSION, V42_RUNTIME_VERSION, V42_SELECTION_VERSION,
+  V43_GENERATION_VERSION, V43_PARTICIPANT_PROFILE, V43_PIN_VERSION, V43_RECOGNITION_VERSION, V43_RUNTIME_VERSION } from './visual-contract.ts';
 import { V42_MANIPULATION_SCOPES } from './v42-profile.ts';
 import type { V42Pin, V42TurnRuntimeOptions } from './v42-profile.ts';
+import type { V43Pin, V43TurnRuntimeOptions } from './v43-profile.ts';
 import type { V40Pin, V40TurnRuntimeOptions } from './v40-profile.ts';
 
 const TASK = '二者でタングラム図形の呼び名を決める。相手の画面と正しい対応は見えない。';
@@ -155,6 +157,9 @@ export const v40RecordOptions = {
 export const v42RecordOptions = {
   runtimeVersion: V42_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V42_GENERATION_VERSION,
 } as const;
+export const v43RecordOptions = {
+  runtimeVersion: V43_RUNTIME_VERSION, strategyPolicy: V36_STRATEGY_POLICY, generationVersion: V43_GENERATION_VERSION,
+} as const;
 
 export function validateV39Record(value: unknown, strategy: unknown, pin: V39Pin): void {
   return validateCandidateRecord(value, strategy, pin, V39_PIN_VERSION);
@@ -166,6 +171,10 @@ export function validateV40Record(value: unknown, strategy: unknown, pin: V40Pin
 
 export function validateV42Record(value: unknown, strategy: unknown, pin: V42Pin): void {
   return validateCandidateRecord(value, strategy, pin, V42_PIN_VERSION);
+}
+
+export function validateV43Record(value: unknown, strategy: unknown, pin: V43Pin): void {
+  return validateCandidateRecord(value, strategy, pin, V43_PIN_VERSION);
 }
 
 // These rows are sent back to the model. Accept only the same fields and values as the B decoder.
@@ -224,10 +233,18 @@ function validateProposedMoves(trial: TrialTurnState, slots: readonly string[]) 
   }
 }
 
-function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin | V40Pin | V42Pin,
-  expected: typeof V39_PIN_VERSION | typeof V40_PIN_VERSION | typeof V42_PIN_VERSION): void {
-  const v42 = expected === V42_PIN_VERSION;
-  const visual = expected !== V39_PIN_VERSION;
+const candidateRecords = {
+  [V39_PIN_VERSION]: { profile: V39_PARTICIPANT_PROFILE, header: 'v39Snapshot', options: v39RecordOptions },
+  [V40_PIN_VERSION]: { profile: V40_PARTICIPANT_PROFILE, header: 'v40Snapshot', options: v40RecordOptions },
+  [V42_PIN_VERSION]: { profile: V42_PARTICIPANT_PROFILE, header: 'v42Snapshot', options: v42RecordOptions },
+  [V43_PIN_VERSION]: { profile: V43_PARTICIPANT_PROFILE, header: 'v43Snapshot', options: v43RecordOptions },
+} as const;
+type CandidateRecord = typeof candidateRecords[keyof typeof candidateRecords];
+
+function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin | V40Pin | V42Pin | V43Pin,
+  expected: keyof typeof candidateRecords): void {
+  const { profile, header, options } = candidateRecords[expected];
+  const staged = expected === V42_PIN_VERSION || expected === V43_PIN_VERSION;
   if (!value || typeof value !== 'object' || !exact(pin, ['version', 'profileSha256']) ||
       pin.version !== expected || !hash(pin.profileSha256) ||
       strategy !== 'bypass-enabled' && strategy !== 'repair-first') return invalid();
@@ -235,7 +252,9 @@ function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin 
   const queue = record.queueState;
   if (!queue || record.options?.openingMode !== SCRIPTED_OPENING_MODE || !Array.isArray(queue.events) ||
       !Array.isArray(queue.pendingHumanEventIds) || !Array.isArray(record.events)) return invalid();
-  const snapshot = savedV39Snapshot(v42 ? record.v42Snapshot : visual ? record.v40Snapshot : record.v39Snapshot, queue.privateState as CandidateState,
+  if (Object.values(candidateRecords).some(candidate => candidate.header !== header && Object.hasOwn(record, candidate.header)) ||
+      staged && Object.hasOwn(record, 'v39Research')) return invalid();
+  const snapshot = savedV39Snapshot(record[header], queue.privateState as CandidateState,
     { version: V39_PIN_VERSION, profileSha256: pin.profileSha256 });
   const events = v26Events(queue.events);
   const visible = v26Events(record.events);
@@ -251,19 +270,17 @@ function validateCandidateRecord(value: unknown, strategy: unknown, pin: V39Pin 
       !isDeepStrictEqual(ledgerPin, record.options.participantModelPin) ||
       !initial || researchHash(initial) !== (record.initialObservation as { memoSha256?: unknown })?.memoSha256 ||
       state.trialState && state.trialState.approvalSha256 !== researchHash({ profileSha256: pin.profileSha256, memo: initial })) return invalid();
-  if (v42 && state.trialState) validateV42History(state.trialState);
-  validateTurnRecord(record, strategy, pin.profileSha256,
-    v42 ? V42_PARTICIPANT_PROFILE : visual ? V40_PARTICIPANT_PROFILE : V39_PARTICIPANT_PROFILE,
-    v42 ? v42RecordOptions : visual ? v40RecordOptions : v39RecordOptions);
+  if (staged && state.trialState) validateV42History(state.trialState);
+  validateTurnRecord(record, strategy, pin.profileSha256, profile, options);
 }
 
 // The v39 envelope is independent. Its engine still writes the v38 judgments and traces.
 function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256: string,
-  participantDialogueProfile: V36FamilyParticipantProfile | typeof V39_PARTICIPANT_PROFILE | typeof V40_PARTICIPANT_PROFILE | typeof V42_PARTICIPANT_PROFILE,
-  recordOptions: ReturnType<typeof v36RecordOptions> | typeof v39RecordOptions | typeof v40RecordOptions | typeof v42RecordOptions) {
+  participantDialogueProfile: V36FamilyParticipantProfile | CandidateRecord['profile'],
+  recordOptions: ReturnType<typeof v36RecordOptions> | CandidateRecord['options']) {
   const options = record.options;
   const engine = recordOptions.runtimeVersion === V39_RUNTIME_VERSION || recordOptions.runtimeVersion === V40_RUNTIME_VERSION ||
-    recordOptions.runtimeVersion === V42_RUNTIME_VERSION
+    recordOptions.runtimeVersion === V42_RUNTIME_VERSION || recordOptions.runtimeVersion === V43_RUNTIME_VERSION
     ? V38_RUNTIME_VERSION : recordOptions.runtimeVersion;
   if (options?.jevResearch !== true || options.participantDialogueProfile !== participantDialogueProfile ||
       options.profileSha256 !== profileSha256 || !Object.entries(recordOptions).every(([key, value]) => options[key] === value) ||
@@ -286,7 +303,8 @@ function validateTurnRecord(record: RecordData, strategy: unknown, profileSha256
   const pending = record.queueState!.pendingHumanEventIds;
   const events = v26Events(record.queueState!.events as readonly unknown[]);
   validateHumanProposals(state.trialState, engine, events, Object.keys(state.ledger));
-  const visual = participantDialogueProfile === V40_PARTICIPANT_PROFILE || participantDialogueProfile === V42_PARTICIPANT_PROFILE;
+  const visual = participantDialogueProfile === V40_PARTICIPANT_PROFILE || participantDialogueProfile === V42_PARTICIPANT_PROFILE ||
+    participantDialogueProfile === V43_PARTICIPANT_PROFILE;
   const flight = participantDialogueProfile === V39_PARTICIPANT_PROFILE || visual
     ? checkedCandidateInFlight(state as CandidateState, events, visual) : checkedInFlight(state, events);
   if (flight && (!Array.isArray(pending) || pending.length !== 1 || pending[0] !== flight.humanEventId ||
@@ -926,24 +944,36 @@ export function createV40TurnRuntime(options: V40TurnRuntimeOptions): CandidateT
 }
 
 export function createV42TurnRuntime(options: V42TurnRuntimeOptions): CandidateTurnRuntime {
+  return createStagedTurnRuntime(options, V42_PIN_VERSION);
+}
+
+export function createV43TurnRuntime(options: V43TurnRuntimeOptions): CandidateTurnRuntime {
+  return createStagedTurnRuntime(options, V43_PIN_VERSION);
+}
+
+function createStagedTurnRuntime(options: V42TurnRuntimeOptions | V43TurnRuntimeOptions,
+  expected: typeof V42_PIN_VERSION | typeof V43_PIN_VERSION): CandidateTurnRuntime {
   const { resolved, decideVisual, ...common } = options;
   const { manifest, seed, base, binding, spec, pin } = resolved;
-  if (manifest.participantProfile !== V42_PARTICIPANT_PROFILE || manifest.runtimeVersion !== V42_RUNTIME_VERSION ||
-      manifest.decisionVersion !== V42_RECOGNITION_VERSION || manifest.decisionMode !== 'vision_integrated' ||
-      manifest.generationVersion !== V42_GENERATION_VERSION || manifest.evaluationVersion !== V42_EVALUATION_VERSION ||
+  const { profile, options: versions } = candidateRecords[expected];
+  const v43 = expected === V43_PIN_VERSION;
+  if (manifest.participantProfile !== profile || manifest.runtimeVersion !== versions.runtimeVersion ||
+      manifest.decisionVersion !== (v43 ? V43_RECOGNITION_VERSION : V42_RECOGNITION_VERSION) || manifest.decisionMode !== 'vision_integrated' ||
+      manifest.generationVersion !== versions.generationVersion || manifest.evaluationVersion !== V42_EVALUATION_VERSION ||
       manifest.selectionVersion !== V42_SELECTION_VERSION ||
       manifest.strategyPolicy !== V36_STRATEGY_POLICY || manifest.stateVersion !== V36_STATE_VERSION ||
-      !hash(base) || seed !== researchHash({ base, manifest }) || pin.version !== V42_PIN_VERSION ||
+      !hash(base) || seed !== researchHash({ base, manifest }) || pin.version !== expected ||
       pin.profileSha256 !== candidateExtractionProfileHash(seed, spec) ||
       !V42_MANIPULATION_SCOPES.includes(manifest.manipulationScope)) return invalid();
-  // The P3/P4/P5 setting is recorded and selectable, but its P5 alternative is not approved: no trial may run with it.
-  if (manifest.manipulationScope !== 'p3_p4') throw new TypeError('v42_p5_alternative_unapproved');
+  // The approval for P5 applies only to v43. Never upgrade a v42 selection in place.
+  if (v43 && manifest.manipulationScope !== 'p3_p4_p5') return invalid();
+  if (!v43 && manifest.manipulationScope !== 'p3_p4') throw new TypeError('v42_p5_alternative_unapproved');
   const visual: VisualDecisionPort = decideVisual ?? (async (request, call) =>
     (await common.client.complete(generationMessages(request.messages), { ...call, phase: 'visual_decision' })).text);
   return candidateRuntime({ ...common, rotationMode: manifest.rotationMode, spec, baseProfileSha256: seed,
-    jev: async () => { throw new TypeError('unexpected_v42_jev_call'); },
-    sendOnce: async () => { throw new TypeError('unexpected_v42_extraction_call'); } }, binding,
-    { onV39Turn: () => {}, runLogicalExtraction: (_phase, run) => run() }, visual, true);
+    jev: async () => { throw new TypeError(v43 ? 'unexpected_v43_jev_call' : 'unexpected_v42_jev_call'); },
+    sendOnce: async () => { throw new TypeError(v43 ? 'unexpected_v43_extraction_call' : 'unexpected_v42_extraction_call'); } }, binding,
+    { onV39Turn: () => {}, runLogicalExtraction: (_phase, run) => run() }, visual, expected);
 }
 
 function blankTurn(humanEventId: string, requestSeq: number): V39TurnRow {
@@ -1006,7 +1036,9 @@ function issueRows(plan: TrialPlan, projection: ProjectedExecution): V39IssueRow
 
 type V39Observation = Pick<V39TurnRuntimeOptions, 'onV39Turn'> & Pick<V39TurnRuntimeOptions['v39'], 'runLogicalExtraction'>;
 function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboBinding | Omit<ComboBinding, 'observeDecode'>,
-  v39?: V39Observation, visual?: VisualDecisionPort, participantV42 = false): CandidateTurnRuntime {
+  v39?: V39Observation, visual?: VisualDecisionPort, stagedPin?: typeof V42_PIN_VERSION | typeof V43_PIN_VERSION): CandidateTurnRuntime {
+  const participantV42 = stagedPin !== undefined;
+  const participantV43 = stagedPin === V43_PIN_VERSION;
   if (!isValidExtractionSpec(options.spec)) throw new TypeError('invalid_extraction_spec');
   if (!hash(options.baseProfileSha256) || typeof options.sendOnce !== 'function' || typeof options.onPersistInFlight !== 'function') {
     throw new TypeError('invalid_candidate_options');
@@ -1145,6 +1177,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
         active?.cache.inputBudgets.set(`${entry.stage}/${entry.requestHash}`, entry);
       },
       ...(participantV42 && { participantV42: true as const }),
+      ...(participantV43 && { participantV43: true as const }),
       ...(visual && { async decideVisual(request, call) {
         const turn = active;
         if (!turn || !turn.cache.unitsPersisted) return invalid();
@@ -1320,6 +1353,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
     let trace: object = {};
     // Kept only in jevTraces. The retry journal and the next turn never consume these fields.
     const research: Record<string, unknown> = {};
+    let openGapFigures: ProjectedExecution['openGapFigures'] | undefined;
     let inputBudgets = new Map<string, JevInputBudgetTrace>();
     let traceRecorded = false;
     function recordTrace() {
@@ -1328,7 +1362,9 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       const saved = { ...trace, version: runtimeVersion, turnIndex: last?.seq ?? null, lastEventId: last?.id ?? null,
         attemptNumber: input.requestSeq, timings: { ...timings, total: now() - started } };
       attempts.push(saved);
-      options.onJevTurnTrace?.({ ...saved, variant: v38.variant, orientation: v38.orientation, research });
+      options.onJevTurnTrace?.({ ...saved, variant: v38.variant, orientation: v38.orientation, research,
+        ...(participantV43 && { visualRuntimeVersion: V43_RUNTIME_VERSION }),
+        ...(openGapFigures !== undefined && { openGapFigures }) });
     }
     try {
       const state = validateCandidateState(input.privateState, input.events);
@@ -1435,6 +1471,7 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
       research.detailChoices = v38ChoiceLabels(details.answers);
       const generated = await measured('generation', 'generation', () => stages.generateStagedTurn(prepared, selected, strategy, input.signal,
         projection => {
+          if (participantV43) openGapFigures = projection.openGapFigures;
           Object.assign(research, v38DecisionTrace(selected, projection, prepared.generationContext));
           observe(() => ({ planned: directionRow(selected.plan.requests.direction), frame: selected.frame,
             branch: selected.branch, opportunities, before: movement(selected.plan), after: movement(projection.execution),
@@ -1460,7 +1497,8 @@ function candidateRuntime(options: CandidateTurnRuntimeOptions, binding?: ComboB
           appliedParentCoverage: generated.state.memory.issues.flatMap(issue => issue.parentCoverage
             .filter(row => row.turn === last.seq).map(coverage => ({ issueId: issue.id, coverage }))) }),
         publicSpeech: published.text, extractionStatus: visual ? 'assessed' : 'pending',
-        ...(visual && { decisionMode: 'vision_integrated', visualRuntimeVersion: participantV42 ? V42_RUNTIME_VERSION : V40_RUNTIME_VERSION }) };
+        ...(visual && { decisionMode: 'vision_integrated',
+          visualRuntimeVersion: participantV43 ? V43_RUNTIME_VERSION : participantV42 ? V42_RUNTIME_VERSION : V40_RUNTIME_VERSION }) };
       const judgment: V36Commit = { turnIndex: last.seq, lastEventId: last.id, status: 'committed',
         jevTurn: { version: runtimeVersion, attemptNumber: input.requestSeq }, extractionStatus: visual ? 'assessed' : 'pending',
         aiPublic: { aiSeq: published.turn, textSha256: researchHash(published.text) } };
