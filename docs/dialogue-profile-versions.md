@@ -6,7 +6,9 @@
 
 **v42 は研究者が明示して選ぶ試用版。** 2026-12-20 の配備前に確認した本番の環境変数 `PARTICIPANT_DIALOGUE_PROFILE` の既定は v36。管理画面で保存した選択は未確認である。選択を保存すると、その後に許可する受付に適用する。許可済みの受付はそれぞれの計画を使う。
 
-| 版 | profile ID（`participantDialogueProfile`） | v42 登録版で新規選択 | 環境の既定 | 本番への初回配備（JST） |
+v43 は、v42 に P5 の条件介入と命名制限を加えた版である（[決定 0015](../dialogue-model/decisions/0015-p5-intervention.md)）。実モデルでの確認と本番への反映は、まだ承認されていない。
+
+| 版 | profile ID（`participantDialogueProfile`） | v43 登録版で新規選択 | 環境の既定 | 本番への初回配備（JST） |
 |---|---|---|---|---|
 | v34 | `participant_dialogue_v34_jev_strategy_trial` | 不可、ローカル試験用 | いいえ | 受付への導入なし |
 | v36 | `participant_dialogue_v36_jev_strategy` | 可 | はい | 2026-12-11 |
@@ -16,8 +18,9 @@
 | v40 | `participant_dialogue_v40_visual_strategy` | 可 | いいえ | 2026-12-15 |
 | v41 | `participant_dialogue_v41_staged_strategy` | 不可、開発時の版 | いいえ | 未導入 |
 | v42 | `participant_dialogue_v42_staged_strategy` | 可、明示選択 | いいえ | 配備前。初回配備の記録は[PR #351](https://github.com/kame447/dialogue-grounding/pull/351)のコメントを参照 |
+| v43 | `participant_dialogue_v43_p5_intervention` | 可、明示選択 | いいえ | 未配備 |
 
-v35 は対象の実装にプロフィールの定義がない。選択肢と保存可能な値は [reception-settings.ts](../workers/tangram-experiment/src/admin/reception-settings.ts) で別々に定める。管理画面のボタンには ID から `participant_dialogue_` を除いた文字列を表示する。未保存のまま選択扱いになるのは環境の既定が v36 の場合だけで、旧設定の `default` や v37・v38 では選び直す。v39・v40・v42 は [受付プロトコル v3 と明示選択](../workers/tangram-experiment/src/participant-configuration.ts) が必要である。
+v35 は対象の実装にプロフィールの定義がない。選択肢と保存可能な値は [reception-settings.ts](../workers/tangram-experiment/src/admin/reception-settings.ts) で別々に定める。管理画面のボタンには ID から `participant_dialogue_` を除いた文字列を表示する。未保存のまま選択扱いになるのは環境の既定が v36 の場合だけで、旧設定の `default` や v37・v38 では選び直す。v39・v40・v42・v43 は [受付プロトコル v3 と明示選択](../workers/tangram-experiment/src/participant-configuration.ts) が必要である。
 
 導入日は main へのマージと同じコミットで [配備ジョブ](../.github/workflows/deploy-tangram.yml) の `Deploy only the Tangram Worker` が成功した日とした。各版で実際に受付を許可した日は確認していない。
 
@@ -41,6 +44,8 @@ Worker を `5bda3399` に戻す場合は、未完了の v42 受付と進行中�
 
 **受付は完了・中断しても自動では消えない。** 旧版は一覧を100件ずつ読み、許可済みの v42 の受付（開始前・進行中・完了・中断）を1件でも含むページで上記の制限が続く。取り消した受付は一覧に出ず、許可前の受付には計画がないため、いずれも対象外となる。受付は削除せず、全機能の復旧には v42 対応の Worker を再配備する。[切り戻しの手順と検証範囲](validation/v42-release.md#切り戻し)を参照。
 
+v43 も、対応した Worker を反映してから選び、旧版へ戻す前に旧版でも選べる値へ選択を戻す。上の確認結果は v42 のもので、v43 の切り替えと切り戻しは未検証。
+
 ## 実行・生成・判断・固定の識別子
 
 | 版 | runtimeVersion | generationVersion |
@@ -53,6 +58,7 @@ Worker を `5bda3399` に戻す場合は、未完了の v42 受付と進行中�
 | v40 | `dialogue_v40_visual_strategy_v1` | `terra_generation_v40_visual_strategy_v1` |
 | v41 | `dialogue_v41_staged_strategy_v1` | `terra_generation_v41_staged_strategy_v1` |
 | v42 | `dialogue_v42_staged_strategy_v1` | `terra_generation_v42_staged_strategy_v1` |
+| v43 | `dialogue_v43_p5_intervention_v1` | `terra_generation_v43_p5_intervention_v1` |
 
 | 版 | 判断の版（段階型は A、B、C の順） | プロフィール固有の pin |
 |---|---|---|
@@ -64,10 +70,11 @@ Worker を `5bda3399` に戻す場合は、未完了の v42 受付と進行中�
 | v40 | `terra_visual_decision_v1` | `v40_pin_v1` |
 | v41 | `terra_v41_recognition_v1`<br>`terra_v41_evaluation_v1`<br>`terra_v41_selection_v1` | `v41_pin_v1` |
 | v42 | `terra_v42_recognition_v1`<br>`terra_v42_evaluation_v1`<br>`terra_v42_selection_v1` | `v42_pin_v1` |
+| v43 | `terra_v43_recognition_v1`<br>B・C は v42 と同じ | `v43_pin_v1` |
 
 Jev の各版には独立した `decisionVersion` がない。v34 の方略は `v34_scoped_hold_carry_intervention_v2`。v36 以降は共通の `v36_scoped_hold_carry_intervention_v1` だけでは対話の版を特定できない。[v34〜v38 の定数](../dialogue-model/runtime/jev-strategy-trial/contract.ts)、[v39 の定数](../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts)、[画像判断の定数](../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts)と、記録のプロフィール・実行部・生成の版を照合する。
 
-[受付計画](../dialogue-model/runtime/v2/reception.ts)の `participant_model_pin_v3` はモデルの固定に使う。v39・v40・v42 はさらに版固有の pin に `version` と `profileSha256` を持つ。例えば v42 は計画の `v42Pin` と試行の `v42Snapshot` のハッシュを照合する。スナップショット自体の形式名は `candidate_snapshot_v1` である。
+[受付計画](../dialogue-model/runtime/v2/reception.ts)の `participant_model_pin_v3` はモデルの固定に使う。v39・v40・v42・v43 はさらに版固有の pin に `version` と `profileSha256` を持つ。例えば v42 は計画の `v42Pin` と試行の `v42Snapshot` のハッシュを照合する。スナップショット自体の形式名は `candidate_snapshot_v1` である。
 
 ## 教示と検証の参照先
 
@@ -81,9 +88,11 @@ Jev の各版には独立した `decisionVersion` がない。v34 の方略は `
 | v40 | [一括判断](../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts)・[ずれ](../dialogue-model/runtime/jev-strategy-trial/options.ts)・[命名](../dialogue-model/runtime/jev-strategy-trial/naming-v38.ts)・[生成](../dialogue-model/runtime/jev-strategy-trial/generation.ts) | [実装結果](validation/v40-implementation-results.md)・[通し模擬試験](validation/v40-long-dialogue-results.md) |
 | v41 | 統合時点 `90b2abb2` の `dialogue-model/runtime/jev-strategy-trial/v41-instructions.ts` と `generation.ts` | [合成場面](validation/v41-scene-validation.md)・[D の改修と統合試験](validation/v41-d-generation.md) |
 | v42 | [A〜D の教示](../dialogue-model/runtime/jev-strategy-trial/v42-instructions.ts)・[命名](../dialogue-model/runtime/jev-strategy-trial/naming-v38.ts)・[判断材料と方略の候補](../dialogue-model/runtime/jev-strategy-trial/v42-visual-decision.ts)・[生成時の指示](../dialogue-model/runtime/jev-strategy-trial/generation.ts) | [登録・照合・試験・配備](validation/v42-release.md) |
+| v43 | [設計書](../dialogue-model/proposals/2026-12-29-p5-intervention-design.md)の 2〜4 章に定める差分。ほかは v42 と共通 | 実装時に記載 |
 
-## v40・v41・v42 の記録を読むとき
+## v40〜v43 の記録を読むとき
 
 - **v40** は本番の `5bda3399` を基準にする。開発時の[分割案の試験](validation/v40-decision-split-validation.md)は `terra_visual_decision_v2` の記録である。同じプロフィール ID と pin の版名でも、教示やハッシュが異なる。
 - **v41** は [#348](https://github.com/kame447/dialogue-grounding/pull/348) の `ffed53b9` から改修を重ねた。v42 は改修を統合した `90b2abb2` の A〜D を引き継ぎ、同じ入力に対してモデルへ送る system・user メッセージをバイト単位で同じに保つ。開発時の記録には測定したコミットを併記し、v41 名義の資料を一括して v42 の実測に読み替えない。
 - **v42** の記録では [manifest](../dialogue-model/runtime/jev-strategy-trial/v42-profile.ts) の `decisionVersion`、`evaluationVersion`、`selectionVersion` と手番の判断記録に上表の v42 の識別子を使う。A のモデル入力の `material.version` には、[入力形式名](../dialogue-model/runtime/jev-strategy-trial/v42-visual-decision.ts)として `terra_v41_recognition_v1` を残す。統合時に検証した要求とバイトをそろえるためである。受付や集計の版はプロフィールと pin から判定する。入力方針も `full_public_history_v1` を維持する。[要求の照合範囲](validation/v42-release.md#要求と保存記録の照合)を参照。
+- **v43** はプロフィール、`v43Pin`、`v43Snapshot` で見分ける。B・C は指示と入力の形が v42 と同じなので、`evaluationVersion` と `selectionVersion` に v42 の値を使う。A の `material.version` も v42 と同じ入力形式名を残す。条件で変わる範囲が違うため、v42 の記録と合算しない。
