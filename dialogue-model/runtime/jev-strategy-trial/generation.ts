@@ -8,7 +8,7 @@ import { targetLabel } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import type { ExecutedIssue, ExecutionPlan } from "./intervention.ts";
 import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreement, holdNamingOperations, nameKey, publishedNamingChoices } from "./naming.ts";
-import type { HumanAdoptionReport, NamingAuthority, NamingLedger, NamingPublicationReport } from "./naming.ts";
+import type { HumanAdoptionReport, NamingAuthority, NamingChoice, NamingLedger, NamingPublicationReport } from "./naming.ts";
 import type { PrestageResult } from "./prestage.ts";
 import { windowTerraHistory } from "./terra-history-window.ts";
 import { fitStructuredInput } from "./input-budget.ts";

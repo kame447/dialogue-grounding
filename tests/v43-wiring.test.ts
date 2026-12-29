@@ -216,7 +216,7 @@ test('v43 keeps the approved profile across both conditions, saves the projected
       assert.equal(initial.v43Snapshot.profileSha256, plan.v43Pin.profileSha256);
       for (const field of ['v39Snapshot', 'v39Research', 'v40Snapshot', 'v42Snapshot']) assert.ok(!Object.hasOwn(initial, field));
       validateV43Record(initial, strategy, plan.v43Pin);
-      const offset = calls.length;
+      const offset: number = calls.length;
       const first = await f.send(id, gapText);
       const requests = calls.slice(offset);
       assert.deepEqual(requests.map(c => c.phase), ['visual_decision', 'visual_decision', 'visual_decision', 'generation']);
