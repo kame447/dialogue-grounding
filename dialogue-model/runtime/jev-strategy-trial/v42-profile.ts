@@ -15,8 +15,8 @@ const digest = (text: string) => createHash('sha256').update(text, 'utf8').diges
 
 /**
  * Which AI strategies the condition manipulates. `p3_p4` (default, as before) leaves P5 unmanipulated. `p3_p4_p5` is
- * recorded and selectable, but the alternative for a refused P5 awaits the researcher's discussion with the professor:
- * createV42TurnRuntime refuses to run it, so no experiment can execute an unapproved alternative.
+ * recorded and selectable, but v42 has no approved alternative for a refused P5: createV42TurnRuntime refuses to run it.
+ * The approved one belongs to v43 (v43-profile.ts).
  */
 export const V42_MANIPULATION_SCOPES: readonly V42ManipulationScope[] = ['p3_p4', 'p3_p4_p5'];
 export type V42ResolveInput = V39ResolveInput & Readonly<{ manipulationScope?: V42ManipulationScope }>;

@@ -34,7 +34,7 @@ import { PARTICIPANT_STOP_HTML } from "../../../dialogue-model/runtime/v2/partic
 import { ReceptionError, validateReception, createReception, approveReception, validateReceptionApprovalInput, validateReceptionPlan, cancelReception, terminateReception,
   participantReception, receptionSummary, effectiveBetweenTrials, effectiveFigureSelection, effectiveRotationMode,
   validateParticipantLimits, isParticipantDialogueProfile, isPilot012ParticipantDialogueProfile,
-  participantMemoryPruneVersion, hasPostGenerationCheckProfile, ROTATION_MODES } from '../../../dialogue-model/runtime/v2/reception.ts';
+  participantMemoryPruneVersion, hasPostGenerationCheckProfile, isPinnedDialogueProfile, ROTATION_MODES } from '../../../dialogue-model/runtime/v2/reception.ts';
 import { isAdminTermination, isIncompleteTrialStatus } from '../../../dialogue-model/runtime/v2/admin-termination.ts';
 import type { AdminTermination } from '../../../dialogue-model/runtime/v2/admin-termination.ts';
 import { isSubmittedQuestionnaire } from '../../../dialogue-model/runtime/v2/questionnaire-gate.ts';
@@ -49,13 +49,14 @@ import type { BrowserSession, BrowserSessionSummary, ReceptionMode } from './tab
 import { createTrialV2, modelView } from "../../../dialogue-model/runtime/stimuli/scatter-v2.mjs";
 import { V36_STATE_VERSION } from '../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { V39_PARTICIPANT_PROFILE, type V39Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
-import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE, V43_PARTICIPANT_PROFILE } from '../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import type { V40Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v40-profile.ts';
 import type { V42Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v42-profile.ts';
+import type { V43Resolved } from '../../../dialogue-model/runtime/jev-strategy-trial/v43-profile.ts';
 import { resolveWorkerParticipantModelPin } from "../../../dialogue-model/runtime/v2/participant-model-pin.ts";
 import { PARTICIPANT_PRODUCTION_PROFILE } from '../../../dialogue-model/runtime/web/participant-usage-policy.ts';
 import { ParticipantUsageLedger, type ParticipantUsageStore } from '../../../dialogue-model/runtime/web/participant-usage.ts';
-import { createWorkerParticipantRuntime, workerParticipantPolicy, matchesWorkerDialogueProfile, resolveWorkerV39, resolveWorkerV40, resolveWorkerV42,
+import { createWorkerParticipantRuntime, workerParticipantPolicy, matchesWorkerDialogueProfile, resolveWorkerV39, resolveWorkerV40, resolveWorkerV42, resolveWorkerV43,
   type ParticipantService, type ParticipantTerraServiceTier } from "./participant-runtime.ts";
 import { restoredTerraServiceTierCalls } from "../../../dialogue-model/runtime/web/terra-service-tier.ts";
 import { resolveParticipantConfiguration } from './participant-configuration.ts';
@@ -336,12 +337,13 @@ export class TangramSession extends DurableObject<Env> {
         ? { postGenerationCheck: settings.postGenerationCheck?.value ?? 'off' as const } : {};
       // A new reception freezes the rotation-memory bundle and reads it at the start: it claims no prepared Terra memo, so approval never waits for stock.
       const rotationMemory = rotationMemoryFor(participant, protocol.referenceMemory);
-      if (selected.value === V39_PARTICIPANT_PROFILE || selected.value === V40_PARTICIPANT_PROFILE || selected.value === V42_PARTICIPANT_PROFILE) {
+      if (isPinnedDialogueProfile(selected.value)) {
         const modelPin = participant.participantModelPin;
         if (!rotationMemory || modelPin?.schemaVersion !== 'participant_model_pin_v3') throw new ReceptionError('reception_unavailable');
         try {
           const input = { modelPin, rotationMode: protocol.rotationMode, terraServiceTierPolicy: participant.terraServiceTierPolicy };
-          if (selected.value === V42_PARTICIPANT_PROFILE) participant.v42Pin = resolveWorkerV42(input).pin;
+          if (selected.value === V43_PARTICIPANT_PROFILE) participant.v43Pin = resolveWorkerV43(input).pin;
+          else if (selected.value === V42_PARTICIPANT_PROFILE) participant.v42Pin = resolveWorkerV42(input).pin;
           else if (selected.value === V40_PARTICIPANT_PROFILE) participant.v40Pin = resolveWorkerV40(input).pin;
           else participant.v39Pin = resolveWorkerV39(input).pin;
         } catch { throw new ReceptionError('reception_unavailable'); }
@@ -635,15 +637,15 @@ export class TangramSession extends DurableObject<Env> {
       const record = await this.baseReadRecord(predecessor);
       if (!record || record.status !== 'completed') throw new ReceptionError('reception_conflict');
       const source = record.assignment?.source;
-      if ((plan?.participantDialogueProfile === V39_PARTICIPANT_PROFILE || plan?.participantDialogueProfile === V40_PARTICIPANT_PROFILE || plan?.participantDialogueProfile === V42_PARTICIPANT_PROFILE) &&
+      if (isPinnedDialogueProfile(plan?.participantDialogueProfile) &&
           (source?.kind !== 'reception_plan_v3' || source.receptionId !== r.receptionId ||
            source.trialIndex !== index - 1 || JSON.stringify(source.plan) !== JSON.stringify(plan))) {
         throw new BaseSessionError('trial_unavailable');
       }
-      const priorPin = source?.kind === 'reception_plan_v3' ? source.plan.v39Pin : undefined;
-      const priorV40Pin = source?.kind === 'reception_plan_v3' ? source.plan.v40Pin : undefined;
-      const priorV42Pin = source?.kind === 'reception_plan_v3' ? source.plan.v42Pin : undefined;
-      if (!matchesWorkerDialogueProfile(plan?.participantDialogueProfile, record, priorPin, priorV40Pin, priorV42Pin)) throw new BaseSessionError('trial_unavailable');
+      const prior = source?.kind === 'reception_plan_v3' ? source.plan : undefined;
+      if (!matchesWorkerDialogueProfile(plan?.participantDialogueProfile, record, prior?.v39Pin, prior?.v40Pin, prior?.v42Pin, prior?.v43Pin)) {
+        throw new BaseSessionError('trial_unavailable');
+      }
       // Frozen at approval: a later protocol change never adds or removes this requirement.
       if (effectiveBetweenTrials(r.plan) === 'questionnaire_required' && !await this.questionnaireSubmitted(predecessor)) {
         throw new ReceptionError('questionnaire_required');
@@ -1174,11 +1176,11 @@ export class TangramSession extends DurableObject<Env> {
             const dialogueProfile = plan?.participantDialogueProfile;
             if (dialogueProfile !== source.plan.participantDialogueProfile ||
                 plan?.postGenerationCheck !== source.plan.postGenerationCheck ||
-                (dialogueProfile === V39_PARTICIPANT_PROFILE || dialogueProfile === V40_PARTICIPANT_PROFILE || dialogueProfile === V42_PARTICIPANT_PROFILE) &&
+                isPinnedDialogueProfile(dialogueProfile) &&
                   (source.kind !== 'reception_plan_v3' || reception?.receptionId !== source.receptionId ||
                    reception.objectId !== owner.ownerId || JSON.stringify(plan) !== JSON.stringify(source.plan) ||
                    reception.trials[source.trialIndex]?.recordId !== (current?.record?.recordId ?? null)) ||
-                current?.record && !matchesWorkerDialogueProfile(dialogueProfile, current.record, plan?.v39Pin, plan?.v40Pin, plan?.v42Pin)) {
+                current?.record && !matchesWorkerDialogueProfile(dialogueProfile, current.record, plan?.v39Pin, plan?.v40Pin, plan?.v42Pin, plan?.v43Pin)) {
               throw new BaseSessionError('trial_unavailable');
             }
           }
@@ -1296,7 +1298,8 @@ export class TangramSession extends DurableObject<Env> {
     if ((participantDialogueProfile === V39_PARTICIPANT_PROFILE) !== (binding.v39Pin !== undefined) ||
         (participantDialogueProfile === V40_PARTICIPANT_PROFILE) !== (binding.v40Pin !== undefined) ||
         (participantDialogueProfile === V42_PARTICIPANT_PROFILE) !== (binding.v42Pin !== undefined) ||
-        restore && !matchesWorkerDialogueProfile(participantDialogueProfile, restore, binding.v39Pin, binding.v40Pin, binding.v42Pin) ||
+        (participantDialogueProfile === V43_PARTICIPANT_PROFILE) !== (binding.v43Pin !== undefined) ||
+        restore && !matchesWorkerDialogueProfile(participantDialogueProfile, restore, binding.v39Pin, binding.v40Pin, binding.v42Pin, binding.v43Pin) ||
         terraServiceTierPolicy !== undefined && participantDialogueProfile === undefined ||
         participantDialogueProfile !== undefined &&
           (memoryPruneVersion !== participantMemoryPruneVersion(participantDialogueProfile) ||
@@ -1356,7 +1359,8 @@ export class TangramSession extends DurableObject<Env> {
       let v39Resolved: V39Resolved | undefined;
       let v40Resolved: V40Resolved | undefined;
       let v42Resolved: V42Resolved | undefined;
-      if (binding.v39Pin || binding.v40Pin || binding.v42Pin) {
+      let v43Resolved: V43Resolved | undefined;
+      if (binding.v39Pin || binding.v40Pin || binding.v42Pin || binding.v43Pin) {
         try {
           // Restores omit binding.rotationMode. The validated assignment identifies the approved trial.
           const source = restore?.assignment.source;
@@ -1365,7 +1369,11 @@ export class TangramSession extends DurableObject<Env> {
           if (pin.schemaVersion !== 'participant_model_pin_v3' || !rotationMode ||
               restore && (source?.kind !== 'reception_plan_v3' || restore.options.rotationMode !== rotationMode)) throw new Error();
           const input = { modelPin: pin, rotationMode, terraServiceTierPolicy };
-          if (binding.v42Pin) {
+          if (binding.v43Pin) {
+            v43Resolved = resolveWorkerV43(input);
+            if (v43Resolved.pin.version !== binding.v43Pin.version ||
+                v43Resolved.pin.profileSha256 !== binding.v43Pin.profileSha256) throw new Error();
+          } else if (binding.v42Pin) {
             v42Resolved = resolveWorkerV42(input);
             if (v42Resolved.pin.version !== binding.v42Pin.version ||
                 v42Resolved.pin.profileSha256 !== binding.v42Pin.profileSha256) throw new Error();
@@ -1402,6 +1410,7 @@ export class TangramSession extends DurableObject<Env> {
         ...(v39Resolved ? { v39Resolved } : {}),
         ...(v40Resolved ? { v40Resolved } : {}),
         ...(v42Resolved ? { v42Resolved } : {}),
+        ...(v43Resolved ? { v43Resolved } : {}),
         ...(terraServiceTier ? { terraServiceTier } : {}),
         own, cache: preparedObservation ? {
           read: key => this.storage.get(key),

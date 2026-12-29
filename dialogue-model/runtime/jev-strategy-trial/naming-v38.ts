@@ -2,7 +2,7 @@ import type { ChoiceQuestion } from '../local-grounding/jev-local-test.ts';
 import type { AgreementMode, FigureId } from '../v26/contract.ts';
 import type { EvidenceTable, QuoteId, QuoteRef } from './evidence.ts';
 import { buildHumanProposalMenu, currentNamingAgreement, nameKey } from './naming.ts';
-import type { HumanProposalChoice, NamingAgreement, NamingChoice, NamingLedger } from './naming.ts';
+import type { HumanProposalChoice, JudgmentRight, NamingAgreement, NamingChoice, NamingLedger } from './naming.ts';
 import { textBoundary } from './terra-history-window.ts';
 import type { readTrialGeneration } from './generation.ts';
 import { buildParentCoverageBasis } from './memory.ts';
@@ -37,6 +37,8 @@ export type SemanticNamingAct = Readonly<{
   handling: 'keep' | 'adopt';
   mode?: AgreementMode;
   correctReferent?: true;
+  /** v43: required by the visual decoder on every kind that settles a name. It goes to the adoption or agreement only. */
+  judgmentRight?: JudgmentRight;
 }>;
 
 const namingInstructions = [
@@ -88,6 +90,7 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
     const previousQuote = original && evidence.quotes[original.quoteId];
     const agreement = act.figureId && currentNamingAgreement(ledger, act.figureId);
     const mode = act.mode ?? 'full';
+    const right = act.judgmentRight && { judgmentRight: act.judgmentRight };
 
     if (act.kind === 'withdraw') {
       if (original && pending.has(original.quoteId)) {
@@ -115,7 +118,7 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
       if (current && nameKey(current.proposal.name) === nameKey(proposal.name)) continue;
       if (current && act.kind !== 'rename') { reject(index, 'rename_required'); continue; }
       if (current) choices.push({ kind: 'retract', figureId: proposal.figureId, agreement: current, evidenceQuoteId: quote.id });
-      choices.push({ kind: 'agree', figureId: proposal.figureId, proposal, evidenceQuoteId: quote.id, mode });
+      choices.push({ kind: 'agree', figureId: proposal.figureId, proposal, evidenceQuoteId: quote.id, mode, ...right });
       continue;
     }
 
@@ -171,7 +174,7 @@ export function decodeSemanticNaming(evidence: EvidenceTable, ledger: NamingLedg
     } else if (act.kind === 'rename') { choices.push(keep); reject(index, 'missing_agreement_to_rename'); continue; }
     if (displacedAgreement) choices.push({ kind: 'retract', figureId: displacedAgreement.proposal.figureId,
       agreement: displacedAgreement, evidenceQuoteId: quote.id });
-    choices.push({ kind: 'adopt_human_proposal', quoteId: source.quoteId, source, mode });
+    choices.push({ kind: 'adopt_human_proposal', quoteId: source.quoteId, source, mode, ...right });
   }
   // The publication format supports one adoption. Retain all offers instead of choosing one by array order.
   if (choices.filter(choice => choice.kind === 'adopt_human_proposal').length > 1) {

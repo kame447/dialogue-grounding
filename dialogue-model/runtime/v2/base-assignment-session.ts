@@ -4,7 +4,8 @@ import { CLAIM_PRUNE_V2 } from '../memory/reference-graph.mjs';
 import { isP5ParticipantDialogueProfile, isPilot012ParticipantDialogueProfile, participantMemoryPruneVersion } from './reception.ts';
 import { validateBaseStart, validateBaseAssignmentConfig, canonicalBaseAssignmentConfig, validateBoundBaseRecord } from './base-assignment.ts';
 import { BaseAssignmentError, data, readAssignment, readOwner, UUID, OWNER, safeInt,
-  assignmentPartObservationVersion, assignmentRotationMemory, assignmentOpeningMode, assignmentPreparedObservation, assignmentRotationMode, assignmentMemoryPruneVersion, assignmentParticipantModelPin, assignmentParticipantDialogueProfile, assignmentV39Pin, assignmentV40Pin, assignmentV42Pin, assignmentTerraServiceTierPolicy, assignmentFigureSelection } from './base-assignment-data.ts';
+  assignmentPartObservationVersion, assignmentRotationMemory, assignmentOpeningMode, assignmentPreparedObservation, assignmentRotationMode, assignmentMemoryPruneVersion, assignmentParticipantModelPin, assignmentParticipantDialogueProfile,
+  assignmentV39Pin, assignmentV40Pin, assignmentV42Pin, assignmentV43Pin, assignmentTerraServiceTierPolicy, assignmentFigureSelection } from './base-assignment-data.ts';
 import type { BaseSessionOptions, BaseSession, BaseSessionErrorCode, BaseOwnerState, BaseAssignment,
   AdmissionKey, BaseAssignedEnvelope, BaseRecord, RawBaseRecord, BaseTask, BaseArchiveWrite, FailureCode, FailureCause, RestoreResult, StartIntent } from './base-assignment.ts';
 /** Closed sub-reasons of a store/session rejection (code trial_unavailable). Diagnostics only: the HTTP mapping uses `code`, and the reason never carries text. */
@@ -140,7 +141,8 @@ export function createBaseAssignmentSession(options: BaseSessionOptions): BaseSe
     const v39Pin = assignmentV39Pin(a);
     const v40Pin = assignmentV40Pin(a);
     const v42Pin = assignmentV42Pin(a);
-    const pinnedCandidate = Boolean(v39Pin || v40Pin || v42Pin);
+    const v43Pin = assignmentV43Pin(a);
+    const pinnedCandidate = Boolean(v39Pin || v40Pin || v42Pin || v43Pin);
     let previousQueue = restore?.queueState;
     let unconfirmedQueue: BaseRecord['queueState'] | undefined;
     const token: { failed: boolean; internal: unknown; failureCode: FailureCode; cause: FailureCause } = { failed: false, internal: null, failureCode: 'initialization_failed', cause: 'unknown' };
@@ -211,6 +213,7 @@ export function createBaseAssignmentSession(options: BaseSessionOptions): BaseSe
         ...(v39Pin && { v39Pin }),
         ...(v40Pin && { v40Pin }),
         ...(v42Pin && { v42Pin }),
+        ...(v43Pin && { v43Pin }),
         ...(plan?.postGenerationCheck ? { postGenerationCheck: plan.postGenerationCheck } : {}),
         ...(terraServiceTierPolicy ? { terraServiceTierPolicy } : {}),
         ...(restore ? {} : { rotationMode: assignmentRotationMode(a),

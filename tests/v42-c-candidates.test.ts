@@ -8,7 +8,7 @@ import { resolveV42 } from '../dialogue-model/runtime/jev-strategy-trial/v42-pro
 import { prepareVisualDecision, visualDecisionRepairHint } from '../dialogue-model/runtime/jev-strategy-trial/visual-decision.ts';
 import type { V42Candidates, V42Evaluation, V42PriorRecognition, VisualDecision, VisualDecisionRequest } from '../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { anchors, slots, observationMemo, ownImage } from './support/v26-scenarios/fixtures.ts';
-import { stageRows, evaluation } from './support/v42-staged-decision.ts';
+import { stageRows, stagedDecision, evaluation } from './support/v42-staged-decision.ts';
 import { selectWithJev, type JevProxy } from '../dialogue-model/runtime/diagnostics/v41-validation/jev-selection.ts';
 import { expectedEvaluation, expectedV41Calls, heldOnlySkip } from '../dialogue-model/runtime/diagnostics/v41-validation/pair.ts';
 import { V42_AGREED_INSTRUCTIONS } from '../dialogue-model/runtime/jev-strategy-trial/v42-instructions.ts';
@@ -463,18 +463,16 @@ test('a refused AI move is withdrawn with its carries; standalone P2 and partner
   assert.deepEqual(projectExecution(gathered, 'repair-first', v42).changes, []);
 });
 
-test('the P3/P4/P5 setting is recorded and has a hook, but no runtime can execute an unapproved P5 alternative', () => {
+test('v42 records the P3/P4/P5 setting, but neither its projection nor its runtime executes it', () => {
   const { C } = stages(createTrialMemory(), { gaps: [gap('explicit')], proposeNamesFor: [a] }, () => ({ namingImpact: 'can_proceed' }));
   const plan = C.decode(select([{ id: C.decision.trace.gaps[0].issueId, action: 'practical' }])).selected.plan;
   // Default (as before): P5 is not manipulated in either condition.
   for (const strategy of ['bypass-enabled', 'repair-first'] as const)
     assert.equal(projectExecution(plan, strategy, { manipulation: 'p3_p4' }).execution.issues[0].action.kind, 'practical');
-  // Extended: only repair-first replaces an AI practical, and only through an explicitly supplied alternative.
-  assert.equal(projectExecution(plan, 'bypass-enabled', { manipulation: 'p3_p4_p5' }).execution.issues[0].action.kind, 'practical');
-  assert.throws(() => projectExecution(plan, 'repair-first', { manipulation: 'p3_p4_p5' }), /v42_p5_alternative_unapproved/u);
-  const hooked = projectExecution(plan, 'repair-first', { manipulation: 'p3_p4_p5', p5Alternative: () => ({ kind: 'repair_now' }) });
-  assert.equal(hooked.execution.issues[0].action.kind, 'repair_now');
-  assert.deepEqual(hooked.changes.map(c => [c.from, c.to]), [['practical', 'p5_alternative']]);
+  // Extended: the rules are v43's and need the open gaps of a v43 decision. Without them neither condition runs.
+  assert.equal(C.decision.openGaps, undefined);
+  for (const strategy of ['bypass-enabled', 'repair-first'] as const)
+    assert.throws(() => projectExecution(plan, strategy, { manipulation: 'p3_p4_p5' }), /v42_p5_alternative_unapproved/u);
   // The setting is part of the fixed record; the default stays p3_p4, and the extended setting cannot start a runtime.
   const own = { ownAnchors: anchors, ownImage };
   const input = { profile: profileFor(own), rotationMode: 'relative_0' as const,
@@ -490,6 +488,151 @@ test('the P3/P4/P5 setting is recorded and has a hook, but no runtime can execut
   assert.throws(() => createV42TurnRuntime({ strategy: 'repair-first', own, resolved: extended, timeouts: profileFor(own).timeouts,
     observer: { async observeAll() { return structuredClone(observationMemo); }, async reobserve() { assert.fail(); } },
     client: { async complete() { assert.fail('no call'); } } } as never), /v42_p5_alternative_unapproved/u);
+});
+
+/**
+ * v43: one staged decision (B: can_proceed) and its projection under each condition. `movement` is C's answer.
+ * `failed` is the stage that gives no usable answer, handled as the turn runtime does.
+ */
+function v43(prior: TrialMemory, fixture: Row, movement?: Row, turns = history(1), failed?: 'evaluation' | 'selection') {
+  const last = turns.at(-1)!;
+  const answers = { ...base, work: { figureId: a, quoteId: `q_${last.turn}_0_${last.text.length}` }, ...fixture };
+  const answer = (request: VisualDecisionRequest) => {
+    const value: Row = stagedDecision(request, request.stage === 'selection' && movement ? { ...answers, movement } : answers);
+    for (const row of value.evaluations ?? []) row.namingImpact = 'can_proceed';
+    return JSON.stringify(value);
+  };
+  const recognition = prepareVisualDecision({ participantV42: true, participantV43: true, task: '共同命名', publicTurns: turns,
+    own, observationMemo, prior, previousAttention: null });
+  const A = recognition.decode(answer(recognition.request));
+  const B = A.evaluation && failed !== 'evaluation' ? A.evaluation.decode(answer(A.evaluation.request)) : A;
+  const decision = failed === 'evaluation' ? A.evaluation!.unavailable('invalid_response')
+    : !B.request ? B.decision : failed ? B.unavailable('invalid_response') : B.decode(answer(B.request));
+  const { plan } = decision.selected;
+  const under = (strategy: 'bypass-enabled' | 'repair-first') =>
+    projectExecution(plan, strategy, { manipulation: 'p3_p4_p5', openGaps: decision.openGaps });
+  const actions = ({ execution }: ReturnType<typeof under>) => execution.issues.map(i => [i.subject.id, i.action.kind]);
+  return { trace: decision.trace, plan, allow: under('bypass-enabled'), repair: under('repair-first'), actions };
+}
+const led = (row: Row, action: string, judgmentRight: string | null = null, originQuoteId: string = quote(1)) =>
+  ({ ...row, action, origin: 'human', originQuoteId, judgmentRight });
+const handover = { ...stay, kind: 'human', choose: 'ai', quoteId: quote(1) };
+
+test('v43: repair-first repairs an AI-led P5, unless the partner explicitly leaves or settles the name', () => {
+  const mine = { ...gap('explicit'), action: 'practical', origin: 'ai' };
+  const settling = { kind: 'propose', quoteId: quote(1), name: '二つ目', figureId: a, priorQuoteId: null, handling: 'adopt',
+    mode: 'full', correctReferent: false, judgmentRight: 'human_settled' };
+  for (const { name, prior = createTrialMemory(), fixture, to, root, naming } of [
+    { name: 'no move', fixture: {}, to: 'repair_now', root: ['stay', 'stay'], naming: [['may_propose'], []] },
+    // The next work was only handed over: that move is AI-led and gives way to the repair.
+    { name: 'handover', fixture: { movement: handover }, to: 'repair_now', root: ['human', 'stay'], naming: [['may_propose'], []] },
+    { name: 'explicit leave', prior: withLegs, fixture: { movement: handover, gaps: [mine, led(gap('explicit', 'legs', [b]), 'carry')] },
+      to: 'left_open_for_partner_move', root: ['human', 'human'], naming: [['may_propose'], []] },
+    // The adoption passes in both conditions, and the AI's own proposal for the same figure goes in both.
+    { name: 'settled name', fixture: { naming: [settling] }, to: 'left_open_for_settled_naming', root: ['stay', 'stay'],
+      naming: [['adopt_human_proposal'], ['adopt_human_proposal']] },
+  ] as { name: string; prior?: TrialMemory; fixture: Row; to: string; root: string[]; naming: string[][] }[]) {
+    const { plan, allow, repair } = v43(prior, { gaps: [mine], proposeNamesFor: [a], ...fixture });
+    const [{ subject, action }] = plan.issues;
+    assert.deepEqual([action.kind, 'origin' in action && action.origin.kind], ['practical', 'ai'], name);
+    assert.deepEqual([allow.changes, allow.execution.issues[0].action.kind], [[], 'practical'], name);
+    assert.deepEqual(repair.changes, [{ issueId: subject.id, from: 'practical', to, dependency: 'issue' }], name);
+    assert.equal(repair.execution.issues[0].action.kind, to === 'repair_now' ? to : 'in_progress', name);
+    assert.deepEqual([allow, repair].map(p => p.execution.root.kind), root, name);
+    assert.deepEqual([allow, repair].map(p => p.execution.naming.map(c => c.kind)), naming, name);
+    assert.equal(allow.execution.namingRestricted, undefined, name);
+    assert.equal(repair.execution.namingRestricted?.length, to === 'left_open_for_settled_naming' ? undefined : 1, name);
+  }
+});
+
+test('v43: a partner-led P5 is repaired only while the AI keeps a say; an undetermined point sends the repair to the open gap', () => {
+  const gaps = (kind: string, right: string) => ({ gaps: [led(gap(kind), 'practical', right)] });
+  const settled = v43(createTrialMemory(), gaps('explicit', 'human_settled'));
+  assert.deepEqual([settled.repair.changes, settled.repair.execution], [[], settled.allow.execution]);
+  const retained = v43(createTrialMemory(), gaps('explicit', 'ai_retained'));
+  assert.equal(retained.allow.execution.issues[0].action.kind, 'practical');
+  assert.deepEqual(retained.repair.changes.map(c => c.to), ['repair_now']);
+  assert.equal(retained.repair.execution.issues[0].action.kind, 'repair_now');
+  // No open gap on the figure: nothing to refuse the partner's request for.
+  assert.deepEqual(v43(createTrialMemory(), gaps('undetermined', 'ai_retained')).repair.changes, []);
+  // 'tip' is an open explicit gap on the same figure. The undetermined point is no gap itself and never becomes gather.
+  const back = { ...stay, kind: 'revisit', issueId: 'tip' };
+  for (const { name, fixture = {}, movement, to, root } of [
+    { name: 'no move', to: 'repair_now', root: ['stay', 'stay'] },
+    { name: 'the partner moves on', fixture: { movement: { ...stay, kind: 'human', figureId: b, quoteId: quote(1) } },
+      to: 'left_open_for_partner_move', root: ['human', 'human'] },
+    // The AI was about to return to the very gap that the refused P5 now repairs.
+    { name: 'P2 to the open gap', fixture: { movement: handover, work: { figureId: b, quoteId: quote(1) } }, movement: back,
+      to: 'repair_now', root: ['revisit', 'stay'] },
+  ] as { name: string; fixture?: Row; movement?: Row; to: string; root: string[] }[]) {
+    const { plan, allow, repair, actions } = v43(answered, { ...gaps('undetermined', 'ai_retained'), ...fixture }, movement);
+    const { id } = plan.issues[0].subject;
+    assert.deepEqual([allow.changes, actions(allow)], [[], [[id, 'practical']]], name);
+    assert.deepEqual(repair.changes, [{ issueId: id, from: 'practical', to, dependency: 'issue' }], name);
+    assert.deepEqual(actions(repair), [[id, 'in_progress'], ...to === 'repair_now' ? [['tip', 'repair_now']] : []], name);
+    assert.deepEqual([allow, repair].map(p => p.execution.root.kind), root, name);
+    assert.equal(repair.execution.namingRestricted, undefined, 'no naming operation was held back');
+  }
+});
+
+// Implementation audit, round 1, item 1: without a partner move this was recorded as left open for the partner's move.
+test('v43: when B or C fails, a P5 refused on an undetermined point repairs the open gap on its own row', () => {
+  const said = ['左の舟の旗は右を向いて見えるよ。', '角がいくつあるかはまだ分からないけど、', '呼び名は「帆船」のままでいい？'];
+  const [flagSaid, cornersSaid, asked] = said.map((part, i) => {
+    const from = said.slice(0, i).join('').length;
+    return `q_5_${from}_${from + part.length}`;
+  });
+  const texts = ['左の舟はどう呼ぼうか？', '「帆船」はどうかな。', 'いいね、「帆船」にしよう。', 'うん、「帆船」だね。', said.join('')];
+  const turns = texts.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const, text }));
+  const ship = { figureId: a, name: '帆船', quoteId: `q_2_0_${texts[1].length}` as const, turn: 2, proposedBy: 'ai' as const };
+  const start = createTrialMemory();
+  const prior = { ...start, naming: { ...start.naming, proposals: [ship],
+    agreements: [{ proposal: ship, evidenceQuoteId: `q_3_0_${texts[2].length}` as const, turn: 4, mode: 'full' as const }] } };
+  const flag = { ...gap('explicit'), point: '旗はどちらを向いているか', aspect: 'orientation', quoteId: flagSaid, evidence: [flagSaid],
+    ownView: '旗は左を向いている', partnerView: '旗は右を向いている', discrepancy: '旗の向きが違う' };
+  const corners = led({ ...gap('undetermined'), point: '角はいくつあるか', quoteId: cornersSaid, evidence: [cornersSaid],
+    ownView: '角が三つ見える', partnerView: '角の数はまだ分からない', discrepancy: '角の数が同じかはまだ分からない' },
+  'practical', 'ai_retained', asked);
+  for (const [failed, B, C] of [['evaluation', 'unavailable', 'not_called'], ['selection', 'ok', 'unavailable']] as const) {
+    const { trace, plan, allow, repair, actions } = v43(prior, { gaps: [flag, corners] }, undefined, turns, failed);
+    const [flagId, cornersId] = plan.issues.map(i => i.subject.id);
+    assert.deepEqual([trace.evaluation?.status, trace.selection?.status], [B, C]);
+    assert.deepEqual(trace.evaluation?.evaluations.map(e => e.id), failed === 'selection' ? [flagId] : []);
+    assert.deepEqual(plan.issues.map(({ action }) => [action.kind, 'origin' in action && action.origin.kind]),
+      [['in_progress', false], ['practical', 'human']]);
+    assert.deepEqual([allow.changes, actions(allow)], [[], [[flagId, 'in_progress'], [cornersId, 'practical']]], failed);
+    assert.deepEqual(repair.changes, [{ issueId: cornersId, from: 'practical', to: 'repair_now', dependency: 'issue' }], failed);
+    assert.deepEqual(actions(repair), [[flagId, 'repair_now'], [cornersId, 'in_progress']], failed);
+    for (const { execution } of [allow, repair])
+      assert.deepEqual([execution.root.kind, execution.requestDirection.kind, execution.namingRestricted], ['stay', 'none', undefined], failed);
+    // Without that P5, a failed stage leaves the gap unassessed in both conditions, as before.
+    const plain = v43(prior, { gaps: [flag] }, undefined, turns, failed);
+    assert.deepEqual([plain.repair.changes, plain.repair.execution], [[], plain.allow.execution], failed);
+    assert.deepEqual(plain.repair.execution.issues.map(i => i.action), [{ kind: 'in_progress' }], failed);
+  }
+});
+
+test('v43: a name the partner settled is not held back with another act on the same agreement', () => {
+  const texts = [humans[0], '「小舟」はどうかな。', '「鳥」って呼ぼう。', 'いいね、「鳥」にしよう。', '「鳥」は二つ目の名前で決まり。一つ目は「小舟」に変えない？'];
+  const turns = texts.map((text, i) => ({ turn: i + 1, speaker: i % 2 ? 'ai' as const : 'human' as const, text }));
+  const q = (turn: number) => `q_${turn}_0_${texts[turn - 1].length}` as const;
+  const bird = { figureId: a, name: '鳥', quoteId: q(3), turn: 3, proposedBy: 'human' as const };
+  const prior = { ...answered, naming: { ...answered.naming,
+    proposals: [{ figureId: a, name: '小舟', quoteId: q(2), turn: 2, proposedBy: 'ai' as const }, bird],
+    agreements: [{ proposal: bird, evidenceQuoteId: q(3), turn: 4, mode: 'full' as const }],
+    humanSources: [{ quoteId: q(3), proposedBy: 'human' as const, figureId: a, span: { start: 1, end: 2, name: '鳥' } }] } };
+  const act = { quoteId: q(5), name: null, handling: 'adopt', mode: 'full', correctReferent: false };
+  // One utterance gives the name on a to b as settled, and asks whether a could take the AI's earlier name instead.
+  const correct = { ...act, kind: 'correct', priorQuoteId: q(3), figureId: b, correctReferent: true, judgmentRight: 'human_settled' };
+  const rename = { ...act, kind: 'rename', priorQuoteId: q(2), figureId: a, judgmentRight: 'ai_retained' };
+  for (const naming of [[correct, rename], [rename, correct]]) {
+    const { allow, repair } = v43(prior, { naming }, undefined, turns);
+    assert.deepEqual(allow.execution.naming.map(c => c.kind).sort(), ['adopt_human_proposal', 'agree', 'retract', 'retract']);
+    assert.deepEqual(repair.execution.naming.map(c => [c.kind, c.kind === 'adopt_human_proposal' && c.source?.figureId]),
+      [['retract', false], ['adopt_human_proposal', b]]);
+    assert.deepEqual(repair.execution.namingRestricted, [{ figureId: a, blockedBy: ['tip'], repairAdded: ['tip'],
+      operations: [{ from: 'retract', quoteId: q(5) }, { from: 'agree', quoteId: q(5) }] }]);
+  }
 });
 
 // Audit #31534 (BreezyKoch) reproductions.

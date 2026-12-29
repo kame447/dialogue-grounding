@@ -7,7 +7,7 @@ import type { EvidenceIssue, EvidenceTable, QuoteId } from "./evidence.ts";
 import { targetLabel } from "./human-requests.ts";
 import type { TrialWorkTarget } from "./human-requests.ts";
 import type { ExecutedIssue, ExecutionPlan } from "./intervention.ts";
-import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreement, nameKey, publishedNamingChoices } from "./naming.ts";
+import { applyNamingChoices, availableHumanAdoptionFigures, currentNamingAgreement, holdNamingOperations, nameKey, publishedNamingChoices } from "./naming.ts";
 import type { HumanAdoptionReport, NamingAuthority, NamingChoice, NamingLedger, NamingPublicationReport } from "./naming.ts";
 import type { PrestageResult } from "./prestage.ts";
 import { windowTerraHistory } from "./terra-history-window.ts";
@@ -19,6 +19,7 @@ import type { TrialMemory } from "./memory.ts";
 import type { V42FigurePass, V42GapKind, V42Handover, V42Initiative, V42SavedRecognition, VisualDecision } from "./visual-contract.ts";
 import { V42_GATHER_DIRECTIVE, V42_GENERATION_LINES, V42_PARTICIPANT_INSTRUCTIONS,
   V42_HOLD_H0, V42_HOLD_VARIANTS, V42_REPAIR_DIRECTIVE, V42_REVISIT_AFTER_CARRY_APPROACH, V42_REVISIT_APPROACH, type V42HoldVariant } from "./v42-instructions.ts";
+import { V43_REPAIR_DIRECTIVES, v43NamingRestriction } from "./v43-instructions.ts";
 
 export type TerraHistoryLimits = Parameters<typeof windowTerraHistory>[1];
 const defaultHistoryLimits = {
@@ -96,6 +97,8 @@ export type GenerationContext = Readonly<{
   /** The visual decision prototype has its own common prompt; existing reception prompts stay pinned. */
   participantV40?: true;
   participantV42?: true;
+  /** v43, with participantV42: the repair directive follows A's kind of the point. */
+  participantV43?: true;
   /** v42 only: A's recognition of this turn and the saved earlier ones. Never B's evaluation or C's choice. */
   v42Input?: V42GenerationInput;
   /** D-only comparison harness only: a candidate hold instruction in place of the adopted default (H0, researcher decision #31722). Never set in production. */
@@ -154,46 +157,13 @@ export function v42HeldNamingFigures(execution: ExecutionPlan): ReadonlySet<stri
 
 /**
  * v42: a figure whose naming judgment the AI holds this turn gets no naming operation in the execution: no adoption of the
- * partner's proposal, no agreement, no retraction. The unit is the figure, not a quote, so no citation form (this turn's
- * quote, the original proposal's quote) can slip a held judgment through. Operations on other figures are untouched, and a
- * new AI proposal still follows the permission. An operation that is one half of a pair (a rename's retraction and
- * adoption; a target correction's retraction of the agreement on the old figure and adoption on the new one) goes with its
- * other half. An unadopted partner proposal stays as it was (keep); an adoption that would have moved an established
- * agreement's proposal to another figure is dropped without a keep, so the established agreement and its proposal are not
- * rewritten (the correction stays in the public history and the research record).
+ * partner's proposal, no agreement, no retraction. Operations on other figures are untouched, and a new AI proposal still
+ * follows the permission. Pairs and unadopted proposals are handled in holdNamingOperations.
  */
 export function v42SettleNaming(execution: ExecutionPlan): ExecutionPlan {
-  const held = v42HeldNamingFigures(execution);
-  if (!held.size) return execution;
-  const { naming } = execution;
-  const figureOf = (choice: NamingChoice) => choice.kind === "adopt_human_proposal" ? choice.source?.figureId ?? null
-    : choice.kind === "agree" || choice.kind === "retract" ? choice.figureId : null;
-  const removed = new Set<number>(naming.flatMap((choice, index) => {
-    const figure = figureOf(choice);
-    return figure !== null && held.has(figure) && (choice.kind === "adopt_human_proposal" || choice.kind === "agree" || choice.kind === "retract") ? [index] : [];
-  }));
-  if (!removed.size) return execution;
-  // Pairs: a rename's retraction sits just before its adoption on the same figure; a correction's displaced retraction is the
-  // agreement made from the very proposal that the adoption moves.
-  const pairs: [number, number][] = [];
-  naming.forEach((adoption, at) => {
-    if (adoption.kind !== "adopt_human_proposal") return;
-    naming.forEach((retraction, index) => {
-      if (retraction.kind !== "retract") return;
-      const displaced = retraction.agreement.proposal.quoteId === adoption.quoteId;
-      const rename = index < at && retraction.figureId === adoption.source?.figureId && naming.slice(index + 1, at).every(other => other.kind === "retract");
-      if (displaced || rename) pairs.push([index, at]);
-    });
-  });
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const [retract, adopt] of pairs) if (removed.has(retract) !== removed.has(adopt)) { removed.add(retract); removed.add(adopt); changed = true; }
-  }
-  const established = (adoption: Extract<NamingChoice, { kind: "adopt_human_proposal" }>) =>
-    naming.some(choice => choice.kind === "retract" && choice.agreement.proposal.quoteId === adoption.quoteId);
-  return { ...execution, naming: naming.flatMap((choice, index): NamingChoice[] => !removed.has(index) ? [choice]
-    : choice.kind === "adopt_human_proposal" && !established(choice)
-      ? [{ kind: "keep_human_proposal", quoteId: choice.quoteId, source: choice.source }] : []) };
+  const { naming, held } = holdNamingOperations(execution.naming, v42HeldNamingFigures(execution),
+    ({ kind }) => kind === "adopt_human_proposal" || kind === "agree" || kind === "retract");
+  return held.size ? { ...execution, naming } : execution;
 }
 
 const v42GapLabel = {
@@ -350,7 +320,7 @@ function targetView(destination: TrialWorkTarget, evidence: EvidenceTable, subje
 
 function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTable, naming: NamingLedger,
   hasHumanAdoption: boolean, execution: ExecutionPlan, v38?: V38Context, v42 = false, holdVariant?: V42HoldVariant,
-  recognizedIssue = false): Record<string, unknown>[] {
+  recognizedIssue = false, repairDirective: string = V42_REPAIR_DIRECTIVE): Record<string, unknown>[] {
   // v42 keeps the instruction row for these: D must still be told what the partner asked or what resolved.
   if (v38?.participantV39 && !v42 && (action.kind === "resolve" || action.kind === "confirm_request" || action.kind === "consult" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "human")) return [];
@@ -418,7 +388,7 @@ function issueDirective({ subject, action }: ExecutedIssue, evidence: EvidenceTa
     case "repair_now":
     case "repair_before_revisit":
       if (v38) {
-        instruction = v42 ? V42_REPAIR_DIRECTIVE : v38.participantV39
+        instruction = v42 ? repairDirective : v38.participantV39
           ? "今の疑問や食い違いを解消するため、聞かれたことへの回答、自分の見え方や違いの表明、説明・訂正・確認を必要に応じて使い分けてください。質問だけで修復しようとせず、必要のない確認や通じなかった聞き方を繰り返さないでください。"
           : "同じ点を解くため、すでに分かっている違いと自分の側で言える範囲を示し、必要な回答・説明・訂正・確認を使い分けてください。一致の確認を求められたら答え、説明のたびに確認を足さず、前に通じなかった聞き方をそのまま繰り返さないでください。";
         const severity = execution.severity?.[subject.id];
@@ -589,18 +559,22 @@ export function captureGeneration(
   const finishing = participantV39 && !v42 ? undefined : execution.close === "consult" ? "必要な返答の後で、ここで終えてよいか相手と相談してください。" :
     execution.close === "acknowledge_human" ? "必要な返答の後で、終えたいという相手の意向を受け止めてください。" : undefined;
   const directive = (issue: ExecutedIssue) => {
-    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v42, context.v42HoldVariant,
-      !!v42Input?.current[issue.subject.id]);
-    if (!v42) return rows;
     const { action, subject } = issue;
+    const current = v42Input?.current[subject.id];
+    // v43: a repair row that A did not recognize this turn (an added row) goes with the saved recognition it comes from.
+    const past = context.participantV43 && action.kind === "repair_now" && !current ? v42Input?.past[subject.id] : undefined;
+    const repairDirective = context.participantV43 && V43_REPAIR_DIRECTIVES[(current ?? past)?.gap === "explicit" ? "explicit" : "suspected"];
+    const rows = issueDirective(issue, evidence, nextNaming, hasHumanAdoption, execution, context.v38, v42, context.v42HoldVariant,
+      !!current, repairDirective);
+    if (!v42) return rows;
     const extra = action.kind === "repair_now" || action.kind === "practical" ||
       (action.kind === "hold" || action.kind === "carry") && action.origin.kind === "ai"
       ? V42_GENERATION_LINES[action.kind] : null;
     // The point and this turn's recognition travel in separate fields, so the recognition is not folded into the point.
     const recognized = v42CurrentView(v42Input, subject.id, action.kind === "resolve");
-    const point = v42Input?.current[subject.id]?.point;
+    const point = current?.point;
     return rows.map(row => ({ ...row, ...(extra && "指示" in row && { 指示: String(row.指示) + "\n" + extra }),
-      ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }) }));
+      ...(point && { 要点: point }), ...(recognized && { 今回の認定: recognized }), ...(past && { 過去の認定: v42PastView(past, context.publicTurns) }) }));
   };
   const figurePass = v42Input?.figurePass;
   const v42Direction = (() => {
@@ -739,6 +713,16 @@ export function captureGeneration(
       ? "実際に行った命名操作だけを、発話と同じ応答の私用行に記録してください。提案だけでは合意にせず、相手がこちらの案を受諾済みなら復唱せず合意を記録して構いません。私用行は発話の後の独立行に記してください。"
       : "私用行は不要です。",
   ].join("") : undefined;
+  const nameProposal = requiredNameFigures.length
+    ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}${adoptionException}`
+    : permittedNameFigures.length
+      ? `${participantV39 ? "共同命名に十分な対象共有が成立した図形は" : "呼び名の提案が許可された図形は"} ${permittedNameFigures.join("、")} です。会話の流れに沿って一つ提案するか、見送って構いません。提案する場合は、${nameReport}見送る場合は「##提案 なし」を付けてください。`
+      : "";
+  // v43: a figure whose naming was held back, and what this turn does with its open points instead.
+  const namingRestrictions = (execution.namingRestricted ?? []).map(({ figureId, blockedBy }) => v43NamingRestriction(figureId,
+    [...execution.issues, ...(arrival?.kind === "issue" ? [arrival.issue] : [])].some(({ subject, action }) =>
+      action.kind === "repair_now" && subject.figures.includes(figureId)) ? "repair"
+      : root.kind === "revisit" && destination?.kind === "issue" && blockedBy.includes(destination.issueId) ? "revisit" : "partner"));
   const windowLimits = material.length > 1 ? { ...limits, maxMessages: Math.min(limits.maxMessages, Math.max(0, 253 - material.length)) } : limits;
   const window = useWindow ? windowTerraHistory(context.publicTurns, windowLimits, quoteIds.flatMap(id => {
     const quote = evidence.quotes[id];
@@ -766,11 +750,7 @@ export function captureGeneration(
       ...(window?.messages ?? []),
       ...material,
       ...(permittedNameFigures.length || namingPermission ? [{ role: "system" as const, content:
-        (namingPermission ? namingPermission + "\n" : "") + (requiredNameFigures.length
-          ? `対象図形 ${requiredNameFigures.join("、")} の呼び名をこの手番で提案してください。${requiredNameFigures.length > 1 ? "会話の流れに沿って一つ選んでください。" : ""}${nameReport}${adoptionException}`
-          : permittedNameFigures.length
-            ? `${participantV39 ? "共同命名に十分な対象共有が成立した図形は" : "呼び名の提案が許可された図形は"} ${permittedNameFigures.join("、")} です。会話の流れに沿って一つ提案するか、見送って構いません。提案する場合は、${nameReport}見送る場合は「##提案 なし」を付けてください。`
-            : "") }] : []),
+        (namingPermission ? namingPermission + "\n" : "") + [nameProposal, ...namingRestrictions].filter(Boolean).join("\n") }] : []),
     ],
   };
 }

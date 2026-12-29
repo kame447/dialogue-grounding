@@ -2,9 +2,10 @@
 // under its existing nodejs_compat flag (also used by the stimulus generator).
 import { V39_PARTICIPANT_PROFILE } from '../jev-strategy-trial/v39-contract.ts';
 import type { V39Pin } from '../jev-strategy-trial/v39-contract.ts';
-import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE } from '../jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE, V43_PARTICIPANT_PROFILE } from '../jev-strategy-trial/visual-contract.ts';
 import type { V40Pin } from '../jev-strategy-trial/v40-profile.ts';
 import type { V42Pin } from '../jev-strategy-trial/v42-profile.ts';
+import type { V43Pin } from '../jev-strategy-trial/v43-profile.ts';
 import { isOpeningMode } from './opening-mode.ts';
 import { preparedTrialObservation, validatePreparedTrialObservation } from './prepared-observations.ts';
 import { validateObservationMemo } from '../observation/observe.ts';
@@ -167,6 +168,11 @@ export function assignmentV42Pin(a: BaseAssignment): V42Pin | undefined {
   if (a.source.kind !== 'reception_plan_v3' || !a.source.plan.v42Pin) throw new Error('missing_v42_pin');
   return { ...a.source.plan.v42Pin };
 }
+export function assignmentV43Pin(a: BaseAssignment): V43Pin | undefined {
+  if (assignmentParticipantDialogueProfile(a) !== V43_PARTICIPANT_PROFILE) return undefined;
+  if (a.source.kind !== 'reception_plan_v3' || !a.source.plan.v43Pin) throw new Error('missing_v43_pin');
+  return { ...a.source.plan.v43Pin };
+}
 export function assignmentTerraServiceTierPolicy(a: BaseAssignment) {
   return a.source.kind === 'reception_plan_v2' || a.source.kind === 'reception_plan_v3'
     ? a.source.plan.terraServiceTierPolicy : undefined;
@@ -262,9 +268,12 @@ export function validateBoundBaseRecord(record: unknown, assignment: unknown): v
     const v42Pin = assignmentV42Pin(a);
     if (v42Pin && (options.profileSha256 !== v42Pin.profileSha256 ||
         data(r.v42Snapshot, ['version', 'profileSha256']).profileSha256 !== v42Pin.profileSha256)) throw new Error('v42_pin');
+    const v43Pin = assignmentV43Pin(a);
+    if (v43Pin && (options.profileSha256 !== v43Pin.profileSha256 ||
+        data(r.v43Snapshot, ['version', 'profileSha256']).profileSha256 !== v43Pin.profileSha256)) throw new Error('v43_pin');
     if (v40Pin && Object.hasOwn(r, 'v39Snapshot') || v39Pin && Object.hasOwn(r, 'v40Snapshot') ||
-        v42Pin && (Object.hasOwn(r, 'v39Snapshot') || Object.hasOwn(r, 'v40Snapshot')) ||
-        !v42Pin && Object.hasOwn(r, 'v42Snapshot')) throw new Error('visual_profile_boundary');
+        (v42Pin || v43Pin) && (Object.hasOwn(r, 'v39Snapshot') || Object.hasOwn(r, 'v40Snapshot')) ||
+        !v42Pin && Object.hasOwn(r, 'v42Snapshot') || !v43Pin && Object.hasOwn(r, 'v43Snapshot')) throw new Error('visual_profile_boundary');
     const postGenerationCheck = plan?.postGenerationCheck;
     if (postGenerationCheck === undefined ? Object.hasOwn(options, 'postGenerationCheck')
       : options.postGenerationCheck !== postGenerationCheck) throw new Error('post_generation_check');
