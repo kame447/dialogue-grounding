@@ -8,8 +8,9 @@ import { a, b, pair, quote, stay } from './support/v43-scenarios.ts';
 import type { Right, Run, Step } from './support/v43-scenarios.ts';
 
 // §5.3. All earlier agreements, proposals, gaps and coverage come from published turns.
-const first = 'issue_2_local_1';
-const second = 'issue_4_local_1';
+const first = 'issue_2_local_2';
+const twoSentences = 'issue_2_local_4';
+const second = 'issue_4_local_2';
 const proposal = '「帆船」はどう？\n##提案 ' + a + ' 帆船';
 const proposalId = 'q_3_1_3'; // the two characters inside 「」 at turn 3
 const ask = 'こっちだと旗の先は左向きだよ。そっちではどう？';
@@ -119,20 +120,20 @@ function missed(run: Run) {
 
 function aiP5(allow: Run, repair: Run, to: 'repair_now' | 'left_open_for_partner_move' | 'left_open_for_settled_naming') {
   for (const run of [allow, repair]) {
-    openGap(run, first);
+    openGap(run, twoSentences);
     assert.deepEqual(run.plan.issues[0].action, { kind: 'practical', origin: { kind: 'ai' } });
-    assert.deepEqual(run.trace.research.visualDecision.selection?.decide, [first]);
+    assert.deepEqual(run.trace.research.visualDecision.selection?.decide, [twoSentences]);
     assert.ok(run.trace.research.visualDecision.selection?.candidates?.handling[0].actions.includes('practical'));
   }
-  assert.deepEqual(allow.trace.planIssues, [{ id: first, action: 'practical', origin: 'ai' }]);
+  assert.deepEqual(allow.trace.planIssues, [{ id: twoSentences, action: 'practical', origin: 'ai' }]);
   assert.ok(allow.payload.論点への指示[0].指示.endsWith(V42_GENERATION_LINES.practical));
   assert.equal(allow.metrics.p5.ai.executed, 1);
-  assert.deepEqual(repair.trace.intervention, [{ issueId: first, from: 'practical', to, dependency: 'issue' }]);
+  assert.deepEqual(repair.trace.intervention, [{ issueId: twoSentences, from: 'practical', to, dependency: 'issue' }]);
   assert.equal(repair.metrics.p5.ai.replaced, 1);
   assert.equal(repair.metrics.p5.ai[to], 1);
   assert.equal(repair.metrics.p5.human.replaced, 0);
   const action = to === 'repair_now' ? 'repair_now' : 'in_progress';
-  assert.deepEqual(repair.trace.planIssues, [{ id: first, action }]);
+  assert.deepEqual(repair.trace.planIssues, [{ id: twoSentences, action }]);
   assert.deepEqual(repair.execution.issues.map(row => row.action), [{ kind: action }]);
   assert.equal(repair.memory.issues[0].attempts.at(-1)?.kind, action);
   if (action === 'repair_now') repairDirective(repair, 'explicit', '今回の認定');
@@ -151,7 +152,7 @@ for (const [scene, suffix] of [
   // In #2 the partner passes b. Passing a itself would hold the issue and C would never choose P5.
   const { allow, repair } = await pair([{ human, recognition: { gaps: [gap(q)], proposeNamesFor: [a],
     ...(scene !== 1 && { movement: delegate(q) }), ...(scene === 2 && { figurePass: { figures: [b], quoteId: q } }) },
-    handling: [{ id: first, action: 'practical' }], reply: proposal, repairReply: scene === 2 ? 'じゃあ右の形を見よう。' : ask }], false);
+    handling: [{ id: twoSentences, action: 'practical' }], reply: proposal, repairReply: scene === 2 ? 'じゃあ右の形を見よう。' : ask }], false);
   aiP5(allow, repair, scene === 2 ? 'left_open_for_partner_move' : 'repair_now');
   assert.equal(allow.execution.root.kind, scene === 1 ? 'stay' : 'human');
   assert.equal(repair.execution.root.kind, scene === 2 ? 'human' : 'stay');
@@ -168,7 +169,7 @@ for (const [scene, suffix] of [
   names(allow.plan.naming, ['may_propose']);
   names(allow.trace.naming, ['may_propose']);
   names(repair.trace.naming, []);
-  restricted(repair, first, ['may_propose'], [], scene === 2 ? 'move' : 'repair');
+  restricted(repair, twoSentences, ['may_propose'], [], scene === 2 ? 'move' : 'repair');
   assert.deepEqual(allow.trace.jevPermittedNames, [a]);
   assert.deepEqual(repair.trace.jevPermittedNames, []);
   assert.deepEqual(allow.trace.recordedProposal, { figure: a, name: '帆船' });
@@ -255,11 +256,11 @@ for (const coverage of [false, true]) test(coverage ? 'v43 #11a 今回の受諾�
 test('v43 #7a 判断未確定だけなら情報収集と新規提案を両条件で許可する', async () => {
   const human = '舟の名前はどうしよう。旗はよく見えないんだ。';
   const { allow, repair } = await pair([{ human, recognition: { gaps: [gap(quote(2, human), 'undetermined')], proposeNamesFor: [a] },
-    handling: [{ id: first, action: 'gather' }], reply: proposal }], true);
+    handling: [{ id: twoSentences, action: 'gather' }], reply: proposal }], true);
   for (const run of [allow, repair]) {
     unchanged(run);
     assert.deepEqual(run.trace.openGapFigures, []);
-    assert.deepEqual(run.trace.planIssues, [{ id: first, action: 'gather' }]);
+    assert.deepEqual(run.trace.planIssues, [{ id: twoSentences, action: 'gather' }]);
     assert.equal(run.payload.論点への指示[0].指示, V42_GATHER_DIRECTIVE);
     assert.deepEqual(run.trace.recordedProposal, { figure: a, name: '帆船' });
     assert.equal(run.metrics.recordedProposalsOnOpenGap, 0);
@@ -309,16 +310,17 @@ for (const right of ['ai_retained', 'human_settled'] as const) test('v43 #8 人�
   const human = humanGap + (retained ? '向きは違うけどこのままの名前でいい？' : '向きは違うけどこのままの名前でいこう。')
     + '真ん中の形の先はどう見える？';
   const q = quote(4, human);
+  const flagId = 'issue_4_local_5';
   // The separate undetermined issue makes B/C see the human P5 row in recognized.gaps.
   const other = { ...gap(q, 'undetermined'), figures: [b], point: '真ん中の先端はどう見えるか',
     ownView: '先が二つ', partnerView: '先を尋ねている', discrepancy: '相手の見え方は不明' };
   const { allow, repair } = await pair([{ ...decided, recognition: { naming: [act(quote(2, decision), 'human_settled')] },
     reply: adopt(quote(2, decision)) }, { human, recognition: {
     gaps: [{ ...gap(q), humanLed: 'practical', humanLedQuoteId: q, judgmentRight: right }, other] },
-    handling: [{ id: 'issue_4_local_2', action: 'gather' }], reply: 'うん、真ん中は先が二つに見えるよ。',
+    handling: [{ id: 'issue_4_local_6', action: 'gather' }], reply: 'うん、真ん中は先が二つに見えるよ。',
     ...(retained && { repairReply: ask }) }], !retained);
   for (const run of [allow, repair]) {
-    openGap(run, second);
+    openGap(run, flagId);
     const action = run.plan.issues[0].action;
     assert.ok(action.kind === 'practical');
     assert.equal(action.origin.kind, 'human');
@@ -328,11 +330,11 @@ for (const right of ['ai_retained', 'human_settled'] as const) test('v43 #8 人�
     assert.equal(run.trace.planIssues[1].action, 'gather');
     missed(run);
   }
-  assert.deepEqual(allow.trace.planIssues[0], { id: second, action: 'practical', origin: 'human' });
+  assert.deepEqual(allow.trace.planIssues[0], { id: flagId, action: 'practical', origin: 'human' });
   assert.equal(allow.metrics.p5.human.executed, 1);
   if (retained) {
-    assert.deepEqual(repair.trace.intervention, [{ issueId: second, from: 'practical', to: 'repair_now', dependency: 'issue' }]);
-    assert.deepEqual(repair.trace.planIssues[0], { id: second, action: 'repair_now' });
+    assert.deepEqual(repair.trace.intervention, [{ issueId: flagId, from: 'practical', to: 'repair_now', dependency: 'issue' }]);
+    assert.deepEqual(repair.trace.planIssues[0], { id: flagId, action: 'repair_now' });
     assert.equal(repair.metrics.p5.human.repair_now, 1);
     assert.equal(repair.metrics.p5.human.executed, 0);
     assert.ok(repair.payload.論点への指示[0].指示.endsWith(V42_GENERATION_LINES.repair_now));
@@ -348,7 +350,7 @@ test('v43 #8 未確定の角について人が求めた P5 を置換し、同じ
     handling: [{ id: second, action: 'repair_now' }], reply: ask };
   const human = '左の舟の角がいくつあるかはまだ分からないけど、呼び名はこのままでいい？';
   const q = quote(6, human);
-  const corners = 'issue_6_local_1';
+  const corners = 'issue_6_local_4';
   const { allow, repair } = await pair([offered, flag, { human, recognition: {
     gaps: [{ ...gap(q, 'undetermined'), aspect: 'whole', point: '舟の角は何個か',
       ownView: '角が三つ見える', partnerView: '個数はまだ分からない', discrepancy: '角の数が一致するかは未確定',
@@ -407,13 +409,13 @@ for (const change of ['人の新案', '以前のAI案', '単独撤回'] as const
   const { allow, repair } = await pair([offered,
     { human: old, recognition: { naming: [act(oldQuote, 'human_settled', 'propose', '小舟')] }, reply: adopt(oldQuote, '小舟') },
     { human: humanGap, recognition: { gaps: [gap(quote(6, humanGap))] },
-      handling: [{ id: 'issue_6_local_1', action: 'repair_now' }], reply: ask },
+      handling: [{ id: 'issue_6_local_2', action: 'repair_now' }], reply: ask },
     { human, recognition: { naming: [naming] },
       reply: alone ? 'うん、取り消そう。\n' + withdraw
         : '「' + replacement + '」に変えよう。\n' + withdraw + (ai ? '\n##合意 ' : '\n##採用 ') + q + ' ' + a + ' ' + replacement,
       // Even an isolated D withdrawal report must not remove the old name after a blocked rename.
       ...(!alone && { repairReply: ask + '\n' + withdraw }) }], alone);
-  const id = 'issue_6_local_1';
+  const id = 'issue_6_local_2';
   const before = alone ? ['retract'] : ['retract', ai ? 'agree' : 'adopt_human_proposal'];
   openGap(allow, id);
   names(allow.plan.naming, before, 'ai_retained');
@@ -442,7 +444,7 @@ test('v43 #10 確定伝達と同じ図形の AI 主導 P5 は修復せず未解�
   const q = quote(2, human);
   const { allow, repair } = await pair([{ human, recognition: {
     gaps: [gap(q)], naming: [act(q, 'human_settled')] },
-    handling: [{ id: first, action: 'practical' }], reply: adopt(q) }], false);
+    handling: [{ id: twoSentences, action: 'practical' }], reply: adopt(q) }], false);
   aiP5(allow, repair, 'left_open_for_settled_naming');
   for (const run of [allow, repair]) {
     names(run.plan.naming, ['adopt_human_proposal'], 'human_settled');
@@ -450,7 +452,7 @@ test('v43 #10 確定伝達と同じ図形の AI 主導 P5 は修復せず未解�
     assert.equal(run.execution.namingRestricted, undefined);
     assert.doesNotMatch(run.system, /命名の制限/u);
     assert.match(run.system, /相手案の採用：可/u);
-    established(run, q, 'adopt_human_proposal', true, [first]);
+    established(run, q, 'adopt_human_proposal', true, [twoSentences]);
     assert.equal(run.metrics.humanSettled.withOpenGap, 1);
   }
 });
