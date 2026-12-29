@@ -3,6 +3,9 @@ import type { ObservationInput, ObservationMemo } from '../observation/contract.
 import type { Attention } from './attention.ts';
 import type { EvidenceTable, QuoteId } from './evidence.ts';
 import type { TrialMemory } from './memory.ts';
+import type { V43OpenGap } from './intervention.ts';
+import type { JudgmentRight } from './naming.ts';
+import type { SemanticNamingAct } from './naming-v38.ts';
 import type { DecodedPlan } from './plan.ts';
 import type { PrestageResult } from './prestage.ts';
 import type { InputBudgetReport } from './input-budget.ts';
@@ -29,6 +32,20 @@ export const V42_INPUT_POLICY = 'full_public_history_v1';
 /** The research proxy's existing limits (workers/research-ai-proxy/src/index.mjs), less one repair message and a body margin. */
 export const V42_TRANSPORT_LIMITS = Object.freeze({ messages: 256, repairMessages: 1, messageChars: 20_000,
   bodyBytes: 18 * 1024 * 1024 - 64 * 1024 });
+
+/**
+ * v43 runs the v42 stages and paths. Its own parts are A's instructions and output shape, the P5 intervention with its
+ * naming restriction, and D's lines for them. B and C are v42's, so V42_EVALUATION_VERSION and V42_SELECTION_VERSION apply.
+ */
+export const V43_PARTICIPANT_PROFILE = 'participant_dialogue_v43_p5_intervention';
+export const V43_RUNTIME_VERSION = 'dialogue_v43_p5_intervention_v1';
+export const V43_GENERATION_VERSION = 'terra_generation_v43_p5_intervention_v1';
+export const V43_RECOGNITION_VERSION = 'terra_v43_recognition_v1';
+export const V43_PIN_VERSION = 'v43_pin_v1';
+export type StagedRecognitionVersion = typeof V42_RECOGNITION_VERSION | typeof V43_RECOGNITION_VERSION;
+/** The decision came from the staged A, B and C (v42 or v43), not from v40's one call. */
+export const isStagedRecognition = (version: unknown): version is StagedRecognitionVersion =>
+  version === V42_RECOGNITION_VERSION || version === V43_RECOGNITION_VERSION;
 
 export type V42GapKind = 'explicit' | 'suspected' | 'undetermined';
 type Outlook = 'high' | 'medium' | 'low' | 'unknown';
@@ -154,6 +171,8 @@ export type VisualDecisionInput = Readonly<{
   previousDestination?: FigureId;
   /** v42: the figure under joint naming work in earlier published turns, oldest first (P2's intervening work). */
   workHistory?: readonly V42WorkEntry[];
+  /** v43: A's v43 instructions and output shape. B and C receive the same material as in v42. */
+  participantV43?: true;
   /** v40 text budget, excluding the own-side image. v42 has no text budget. The complete memory is never modified. */
   maxChars?: number;
 }>;
@@ -171,7 +190,7 @@ export type VisualDecisionRequest = Readonly<{
   inputFailure?: V42InputFailure;
 }> & Readonly<
   | { version: typeof V40_DECISION_VERSION; stage?: never; inputFailure?: never }
-  | { version: typeof V42_RECOGNITION_VERSION; stage: 'recognition' }
+  | { version: StagedRecognitionVersion; stage: 'recognition' }
   | { version: typeof V42_EVALUATION_VERSION; stage: 'evaluation' }
   | { version: typeof V42_SELECTION_VERSION; stage: 'selection' }
 >;
@@ -190,13 +209,18 @@ export type VisualDecision = Readonly<{
   recognition: PrestageResult;
   selected: DecodedPlan;
   summary: VisualSummary;
+  /** v43 only: the open explicit and suspected issues before the intervention, built without the condition. */
+  openGaps?: readonly V43OpenGap[];
   trace: Readonly<{
     status: 'ok' | 'unavailable';
     inputBudget: InputBudgetReport | null;
     /** These are observed claims and source references, never hidden model reasoning. */
     /** v42 also records `point`: the issue's normalized point (a new issue's own, or the saved one of an existing issue). */
+    /** v43 also records `judgmentRight`: a value on a partner-led P5 (humanLed=practical), otherwise null. */
     gaps: readonly Readonly<{ issueId: string; quoteId: QuoteId; gap?: V42GapKind; point?: string;
-      ownView: string; partnerView: string; discrepancy: string }>[];
+      ownView: string; partnerView: string; discrepancy: string; judgmentRight?: JudgmentRight | null }>[];
+    /** v43 only: A's naming rows in A's order (rejectedNaming refers to these indices), with judgmentRight (null on a withdrawal). */
+    naming?: readonly V43NamingRecognition[];
     rejectedNaming: readonly Readonly<{ index: number; reason: string }>[];
     references: readonly Readonly<{ quoteId: QuoteId; role: 'target' | 'comparison' | 'other'; figures: readonly FigureId[] }>[];
     /** v42 only: A's initiative recognition. */
@@ -211,9 +235,10 @@ export type VisualDecision = Readonly<{
     fallbackReason?: VisualFailure;
   }> & Readonly<
     | { version: typeof V40_DECISION_VERSION; selection?: never; evaluation?: never }
-    | { version: typeof V42_RECOGNITION_VERSION; selection: V42SelectionTrace }
+    | { version: StagedRecognitionVersion; selection: V42SelectionTrace }
   >;
 }>;
+export type V43NamingRecognition = Omit<SemanticNamingAct, 'judgmentRight'> & Readonly<{ judgmentRight: JudgmentRight | null }>;
 /** The original one-call contract has neither a stage tag nor a second decoder. */
 export type PreparedVisualDecision = Readonly<{
   request: Extract<VisualDecisionRequest, { version: typeof V40_DECISION_VERSION }>;
@@ -223,7 +248,7 @@ export type PreparedVisualDecision = Readonly<{
 }>;
 export type V42VisualDecisionRequest = Exclude<VisualDecisionRequest, { version: typeof V40_DECISION_VERSION }>;
 export type V42VisualDecision = VisualDecision & Readonly<{
-  trace: Extract<VisualDecision['trace'], { version: typeof V42_RECOGNITION_VERSION }>;
+  trace: Extract<VisualDecision['trace'], { version: StagedRecognitionVersion }>;
 }>;
 export type V42PreparedVisualDecision = Readonly<{
   request: V42VisualDecisionRequest;

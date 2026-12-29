@@ -4,6 +4,11 @@ import type { EvidenceTable, NamingGround, QuoteId, QuoteRef } from './evidence.
 import type { HumanNameSource, HumanNameLink, RelatedNameDecision } from './naming-v38.ts';
 
 export type NamingAuthority = "jev_permit" | "jev_command";
+/**
+ * v43 (A): whether the decision to settle on this name is still open to the AI too, or the partner conveyed it as settled.
+ * It is research data and the condition's input. It never enters the ledger, a saved recognition, or what B, C and D read.
+ */
+export type JudgmentRight = 'ai_retained' | 'human_settled';
 export type NamingProposal = Readonly<NamingGround & { turn: number; proposedBy: 'ai' | 'human' }>;
 export type HumanAdoptionReport = Readonly<{ figure: FigureId; name: string; quoteId?: QuoteId }>;
 export type NamingPublicationReport = Readonly<{
@@ -35,10 +40,11 @@ export type HumanProposalChoice = Readonly<{
   coverIfAdopted?: readonly { issueId: string; figureId: FigureId }[];
 }> & (
   | Readonly<{ kind: 'keep_human_proposal' | 'drop_human_proposal'; quoteId: QuoteId }>
-  | Readonly<{ kind: 'adopt_human_proposal'; quoteId: QuoteId; mode: AgreementMode }>);
+  | Readonly<{ kind: 'adopt_human_proposal'; quoteId: QuoteId; mode: AgreementMode; judgmentRight?: JudgmentRight }>);
 export type NamingChoice =
   | Readonly<{ kind: 'none' | 'may_propose' | 'propose_now'; figureId: FigureId }>
-  | Readonly<{ kind: 'agree'; figureId: FigureId; proposal: NamingProposal; evidenceQuoteId: QuoteId; mode: AgreementMode }>
+  | Readonly<{ kind: 'agree'; figureId: FigureId; proposal: NamingProposal; evidenceQuoteId: QuoteId; mode: AgreementMode;
+      judgmentRight?: JudgmentRight }>
   | Readonly<{ kind: 'retract'; figureId: FigureId; agreement: NamingAgreement; evidenceQuoteId: QuoteId }>
   | HumanProposalChoice;
 export type NamingMenu = readonly Readonly<{
@@ -66,6 +72,64 @@ export function namingSourceIds(ledger: NamingLedger): readonly QuoteId[] {
     ...(ledger.humanSources?.flatMap(source => [source.quoteId, ...(source.correctedBy ? [source.correctedBy] : []),
       ...(source.corrections?.map(correction => correction.quoteId) ?? [])]) ?? []),
   ])];
+}
+
+/** The figure a naming operation is about. An operation without a figure is never held back per figure. */
+function operationFigure(choice: NamingChoice): FigureId | null {
+  return choice.kind === 'adopt_human_proposal' ? choice.source?.figureId ?? null
+    : choice.kind === 'agree' || choice.kind === 'retract' || choice.kind === 'may_propose' ? choice.figureId : null;
+}
+
+/**
+ * Hold back the naming operations on these figures that `applies` selects. The unit is the figure, not a quote, so no
+ * citation form (this turn's quote, the original proposal's quote) can slip one through. An operation that is one half of a
+ * pair (a rename's retraction and adoption; a target correction's retraction of the agreement on the old figure and
+ * adoption on the new one) goes with its other half. An unadopted partner proposal stays as it was (keep); an adoption that
+ * would have moved an established agreement's proposal to another figure is dropped without a keep, so the established
+ * agreement and its proposal are not rewritten (the correction stays in the public history and the research record).
+ *
+ * `perAct` (v43) also pairs a rename to an earlier AI proposal (retraction and agreement on one figure from one quote), and
+ * pairs an operation only with its own act's retractions, so that a name the partner settled is not held back with another
+ * act that gives up the same agreement. `held` maps the index of each operation to the figure it was held back for.
+ */
+export function holdNamingOperations(naming: readonly NamingChoice[], figures: ReadonlySet<string>,
+  applies: (choice: NamingChoice) => boolean, perAct = false,
+): Readonly<{ naming: readonly NamingChoice[]; held: ReadonlyMap<number, FigureId> }> {
+  const held = new Map<number, FigureId>();
+  naming.forEach((choice, index) => {
+    const figure = operationFigure(choice);
+    if (figure !== null && figures.has(figure) && applies(choice)) held.set(index, figure);
+  });
+  if (!held.size) return { naming, held };
+  const pairs: [number, number][] = [];
+  naming.forEach((settling, at) => {
+    naming.forEach((retraction, index) => {
+      if (retraction.kind !== 'retract') return;
+      // An act puts its retractions just before the operation that settles the name.
+      const own = index < at && naming.slice(index + 1, at).every(other => other.kind === 'retract');
+      if (settling.kind === 'adopt_human_proposal') {
+        // A correction's displaced retraction is the agreement made from the very proposal that the adoption moves.
+        const displaced = retraction.agreement.proposal.quoteId === settling.quoteId && (own || !perAct);
+        const rename = own && retraction.figureId === settling.source?.figureId;
+        if (displaced || rename) pairs.push([index, at]);
+      } else if (perAct && settling.kind === 'agree' && own && retraction.figureId === settling.figureId &&
+          retraction.evidenceQuoteId === settling.evidenceQuoteId) pairs.push([index, at]);
+    });
+  });
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [retract, settle] of pairs) {
+      const figure = held.get(retract) ?? held.get(settle);
+      if (figure === undefined || held.has(retract) && held.has(settle)) continue;
+      held.set(retract, figure);
+      held.set(settle, figure);
+      changed = true;
+    }
+  }
+  const established = (quoteId: QuoteId) => naming.some(choice => choice.kind === 'retract' && choice.agreement.proposal.quoteId === quoteId);
+  return { held, naming: naming.flatMap((choice, index): NamingChoice[] => !held.has(index) ? [choice]
+    : choice.kind === 'adopt_human_proposal' && !established(choice.quoteId)
+      ? [{ kind: 'keep_human_proposal', quoteId: choice.quoteId, source: choice.source }] : []) };
 }
 
 function proposalKey({ figureId, name, quoteId }: NamingGround): string {

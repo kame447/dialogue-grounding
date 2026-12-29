@@ -45,7 +45,7 @@ import type { SemanticExtractionPort, SemanticUnit, SemanticUnitOptions } from "
 import { prepareVisualDecision, visualDecisionRepairHint } from "./visual-decision.ts";
 import { v42VisualDecisionRepairHint } from "./v42-visual-decision.ts";
 import type { V42HoldVariant } from "./v42-instructions.ts";
-import { V42_RECOGNITION_VERSION } from "./visual-contract.ts";
+import { isStagedRecognition, V43_RECOGNITION_VERSION } from "./visual-contract.ts";
 import type { V42WorkEntry, VisualDecision, VisualDecisionPort, VisualDecisionRequest, VisualFailure } from "./visual-contract.ts";
 
 export type TrialPublicEvidence = Pick<EvidenceInput, "quotes" | "mentions" | "extractions" | "qa" | "namingGrounds">;
@@ -90,6 +90,8 @@ export type TrialTurnPorts = Readonly<{
   jev(request: JevChoiceInput, stage: "prestage" | "plan" | "plan_details", options: CallOptions): Promise<unknown>;
   decideVisual?: VisualDecisionPort;
   participantV42?: true;
+  /** v43, always with participantV42: A's v43 recognition, the fixed P3/P4/P5 scope and D's lines for it. */
+  participantV43?: true;
   /** D-only comparison harness only (v42): a candidate hold instruction in place of the adopted default (H0). Never set in production. */
   v42HoldVariant?: V42HoldVariant;
   /** Optional research telemetry; it never supplies evidence or changes the selected answer. */
@@ -218,7 +220,7 @@ export function v38PrestageTrace(prepared: PreparedTurn) {
 }
 
 export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExecution,
-  generationContext?: Pick<GenerationContext, "participantV42" | "v42Input">) {
+  generationContext?: Pick<GenerationContext, "participantV42" | "participantV43" | "v42Input">) {
   const { plan, frame, branch, inactive } = selected;
   const { execution } = projection;
   const issue = ({ subject, action }: DecodedPlan["plan"]["issues"][number] | ExecutedIssue) => ({
@@ -250,18 +252,21 @@ export function v38DecisionTrace(selected: DecodedPlan, projection: ProjectedExe
     return choice.kind === "adopt_human_proposal"
       ? [{ quoteId: choice.quoteId, from: choice.kind, reason }] : [{ figureId: choice.figureId, from: choice.kind, reason }];
   });
+  // v43: the naming operations before and after the intervention, with their judgmentRight.
+  const v43 = generationContext?.participantV43;
   return {
     plan: {
       frame, branch, inactive, root: plan.root, movement: movement(plan.root),
       ...(plan.destinationSubject && { destinationIssueId: plan.destinationSubject.id }),
-      issues: plan.issues.map(issue), ...(plan.severity && { severity: plan.severity }), close: plan.close, confirmDirection: plan.confirmDirection,
+      issues: plan.issues.map(issue), ...(v43 && { naming: plan.naming }),
+      ...(plan.severity && { severity: plan.severity }), close: plan.close, confirmDirection: plan.confirmDirection,
       arrival: arrival?.kind === "hold" ? { kind: arrival.kind, dependency: arrival.dependency, ...issue(arrival) } : arrival,
     },
     execution: {
       root: execution.root, movement: movement(execution.root), ...(moveEstablishment && { moveEstablishment }),
-      ...(namingSettled.length && { namingSettled }),
+      ...(namingSettled.length && { namingSettled }), ...(v43 && execution.namingRestricted && { namingRestricted: execution.namingRestricted }),
       ...(execution.destinationSubject && { destinationIssueId: execution.destinationSubject.id }),
-      issues: execution.issues.map(issue), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
+      issues: execution.issues.map(issue), ...(v43 && { naming: execution.naming }), replies: execution.replies, close: execution.close, confirmDirection: execution.confirmDirection,
       arrival: after?.kind === "issue" ? { kind: after.kind, dependency: after.dependency, ...issue(after.issue) } : after,
     },
   };
@@ -273,9 +278,25 @@ type SettlementState = {
   trialState: TrialTurnState | null;
 };
 
+/**
+ * v43: the names the partner conveyed as settled that this turn's publication really agreed on, with the figure's open gaps
+ * before the intervention. An adoption is matched by the quote of the original offer and an acceptance by its own quote.
+ */
+function settledByPartner(naming: ExecutionPlan["naming"], openGapFigures: NonNullable<ProjectedExecution["openGapFigures"]>,
+  agreements: readonly Readonly<{ figureId: FigureId; name: string; proposalQuoteId: QuoteId; evidenceQuoteId: QuoteId }>[]) {
+  return naming.flatMap(choice => {
+    if (choice.kind !== "adopt_human_proposal" && choice.kind !== "agree" || choice.judgmentRight !== "human_settled") return [];
+    const [figureId, quoteId] = choice.kind === "agree" ? [choice.figureId, choice.evidenceQuoteId] : [choice.source?.figureId, choice.quoteId];
+    const made = agreements.find(row => row.figureId === figureId &&
+      (choice.kind === "agree" ? row.evidenceQuoteId : row.proposalQuoteId) === quoteId);
+    return made ? [{ figureId: made.figureId, name: made.name, quoteId, via: choice.kind,
+      openGapIssueIds: openGapFigures.find(row => row.figureId === made.figureId)?.issueIds ?? [] }] : [];
+  });
+}
+
 /** Join only queue commits to the public event. Prompting, starting work and free boundaries are rated offline. */
 export function settleV38Publications<T extends { status: string; turnIndex: number | null; lastEventId: string | null;
-  attemptNumber: number; publication?: unknown }>(traces: readonly T[], state: SettlementState) {
+  attemptNumber: number; publication?: unknown; naming?: unknown; openGapFigures?: unknown }>(traces: readonly T[], state: SettlementState) {
   const commits = new Map(state.judgments.filter(row => row.status === "committed").map(row => [row.jevTurn.attemptNumber, row]));
   const memory = state.trialState?.memory;
   const attempts = new Map<number, { issueId: string; attemptId: string }[]>();
@@ -284,13 +305,15 @@ export function settleV38Publications<T extends { status: string; turnIndex: num
     rows.push({ issueId: issue.id, attemptId: attempt.id });
     attempts.set(attempt.turn, rows);
   }
-  function publicReference(commit: SettlementState["judgments"][number]) {
+  function publicReference(commit: SettlementState["judgments"][number], { naming, openGapFigures }: Readonly<{ naming?: unknown; openGapFigures?: unknown }>) {
     const turn = commit.aiPublic.aiSeq;
+    const agreements = memory?.naming.agreements.filter(row => row.turn === turn).map(({ proposal, mode, evidenceQuoteId }) =>
+      ({ figureId: proposal.figureId, name: proposal.name, proposedBy: proposal.proposedBy,
+        proposalQuoteId: proposal.quoteId, mode, evidenceQuoteId })) ?? [];
     return {
       eventId: `event-${turn}`, attemptNumber: commit.jevTurn.attemptNumber, attempts: attempts.get(turn) ?? [],
-      agreements: memory?.naming.agreements.filter(row => row.turn === turn).map(({ proposal, mode, evidenceQuoteId }) =>
-        ({ figureId: proposal.figureId, name: proposal.name, proposedBy: proposal.proposedBy,
-          proposalQuoteId: proposal.quoteId, mode, evidenceQuoteId })) ?? [],
+      agreements,
+      ...(Array.isArray(openGapFigures) && { humanSettledNaming: settledByPartner(naming as ExecutionPlan["naming"], openGapFigures, agreements) }),
       ...(commit.extractionFailure && { extractionFailure: commit.extractionFailure }),
     };
   }
@@ -299,7 +322,7 @@ export function settleV38Publications<T extends { status: string; turnIndex: num
     const commit = commits.get(trace.attemptNumber);
     if (trace.status !== "committed" || !commit || trace.turnIndex !== commit.turnIndex || trace.lastEventId !== commit.lastEventId) return trace;
     commits.delete(trace.attemptNumber);
-    return { ...trace, publication: publicReference(commit) };
+    return { ...trace, publication: publicReference(commit, trace) };
   });
 }
 
@@ -372,7 +395,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
       addAttempt(id, { kind: "repair_now", ...(generationContext.v38 && action.kind !== "repair_now" && { executedAs: action.kind }) },
         extra ? [...sources, extra] : sources);
     } else if (action.kind === "practical") {
-      addAttempt(id, action, action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
+      addAttempt(id, { kind: action.kind, origin: action.origin }, action.origin.kind === "human" ? [...sources, ...action.origin.evidence] : sources);
     } else if (action.kind === "consult" || action.kind === "in_progress") {
       addAttempt(id, { kind: action.kind }, sources);
     } else if (action.kind === "gather") {
@@ -424,7 +447,7 @@ function recordedState(prepared: StagedTurn, execution: ExecutionPlan, published
   // v42: save A's recognition as made at this turn, also when B or C failed. Issues A did not recognize keep their record.
   const visual = prepared.visualDecision;
   const recognitions: NonNullable<TrialUpdates["recognitions"]>[number][] = [];
-  if (visual?.trace.version === V42_RECOGNITION_VERSION && visual.trace.status === "ok") {
+  if (visual && isStagedRecognition(visual.trace.version) && visual.trace.status === "ok") {
     const known = new Set([...prior.issues.map(issue => issue.id), ...newIssues.keys()]);
     for (const { subject, action } of visual.selected.plan.issues) {
       const seen = visual.trace.gaps.find(row => row.issueId === subject.id);
@@ -493,12 +516,13 @@ export function createTrialTurns(
     historyLimits?: TerraHistoryLimits; semanticOptions?: Omit<SemanticUnitOptions, "signal">;
     comparisonFromMemo?: (memo: ObservationMemo) => PreparedLocalJevStrategyTrial["comparisonIndex"];
     jevCallCache?: JevCallCache;
-    /** v42 only: which AI strategies the condition manipulates (default P3/P4) and the P5 replacement point. */
+    /** v42 only: which AI strategies the condition manipulates (P3/P4). v43's scope is fixed, not an option. */
     v42Manipulation?: V42Projection;
   }> = {},
 ) {
   const { own, approval } = trial;
   if (v38 && !agreedFixes) throw new TypeError("invalid_v38_options");
+  if (ports.participantV43 && !ports.participantV42) throw new TypeError("invalid_v43_options");
   const comparisonFor = (memo: ObservationMemo) => comparisonFromMemo?.(memo) ?? trial.comparisonIndex;
   const figures = own.ownAnchors.map(({ id }) => id);
 
@@ -531,8 +555,10 @@ export function createTrialTurns(
   }
 
   /** The condition and its scope reach only the projection; A, B, C and their candidate sets never see them. */
-  function v42Projection(prepared: Pick<StagedTurn, "visualDecision">): V42Projection | undefined {
-    return prepared.visualDecision?.trace.version === V42_RECOGNITION_VERSION ? v42Manipulation : undefined;
+  function v42Projection({ visualDecision }: Pick<StagedTurn, "visualDecision">): V42Projection | undefined {
+    if (!visualDecision || !isStagedRecognition(visualDecision.trace.version)) return undefined;
+    return visualDecision.trace.version === V43_RECOGNITION_VERSION
+      ? { manipulation: "p3_p4_p5", openGaps: visualDecision.openGaps } : v42Manipulation;
   }
 
   function checkpointTurn(prepared: StagedTurn): PreparedTrialCheckpoint {
@@ -564,7 +590,8 @@ export function createTrialTurns(
       generationContext: { task, publicTurns, own, observationMemo, comparisonIndex, recognition, naming: prior.naming, namingAuthority,
         ...(agreedFixes && { agreedFixes }), ...(v38 && { v38 }),
         ...(visual && { participantV40: true, visualSummary: visual.summary }),
-        ...(visual?.trace.version === V42_RECOGNITION_VERSION && { participantV42: true, v42Input: buildV42GenerationInput(visual.trace, prior),
+        ...(visual && isStagedRecognition(visual.trace.version) && { participantV42: true, v42Input: buildV42GenerationInput(visual.trace, prior),
+          ...(visual.trace.version === V43_RECOGNITION_VERSION && { participantV43: true }),
           ...(ports.v42HoldVariant && { v42HoldVariant: ports.v42HoldVariant }) }),
         ...(historyLimits && { historyLimits }) } };
   }
@@ -630,6 +657,7 @@ export function createTrialTurns(
           return combined.unavailable(result.failure === "invalid_response" ? "invalid_response" : "request_failed");
         }
         const recognitionStage = prepareVisualDecision({ ...common, participantV42: true,
+          ...(ports.participantV43 && { participantV43: true }),
           ...(input.priorState?.workHistory && { workHistory: input.priorState.workHistory }) });
         const first = await runStage(recognitionStage.request, recognitionStage.decode);
         if ("failure" in first) return recognitionStage.unavailable(first.failure);

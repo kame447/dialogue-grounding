@@ -5,21 +5,23 @@ import { splitTerraFixedMaterial } from './generation.ts';
 import { noRequests, issuePlanId } from './human-requests.ts';
 import type { RecognizedRequests } from './human-requests.ts';
 import { buildParentCoverageBasis, issueStatus, lastAiAttempt } from './memory.ts';
-import { WAITS_FOR_PARTNER } from './intervention.ts';
+import { isExplicitLeave, WAITS_FOR_PARTNER } from './intervention.ts';
+import type { V43OpenGap } from './intervention.ts';
 import type { IssueAspect } from './memory.ts';
 import { applyNamingChoices, currentNamingAgreement, namingSourceIds } from './naming.ts';
-import type { NamingChoice } from './naming.ts';
+import type { JudgmentRight, NamingChoice } from './naming.ts';
 import { decodeSemanticNaming } from './naming-v38.ts';
 import type { SemanticNamingAct } from './naming-v38.ts';
 import type { RecognizedNewIssue } from './options.ts';
 import type { TrialPlan, PlanRoot, PlanSubject, IssueAction } from './plan.ts';
 import type { RecognizedPrestage, ReplyDuty } from './prestage.ts';
 import { V42_EVALUATION_VERSION, V42_RECOGNITION_VERSION, V42_SELECTION_VERSION,
-  V42_TRANSPORT_LIMITS } from './visual-contract.ts';
+  V42_TRANSPORT_LIMITS, V43_RECOGNITION_VERSION } from './visual-contract.ts';
 import type { V42Candidates, V42Evaluation, V42EvaluationTrace, V42FigurePass, V42GapKind, V42Handover, V42HandlingAction, V42Initiative, V42PriorBasis, V42PriorRecognition, V42Work, V42Aspect,
   V42SelectionTrace } from './visual-contract.ts';
 import type { SavedEvaluation, TrialIssue, TrialMemory } from './memory.ts';
 import { V42_EVALUATION_INSTRUCTIONS, V42_RECOGNITION_INSTRUCTIONS, V42_RECOGNITION_SHAPE, V42_SELECTION_INSTRUCTIONS, V42_SELECTION_SHAPE } from './v42-instructions.ts';
+import { V43_RECOGNITION_INSTRUCTIONS, V43_RECOGNITION_SHAPE } from './v43-instructions.ts';
 import type { V42PreparedVisualDecision, PreparedVisualSelection, V42VisualDecision, VisualDecisionInput, VisualFailure,
   V42VisualDecisionRequest, VisualSummary } from './visual-contract.ts';
 
@@ -99,11 +101,16 @@ export function normalizeIssuePoint(value: unknown): string | null {
   return point ? point : null;
 }
 
-function recognitionGap(item: unknown) {
-  const gap = fields(row(item), V42_RECOGNITION_SHAPE.gaps[0]);
+/** v43 A: the closed values of judgmentRight, and the naming kinds that can settle a name and so must state one. */
+const judgmentRights: readonly JudgmentRight[] = ['ai_retained', 'human_settled'];
+const settlingKinds: ReadonlySet<string> = new Set(['propose', 'reconfirm', 'correct', 'rename', 'accept']);
+
+function recognitionGap(item: unknown, v43: boolean) {
+  const gap = fields(row(item), (v43 ? V43_RECOGNITION_SHAPE : V42_RECOGNITION_SHAPE).gaps[0]);
   const status = one(gap.status, ['open', 'resolved']);
   const humanLed = one(gap.humanLed, ['none', 'hold', 'carry', 'practical']);
-  return { ...gap, status, humanLed, humanLedQuoteId: gap.humanLedQuoteId };
+  return { ...gap, status, humanLed, humanLedQuoteId: gap.humanLedQuoteId,
+    ...(v43 && { judgmentRight: humanLed === 'practical' ? one(gap.judgmentRight, judgmentRights) : null }) };
 }
 
 function neutralGap(gap: ReturnType<typeof recognitionGap>) {
@@ -246,7 +253,8 @@ const V42_RECOGNITION_INPUT_TAG = 'terra_v41_recognition_v1';
 /** The full source table is private; model-visible materials contain only own-side observations and public evidence. */
 export function v42PrepareVisualDecision(input: VisualDecisionInput): V42PreparedVisualDecision {
   const { prior, own, publicTurns } = input;
-  const version = V42_RECOGNITION_VERSION;
+  const v43 = input.participantV43 === true;
+  const version = v43 ? V43_RECOGNITION_VERSION : V42_RECOGNITION_VERSION;
   const figures = own.ownAnchors.map(anchor => anchor.id);
   if (!figures.length || new Set(figures).size !== figures.length) fail();
   const evidence = buildEvidenceTable({ publicTurns,
@@ -322,7 +330,7 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
   const request: V42VisualDecisionRequest = withInputCheck({
     version, stage: 'recognition', format: 'prompt_json_v1', inputBudget: budget.report,
     messages: [
-      { role: 'system' as const, content: V42_RECOGNITION_INSTRUCTIONS },
+      { role: 'system' as const, content: v43 ? V43_RECOGNITION_INSTRUCTIONS : V42_RECOGNITION_INSTRUCTIONS },
       { role: 'user' as const, content: [
         { type: 'text' as const, text: '自分に提示された盤面です。内部IDと各図形の位置は続く ownFigures にあります。' },
         { type: 'image_url' as const, image_url: { url: `data:${own.ownImage.mimeType};base64,${own.ownImage.base64}` } },
@@ -376,6 +384,25 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
     if (lead !== 'unknown' && !quoteIds.length) throw new TypeError(initiativeEvidenceRequired);
     return { lead, quoteIds };
   }
+  /**
+   * v43: the issues that are open gaps before this turn's intervention. This turn's rows speak for themselves. For every
+   * other issue the latest recognition and the ledger as of the start of the turn decide: a coverage that presumes this
+   * turn's naming takes effect only after that naming is published, so it never frees a figure here.
+   */
+  function openGaps(rows: TrialPlan['issues'], recognized: V42VisualDecision['trace']['gaps']): readonly V43OpenGap[] {
+    const isGap = (gap: V42GapKind | undefined): gap is V43OpenGap['gap'] => gap === 'explicit' || gap === 'suspected';
+    const now = rows.flatMap(({ subject, action }): V43OpenGap[] => {
+      const gap = recognized.find(r => r.issueId === subject.id)?.gap;
+      return isGap(gap) && action.kind !== 'resolve' && subject.figures.length ? [{ subject, gap }] : [];
+    });
+    const before = prior.issues.flatMap((issue): V43OpenGap[] => {
+      const seen = issue.latestRecognition, saved = evidence.existingIssues.find(i => i.id === issue.id);
+      return !saved || !saved.figures.length || rows.some(r => r.subject.id === issue.id) || seen?.status !== 'open' ||
+        !isGap(seen.gap) || issueStatus(issue, prior.naming) !== 'open' ? []
+        : [{ subject: { ...saved, ref: { kind: 'existing', id: issue.id } }, gap: seen.gap }];
+    });
+    return [...now, ...before];
+  }
   function empty(summary: VisualSummary, status: 'ok' | 'unavailable'): V42VisualDecision {
     const recognition: RecognizedPrestage = { status: 'ok', evidence, relations: { status: 'ok', assessed: [], quoteLinks: [] },
       attention: { mode: 'undetermined', figures: [], center: null }, referents: { status: 'recorded', throughTurn: evidence.throughTurn, values: {}, unknown: [] },
@@ -386,6 +413,7 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
       waitingIssueCount: prior.issues.filter(issue => issueStatus(issue, prior.naming) === 'open').length, revisitOpportunity: false };
     return { targetCorrections: [], recognition: status === 'ok' ? recognition : { status: 'unavailable', evidence },
       selected: { plan, frame: 'visual', branch: status === 'ok' ? 'ordinary' : 'unassessed', inactive: [] }, summary,
+      ...(v43 && { openGaps: openGaps([], []) }),
       trace: { version, status, inputBudget: budget.report, gaps: [], rejectedNaming: [], references: [],
         evaluation: notEvaluated, selection: notSelected } };
   }
@@ -416,12 +444,14 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
       const name = a.name === null ? null : text(a.name);
       // A clipped-away name cannot be introduced merely by guessing a valid ID.
       if (name !== null && !offered.includes(name)) fail();
-      return { kind: one(a.kind, ['propose', 'reconfirm', 'correct', 'rename', 'withdraw', 'accept', 'construal', 'lookup']),
+      const kind = one(a.kind, ['propose', 'reconfirm', 'correct', 'rename', 'withdraw', 'accept', 'construal', 'lookup']);
+      return { kind,
         quoteId: currentQuote(a.quoteId), name, figureId: a.figureId === null ? null : figure(a.figureId),
         handling: one(a.handling, ['keep', 'adopt']),
         ...(a.priorQuoteId != null && { priorQuoteId: quote(a.priorQuoteId) }),
         ...(a.mode != null && { mode: one(a.mode, ['full', 'practical', 'elimination']) }),
-        ...(a.correctReferent === true && { correctReferent: true as const }) };
+        ...(a.correctReferent === true && { correctReferent: true as const }),
+        ...(v43 && settlingKinds.has(kind) && { judgmentRight: one(a.judgmentRight, judgmentRights) }) };
     });
     // The model's explicit old-quote binding establishes continuity; a matching word alone never rebinds a source.
     const pending = new Set(prior.naming.unadoptedHumanProposalQuoteIds);
@@ -539,6 +569,8 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
       const actionKind = one(g.action, ['repair_now', 'gather', 'hold', 'carry', 'practical', 'in_progress', 'resolve']);
       const human = one(g.origin, ['ai', 'human']) === 'human';
       const originQuote = human ? currentQuote(g.originQuoteId) : null;
+      // v43: who keeps the decision on the partner's own P5 (recognitionGap states it on those rows only).
+      const right = v43 && g.judgmentRight != null ? one(g.judgmentRight, judgmentRights) : null;
       const origin = human ? { kind: 'human' as const, requestId: `${originQuote}:${actionKind}`, evidence: [originQuote!] }
         : { kind: 'ai' as const };
       let action: IssueAction = { kind: 'in_progress' };
@@ -555,10 +587,10 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
         else action = origin.kind === 'human' ? { kind: 'carry', origin }
           // v42: a refused AI carry repairs a current gap and gathers information on a currently undetermined issue.
           : { kind: 'carry', origin: { kind: 'ai' }, ifRefused: kind === 'undetermined' ? 'gather' : 'repair_now' };
-      } else action = actionKind === 'practical' ? { kind: 'practical', origin } : { kind: actionKind };
+      } else action = actionKind === 'practical' ? { kind: 'practical', origin, ...(human && right && { judgmentRight: right }) } : { kind: actionKind };
       subjects.push({ subject, action });
       if (existing) links.push({ issue: ref, quoteId: trigger, relation: actionKind === 'resolve' ? 'possible_resolution' : 'continues' });
-      gapTrace.push({ issueId: id, quoteId: trigger, point, ownView, partnerView, discrepancy, gap: kind });
+      gapTrace.push({ issueId: id, quoteId: trigger, point, ownView, partnerView, discrepancy, gap: kind, ...(v43 && { judgmentRight: right }) });
     }
     if (root.kind === 'advance' && !subjects.some(s => s.action.kind === 'carry')) root = { kind: 'stay' };
     const carries = subjects.filter(s => s.action.kind === 'carry');
@@ -636,7 +668,9 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
       revisitOpportunity: root.kind === 'revisit' };
     return { targetCorrections, recognition, selected: { plan, frame: 'visual', branch: subjects.length ? 'gap' : 'ordinary', inactive: [] },
       summary: { target: { figures: targetFigures, center, comparisonFigures }, observations, assessmentStatus: 'ok', omittedEvidence: !!budget.report },
+      ...(v43 && { openGaps: openGaps(subjects, gapTrace) }),
       trace: { version, status: 'ok', inputBudget: budget.report, gaps: gapTrace,
+        ...(v43 && { naming: acts.map(act => ({ ...act, judgmentRight: act.judgmentRight ?? null })) }),
         rejectedNaming: decodedNaming.rejected, references, ...(initiative && { initiative }), ...(handover && { handover }),
         ...(pass && { figurePass: pass }), ...(work && { work }),
         ...(evaluation && { evaluation }), selection } };
@@ -657,7 +691,7 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
     const value = parseResponse(raw);
     const movement = fields(row(value.movement), V42_RECOGNITION_SHAPE.movement);
     one(movement.kind, ['stay', 'human']);
-    const gaps = array(value.gaps).map(recognitionGap);
+    const gaps = array(value.gaps).map(item => recognitionGap(item, v43));
     const neutral = gaps.map(neutralGap);
     const initiative = readInitiative(value.initiative);
     const first = decodeDecision({ ...value, movement, gaps: neutral }, notSelected, notEvaluated, initiative);
@@ -701,7 +735,7 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
           ...(figurePass && { figures: figurePass.figures }) } }
       : undefined;
     /** The partner explicitly left part of the current work (A's partner-led carries or figure pass): that move is kept. */
-    const explicitLeave = !!handover && (handover.moveRequest.leave.length > 0 || !!handover.moveRequest.figures?.length);
+    const explicitLeave = isExplicitLeave(handover);
     // v42 (researcher #31613): naming a figure together is the work above its sub-issues (neck, body, ...). A partner who
     // passes the figure under work and moves to another figure leaves every undecided sub-issue of that figure for now,
     // without leaving each one. They are held: neither resolved nor an AI P4, so the condition never reaches them. The
@@ -774,7 +808,8 @@ export function v42PrepareVisualDecision(input: VisualDecisionInput): V42Prepare
         ? [] : [fields(row(item), V42_RECOGNITION_SHAPE.naming[0])]),
       proposeNamesFor: value.proposeNamesFor, parentCoverage, movement, close: value.close,
       // v42: B/C see the same normalized point that is saved (an existing issue's saved point replaces A's null).
-      gaps: gaps.map((gap, index) => ({ ...gap, id: issues[index].subject.id, point: issues[index].subject.point })),
+      // v43: judgmentRight is A's alone. B's and C's instructions are v42's and do not define it.
+      gaps: gaps.map(({ judgmentRight: _right, ...gap }, index) => ({ ...gap, id: issues[index].subject.id, point: issues[index].subject.point })),
     };
     const scope = { reasons, decide, revisitCandidates: revisitTargets.length };
     const gapOf = (id: string): V42GapKind => first.trace.gaps.find(g => g.issueId === id)?.gap ?? fail();

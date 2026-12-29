@@ -10,7 +10,7 @@ import type { RecognizedRequests, TrialWorkTarget } from "./human-requests.ts";
 import { aiHoldUsed, buildParentCoverageBasis, issueStatus } from "./memory.ts";
 import type { IssueAspect, ParentCoverage, TrialAttempt, TrialIssue, TrialMemory, TrialOrigin } from "./memory.ts";
 import { buildHumanProposalMenu, buildNamingMenu, currentNamingAgreement } from "./naming.ts";
-import type { NamingAuthority, NamingChoice } from "./naming.ts";
+import type { JudgmentRight, NamingAuthority, NamingChoice } from "./naming.ts";
 import { canLeaveBackgroundIssue, choiceSet } from "./options.ts";
 import { compactPlanWithEvidence, waitingPlanEvidence } from "./plan-paged.ts";
 import type { DetailIssueChoices, RouteIssueChoices, WaitingPlanEvidence } from "./plan-paged.ts";
@@ -72,7 +72,8 @@ export type IssueAction =
   | Readonly<{ kind: "in_progress" | "no_issue" | "unrelated_this_turn" | "repair_now" | "repair_before_revisit" | "consult" }>
   // v42: information gathering on an undetermined issue. It is not a repair and does not disclose a gap.
   | Readonly<{ kind: "gather" }>
-  | Readonly<{ kind: "practical"; origin: TrialOrigin }>
+  // judgmentRight: v43 only, on a partner-led P5.
+  | Readonly<{ kind: "practical"; origin: TrialOrigin; judgmentRight?: JudgmentRight }>
   | Readonly<{ kind: "confirm_request"; quoteId: QuoteId }>
   | Readonly<{ kind: "resolve"; evidence: readonly [QuoteId, ...QuoteId[]] }>
   | Hold | Carry;
