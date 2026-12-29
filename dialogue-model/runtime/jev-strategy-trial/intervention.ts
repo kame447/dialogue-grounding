@@ -167,16 +167,22 @@ export function projectExecution(plan: TrialPlan, strategy: Strategy, v42?: V42P
     : target?.kind === "issue" ? plan.destinationSubject?.figures ?? [] : [];
   const repairFigures = [...restrictedFigures, ...insteadOfPractical].filter(figure => !partnerLeaves &&
     (direction.kind !== "advance" || handedOver || targetFigures.includes(figure)));
+  /** The open gaps that take the repair of a P5 refused on an undetermined point. */
+  const repairedInstead = new Set(refusing?.filter(({ subject }) => subject.figures.some(figure =>
+    insteadOfPractical.includes(figure) && repairFigures.includes(figure))).map(({ subject }) => subject.id));
+  // When B or C fails, such a gap already has a row that nobody assessed. That row becomes the repair, not a second one.
+  const planRows = issues.map((issue, index): ExecutedIssue => plan.issues[index].action.kind === "in_progress" &&
+    repairedInstead.has(issue.subject.id) ? { subject: issue.subject, action: { kind: "repair_now" } } : issue);
   const planned = new Set([...plan.issues, ...plan.arrival?.kind === "hold" ? [plan.arrival] : []].map(({ subject }) => subject.id));
   const unplanned = (refusing ?? []).filter(({ subject }) => !planned.has(subject.id) && subject.figures.some(figure => repairFigures.includes(figure)));
   // A return (P2) that is still carried out deals with its own issue. It gives way to any other repair of these rules, and
   // to the repair that a refused P5 becomes; the issue it would have returned to then gets its row as well.
   const returnsTo = kept.kind === "revisit" && kept.destination.kind === "issue" ? kept.destination.issueId : null;
-  const repairs = plan.issues.some(({ action }, index) => action.kind === "practical" && issues[index].action.kind === "repair_now") ||
-    unplanned.some(({ subject }) => subject.id !== returnsTo || subject.figures.some(figure => insteadOfPractical.includes(figure)));
+  const repairs = plan.issues.some(({ action }, index) => (action.kind === "practical" || action.kind === "in_progress") &&
+    planRows[index].action.kind === "repair_now") || unplanned.some(({ subject }) => subject.id !== returnsTo || repairedInstead.has(subject.id));
   const root: PlanRoot = repairs && aiLedMove(plan.root) ? { kind: "stay" } : kept;
   const added = repairs ? unplanned : [];
-  const executed: readonly ExecutedIssue[] = [...issues, ...added.map(({ subject }) => ({ subject, action: { kind: "repair_now" as const } }))];
+  const executed: readonly ExecutedIssue[] = [...planRows, ...added.map(({ subject }) => ({ subject, action: { kind: "repair_now" as const } }))];
   const namingRestricted = restrictedFigures.map((figureId): NamingRestriction => {
     const onFigure = (rows: readonly V43OpenGap[]) => rows.filter(({ subject }) => subject.figures.includes(figureId)).map(({ subject }) => subject.id);
     return { figureId, blockedBy: onFigure(refusing ?? []),
