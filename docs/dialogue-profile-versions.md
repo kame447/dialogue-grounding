@@ -6,7 +6,7 @@
 
 **v42 は研究者が明示して選ぶ試用版。** 2026-12-20 の配備前に確認した本番の環境変数 `PARTICIPANT_DIALOGUE_PROFILE` の既定は v36。管理画面で保存した選択は未確認である。選択を保存すると、その後に許可する受付に適用する。許可済みの受付はそれぞれの計画を使う。
 
-v43 は、v42 に P5 の条件介入と命名制限を加えた版である（[決定 0015](../dialogue-model/decisions/0015-p5-intervention.md)）。実モデルでの確認と本番への反映は、まだ承認されていない。
+v43 は、v42 に P5 の条件介入と命名制限を加えた版である（[決定 0015](../dialogue-model/decisions/0015-p5-intervention.md)）。[小規模な実モデル確認](validation/v43-local-verification.md#小規模な実モデル確認)を経て、[研究者が明示選択する試用版](../workers/tangram-experiment/README.md#新しい受付で-v43-を試す)として本番反映の承認を得た。既定は v36 のまま。
 
 | 版 | profile ID（`participantDialogueProfile`） | v43 登録版で新規選択 | 環境の既定 | 本番への初回配備（JST） |
 |---|---|---|---|---|
@@ -18,7 +18,7 @@ v43 は、v42 に P5 の条件介入と命名制限を加えた版である（[�
 | v40 | `participant_dialogue_v40_visual_strategy` | 可 | いいえ | 2026-12-15 |
 | v41 | `participant_dialogue_v41_staged_strategy` | 不可、開発時の版 | いいえ | 未導入 |
 | v42 | `participant_dialogue_v42_staged_strategy` | 可、明示選択 | いいえ | 配備前。初回配備の記録は[PR #351](https://github.com/kame447/dialogue-grounding/pull/351)のコメントを参照 |
-| v43 | `participant_dialogue_v43_p5_intervention` | 可、明示選択 | いいえ | 未配備 |
+| v43 | `participant_dialogue_v43_p5_intervention` | 可、明示選択 | いいえ | 初回配備の結果は v43 導入 PR の配備記録を参照 |
 
 v35 は対象の実装にプロフィールの定義がない。選択肢と保存可能な値は [reception-settings.ts](../workers/tangram-experiment/src/admin/reception-settings.ts) で別々に定める。管理画面のボタンには ID から `participant_dialogue_` を除いた文字列を表示する。未保存のまま選択扱いになるのは環境の既定が v36 の場合だけで、旧設定の `default` や v37・v38 では選び直す。v39・v40・v42・v43 は [受付プロトコル v3 と明示選択](../workers/tangram-experiment/src/participant-configuration.ts) が必要である。
 
