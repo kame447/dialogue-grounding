@@ -21,8 +21,9 @@ const uncertainty = '旗の左右の見え方が違うかもしれない';
 
 function gap(quoteId: string, kind: 'explicit' | 'suspected' | 'undetermined' = 'explicit') {
   return { existingIssueId: null, point: '旗の先はどちらを向くか', quoteId, figures: [a],
-    correctReferent: false, aspect: 'orientation', gap: kind, ownView: '旗の先は左', partnerView: '旗の先は右',
-    discrepancy: kind === 'explicit' ? disagreement : kind === 'suspected' ? uncertainty : '旗の向きはまだ判断できない',
+    correctReferent: false, aspect: 'orientation', gap: kind, ownView: '旗の先は左',
+    partnerView: kind === 'undetermined' ? '旗が折り返して見えて先が右か左か迷っている' : '旗の先は右',
+    discrepancy: kind === 'explicit' ? disagreement : kind === 'suspected' ? uncertainty : '旗の先が左向きという見方で一致するかは未確定',
     evidence: [quoteId], status: 'open', humanLed: 'none', humanLedQuoteId: null, judgmentRight: null };
 }
 
@@ -254,9 +255,9 @@ for (const coverage of [false, true]) test(coverage ? 'v43 #11a 今回の受諾�
 });
 
 test('v43 #7a 判断未確定だけなら情報収集と新規提案を両条件で許可する', async () => {
-  const human = '舟の名前はどうしよう。旗はよく見えないんだ。';
+  const human = '左の舟の名前はどうしよう。旗が折り返してるみたいで先が右向きか左向きか迷うんだ。';
   const { allow, repair } = await pair([{ human, recognition: { gaps: [gap(quote(2, human), 'undetermined')], proposeNamesFor: [a] },
-    handling: [{ id: twoSentences, action: 'gather' }], reply: proposal }], true);
+    handling: [{ id: twoSentences, action: 'gather' }], reply: 'こっちは旗の先が左に見えるよ。' + proposal }], true);
   for (const run of [allow, repair]) {
     unchanged(run);
     assert.deepEqual(run.trace.openGapFigures, []);
@@ -308,17 +309,20 @@ test('v43 #7c 公開済みの包含だけがある図形では改名を妨げな
 for (const right of ['ai_retained', 'human_settled'] as const) test('v43 #8 人主導 P5 の判断権 ' + right, async () => {
   const retained = right === 'ai_retained';
   const human = humanGap + (retained ? '向きは違うけどこのままの名前でいい？' : '向きは違うけどこのままの名前でいこう。')
-    + '真ん中の形の先はどう見える？';
+    + '真ん中の形は先の切れ込みが浅くて一つにも二つにも見えるんだ。';
   const q = quote(4, human);
   const flagId = 'issue_4_local_5';
   // The separate undetermined issue makes B/C see the human P5 row in recognized.gaps.
-  const other = { ...gap(q, 'undetermined'), figures: [b], point: '真ん中の先端はどう見えるか',
-    ownView: '先が二つ', partnerView: '先を尋ねている', discrepancy: '相手の見え方は不明' };
+  const other = { ...gap(q, 'undetermined'), figures: [b], aspect: 'whole', point: '真ん中の図形の先端は一つか二つか',
+    ownView: '先が二つに分かれて見える', partnerView: '切れ込みが浅くて一つにも二つにも見える',
+    discrepancy: '先端を二つと数える点で相手と一致するかは未確定' };
+  const tips = 'こっちでは真ん中の形の先は二つに分かれて見えるよ。';
   const { allow, repair } = await pair([{ ...decided, recognition: { naming: [act(quote(2, decision), 'human_settled')] },
     reply: adopt(quote(2, decision)) }, { human, recognition: {
+    target: { figures: [a, b], center: a, comparisonFigures: [] },
     gaps: [{ ...gap(q), humanLed: 'practical', humanLedQuoteId: q, judgmentRight: right }, other] },
-    handling: [{ id: 'issue_4_local_6', action: 'gather' }], reply: 'うん、真ん中は先が二つに見えるよ。',
-    ...(retained && { repairReply: ask }) }], !retained);
+    handling: [{ id: 'issue_4_local_6', action: 'gather' }], reply: 'うん、舟の名前はそのままでいいね。' + tips,
+    ...(retained && { repairReply: ask + tips }) }], !retained);
   for (const run of [allow, repair]) {
     openGap(run, flagId);
     const action = run.plan.issues[0].action;
