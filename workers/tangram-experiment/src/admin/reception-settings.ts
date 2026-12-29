@@ -12,11 +12,11 @@
 // No settings key exists until a researcher saves. A history without its current
 // pointer, or a pointer that disagrees with its history, is damage: it fails
 // closed and is never read as "unsaved" or "off".
-import { ReceptionError, validateReceptionProtocolV2, validateReceptionProtocolV3, receptionProtocolSha256 } from '../../../../dialogue-model/runtime/v2/reception.ts';
+import { PINNED_DIALOGUE_PROFILES, ReceptionError, validateReceptionProtocolV2, validateReceptionProtocolV3, receptionProtocolSha256 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import type { ReceptionProtocolV2, ReceptionProtocolV3 } from '../../../../dialogue-model/runtime/v2/reception.ts';
 import { isPostGenerationCheck, type PostGenerationCheck } from '../../../../dialogue-model/runtime/v2/deferred-ai-extraction.ts';
 import { V39_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/v39-contract.ts';
-import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
+import { V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE, V43_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/visual-contract.ts';
 import { V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE } from '../../../../dialogue-model/runtime/jev-strategy-trial/contract.ts';
 import { isSupportedFigureCount } from '../../../../dialogue-model/runtime/stimuli/figure-bank.ts';
 import { readFigurePreset } from './figure-presets.ts';
@@ -34,9 +34,11 @@ export type ProtocolEntry = { revision: number; savedAt: string; sha256: string;
 export type ModeEntry = { revision: number; value: 'on' | 'off'; savedAt: string; protocolRevision: number | null };
 export type ModeState = { value: 'unset'; revision: 0 } | { value: 'on' | 'off'; revision: number; savedAt: string };
 type PostGenerationCheckEntry = { revision: number; value: PostGenerationCheck; savedAt: string };
-export const SELECTABLE_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V39_PARTICIPANT_PROFILE, V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE] as const;
+// Closing a profile to new selections must leave its saved settings readable.
+export const SELECTABLE_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V39_PARTICIPANT_PROFILE,
+  V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE, V43_PARTICIPANT_PROFILE] as const;
 export type DialogueProfileChoice = typeof SELECTABLE_DIALOGUE_PROFILES[number];
-const STORED_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default', V39_PARTICIPANT_PROFILE, V40_PARTICIPANT_PROFILE, V42_PARTICIPANT_PROFILE] as const;
+const STORED_DIALOGUE_PROFILES = [V36_PARTICIPANT_PROFILE, V37_PARTICIPANT_PROFILE, V38_PARTICIPANT_PROFILE, 'default', ...PINNED_DIALOGUE_PROFILES] as const;
 export type DialogueProfileEntry = { revision: number; value: typeof STORED_DIALOGUE_PROFILES[number]; savedAt: string };
 export function isStoredDialogueProfileChoice(value: unknown): value is DialogueProfileEntry['value'] {
   return STORED_DIALOGUE_PROFILES.some(choice => choice === value);
